@@ -19,8 +19,12 @@ must be able to find out from this file whether the numbers should have moved.
   skipped), then what the event cost in wall time and left behind in bytes. The
   finalization is emitted on the reused path too, where a near-zero time beside an
   unchanged size is the evidence that nothing was rebuilt. The Goudsmit-Saunderson
-  rectangle fill's own worker and timing detail moved to DEBUG. Logging only; no
-  cache layout, node value or dose change.
+  rectangle fill's own worker and timing detail moved to DEBUG. The reported path is
+  the file actually read, so a reused legacy 4096-bin grid is named and measured
+  where it lives rather than at the name the current identity would write; and a
+  library is reported as a hit only after it passes its pinned SHA-256, so a rotted
+  cache entry no longer announces itself as reusable on its way to raising. Logging
+  only; no cache layout, node value or dose change.
 
 ## [0.2.1] — 2026-09-06
 

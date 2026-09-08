@@ -147,9 +147,12 @@ def download_library(
     started = time.perf_counter()
     cached = destination.is_file()
     if cached and not force:
-        logger.info("%s: cache hit at %s; download skipped", name, destination)
+        # Announced only once the bytes have passed, so a rotted cache entry never
+        # reports itself as a hit on its way to raising. The re-hash is the reason
+        # this branch is not free, and the ready line's wall time is where it shows.
         if verify:
             _require_digest(which, _file_digest(destination), source="cached")
+        logger.info("%s: cache hit at %s; download skipped", name, destination)
         _log_ready(name, destination, started)
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)

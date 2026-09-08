@@ -373,6 +373,38 @@ def test_legacy_default_mu_cache_is_reused(tmp_path: Path, monkeypatch: pytest.M
     assert gs._load_grid_cache(gs._grid_cache_file(tmp_path)) is None
 
 
+def test_a_reused_legacy_grid_is_reported_at_the_file_it_came_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A legacy entry is read under its own name, so it must be reported there.
+
+    Reporting the name this identity *would write* instead would claim a hit at a
+    path that does not exist, and then measure that absence as an unpersisted grid
+    — the two most misleading things the report could say about a cache that is in
+    fact on disk and being reused.
+    """
+    import hashlib
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+    from pyradmc.data.cache_report import format_size
+
+    key = gs._grid_cache_key()[:-1]  # the historical identity: 4096 bins, implicit
+    legacy = tmp_path / f"gs-grid-{hashlib.sha256(repr(key).encode()).hexdigest()[:16]}.npz"
+    np.savez(legacy, values=np.ones((2, 2, 512)), ix0=-46, iy0=-111, key=repr(key))
+    monkeypatch.setattr(gs, "_GS_GRID_CACHE_DIR", tmp_path)
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        gs.gs_grid_nodes(-46, -111)
+
+    check, ready = _info(caplog)
+    assert "cache hit" in check
+    assert str(legacy) in check
+    assert str(gs._grid_cache_file(tmp_path)) not in check
+    assert "in memory" not in ready
+    assert format_size(legacy.stat().st_size) in ready
+
+
 def test_parallel_extension_rebuilds_identical_nontrivial_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

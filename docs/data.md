@@ -77,9 +77,13 @@ GS grid: cache incomplete at ~/.cache/pyradmc/gs-grid/gs-grid-6066f49e.npz; 4400
 GS grid: ready in 26.31 s -- 60 x 78 nodes (280 built, 4400 reused), 19.2 MB
 ```
 
-A grid that could not be persisted (a read-only cache directory, already a warning)
-finalizes as *held in memory, not persisted* rather than claiming a 0 B cache. The
-rectangle fill's own worker count and per-fill timing are `DEBUG`.
+The path named is the file actually read, which on a machine still holding only a
+legacy 4096-bin grid is that older name rather than the one this identity will write
+to. A grid that could not be persisted (a read-only cache directory, already a
+warning) finalizes as *held in memory, not persisted* rather than claiming a 0 B
+cache. A library that fails its pinned SHA-256 is never reported as a hit; the check
+line follows the verdict, so a rotted cache entry raises without announcing itself as
+reusable first. The rectangle fill's own worker count and per-fill timing are `DEBUG`.
 
 ## Multiple-scattering table cache
 

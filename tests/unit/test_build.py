@@ -40,19 +40,27 @@ def _pin_digest(monkeypatch: pytest.MonkeyPatch, which: str, payload: bytes) -> 
 
 
 def test_cached_library_is_rehashed_and_rejected_when_corrupted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A cache hit is not trusted: the file may have rotted since it was written.
 
     This is the case that matters most in practice — the download succeeded once,
-    and nothing would ever look at those bytes again.
+    and nothing would ever look at those bytes again. The report must not get ahead
+    of the verdict either: announcing a hit for bytes that are about to be rejected
+    would mislead exactly the person diagnosing a bad cache.
     """
     cached = tmp_path / "EPDL2023.ALL"
     cached.write_bytes(b"corrupted")
     _pin_digest(monkeypatch, "epdl", b"the real library")
 
-    with pytest.raises(build.LibraryChecksumError, match="does not match the pinned SHA-256"):
+    with (
+        caplog.at_level(logging.INFO, logger="pyradmc"),
+        pytest.raises(build.LibraryChecksumError, match="does not match the pinned SHA-256"),
+    ):
         build.download_library("epdl", tmp_path)
+
+    assert "cache hit" not in caplog.text
+    assert "ready in" not in caplog.text
 
 
 def test_cached_library_passes_when_it_matches(

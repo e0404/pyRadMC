@@ -925,15 +925,17 @@ def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
         stored.values.flags.writeable = False
         _lazy_grid_cache[path] = stored
         if covers(stored):
-            _log_grid_check(path, stored, _grid_cells(stored))
-            _log_grid_ready(path, stored, _grid_cells(stored), started)
+            # Nothing is written here, so both lines describe the file read from.
+            source = _stored_grid_file(path)
+            _log_grid_check(source, stored, _grid_cells(stored))
+            _log_grid_ready(source, stored, _grid_cells(stored), started)
             return stored
     if stored is not None:
         ix0, iy0 = min(ix0, stored.ix0), min(iy0, stored.iy0)
         ix1 = max(ix1, stored.ix0 + stored.values.shape[0] - 1)
         iy1 = max(iy1, stored.iy0 + stored.values.shape[1] - 1)
     reused = _grid_cells(stored)
-    _log_grid_check(path, stored, (ix1 - ix0 + 1) * (iy1 - iy0 + 1))
+    _log_grid_check(_stored_grid_file(path), stored, (ix1 - ix0 + 1) * (iy1 - iy0 + 1))
     values = _fill_rectangle(ix0, ix1, iy0, iy1, stored, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
     grid = GSGridTables(values, ix0, iy0, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
     _lazy_grid_cache[path] = grid
@@ -1027,16 +1029,32 @@ def _grid_cache_file(cache_dir: Path) -> Path:
     return cache_dir / f"gs-grid-{digest}.npz"
 
 
+def _stored_grid_file(path: Path) -> Path:
+    """Resolve the file a read of ``path`` actually opens, legacy name included.
+
+    Before the resolution entered the key, construction always used 4096 bins, and
+    that identity hashes to a different name. A machine holding only the older file
+    therefore reads from a path this identity would never write — so the read, and
+    anything reporting on one, must resolve to it rather than to the name of the
+    file the next save will create. Falls back to ``path`` when no legacy entry is
+    on disk, so a caller is never handed a name that is not there.
+    """
+    if path.is_file() or _GS_GRID_CACHE_VERSION != 1 or _GS_TABLE_MU_BINS != 4096:
+        return path
+    digest = hashlib.sha256(repr(_grid_cache_key()[:-1]).encode()).hexdigest()[:16]
+    legacy = path.parent / f"gs-grid-{digest}.npz"
+    return legacy if legacy.is_file() else path
+
+
 def _load_grid_cache(path: Path) -> GSGridTables | None:
     """Read a stored grid, or None on absence, corruption, or key mismatch."""
     key = _grid_cache_key()
-    # Before the resolution entered the key, construction always used 4096.
-    # Read that identity only at its original version/resolution; subsequent
+    # Read the legacy identity only at its original version/resolution; subsequent
     # writes use the explicit key without changing format or node contents.
-    if not path.is_file() and _GS_GRID_CACHE_VERSION == 1 and _GS_TABLE_MU_BINS == 4096:
+    resolved = _stored_grid_file(path)
+    if resolved != path:
         key = key[:-1]
-        digest = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
-        path = path.parent / f"gs-grid-{digest}.npz"
+        path = resolved
     if not path.is_file():
         return None
     try:
@@ -1258,8 +1276,12 @@ def build_gs_grid(
                     and iy_top <= s_iy_top
                 )
                 if covered:
-                    _log_grid_check(cache_file, stored, _grid_cells(stored))
-                    _log_grid_ready(cache_file, stored, _grid_cells(stored), started)
+                    # Nothing is written here, so both lines describe the file
+                    # read from — which is the legacy name on a machine that
+                    # still holds only that identity.
+                    source = _stored_grid_file(cache_file)
+                    _log_grid_check(source, stored, _grid_cells(stored))
+                    _log_grid_ready(source, stored, _grid_cells(stored), started)
                     _grid_cache[key] = stored
                     return stored
                 # Partial coverage: extend to the union, so every stored node is
@@ -1270,7 +1292,10 @@ def build_gs_grid(
                 iy_top = max(iy_top, s_iy_top)
 
         reused = _grid_cells(stored)
-        _log_grid_check(cache_file, stored, (ix_top - ix0 + 1) * (iy_top - iy0 + 1))
+        # The check describes where the nodes came from; the save below, and so
+        # the ready line, always target this identity's own file.
+        read_from = cache_file if cache_file is None else _stored_grid_file(cache_file)
+        _log_grid_check(read_from, stored, (ix_top - ix0 + 1) * (iy_top - iy0 + 1))
         values = _fill_rectangle(ix0, ix_top, iy0, iy_top, stored, nodes, bins, max_workers)
         grid = GSGridTables(values=values, ix0=ix0, iy0=iy0, n_u=nodes, bins_per_log=bins)
         if cache_file is not None:
