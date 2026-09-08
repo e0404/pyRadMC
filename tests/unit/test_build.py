@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from pyradmc.data.cache_report import format_size
 from pyradmc.data.tabulated import build
 
 
@@ -164,3 +165,62 @@ def test_download_progress_goes_through_logging_not_stdout(
         for record in caplog.records
     )
     assert capsys.readouterr().out == ""
+
+
+def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
+
+
+def test_a_cache_hit_says_it_is_skipping_and_still_reports_cost_and_size(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reused case is the one a reader most needs told apart from a download.
+
+    Two records: what the check found (and that no transfer follows), then the
+    finalization — a near-zero time and the bytes actually on disk.
+    """
+    payload = b"the real library" * 64
+    (tmp_path / "EPDL2023.ALL").write_bytes(payload)
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        build.download_library("epdl", tmp_path, verify=False)
+
+    check, ready = _messages(caplog)
+    assert "cache hit" in check
+    assert "download skipped" in check
+    assert "EPDL2023.ALL" in check
+    assert str(tmp_path / "EPDL2023.ALL") in check
+    assert "ready in" in ready
+    assert format_size(len(payload)) in ready
+
+
+def test_a_download_reports_the_miss_then_the_bytes_and_the_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The executed case: why it ran, then what it cost and what it left behind."""
+    payload = b"library bytes" * 100
+    monkeypatch.setattr(build.urllib.request, "urlopen", lambda request: io.BytesIO(payload))
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        build.download_library("epdl", tmp_path, verify=False)
+
+    check, ready = _messages(caplog)
+    assert "cache miss" in check
+    assert build.EPICS_BASE_URL in check
+    assert "ready in" in ready
+    assert format_size(len(payload)) in ready
+
+
+def test_a_forced_refresh_is_distinguished_from_a_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``--force-download`` over an existing entry is a refresh, not a miss."""
+    (tmp_path / "EPDL2023.ALL").write_bytes(b"stale")
+    monkeypatch.setattr(build.urllib.request, "urlopen", lambda request: io.BytesIO(b"fresh"))
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        build.download_library("epdl", tmp_path, force=True, verify=False)
+
+    check, _ready = _messages(caplog)
+    assert "refresh forced" in check
+    assert "cache miss" not in check

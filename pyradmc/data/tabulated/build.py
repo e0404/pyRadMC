@@ -26,12 +26,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import time
 import urllib.request
 from pathlib import Path
 
 import numpy as np
 
 from pyradmc import ECUT_MEV, PCUT_MEV, __version__
+from pyradmc.data.cache_report import format_size, path_size
 from pyradmc.data.tables import TABLE_POINTS
 from pyradmc.data.tabulated.format import save_tables
 from pyradmc.data.tabulated.precompile import ElectronStoppingStrategy, compile_materials
@@ -99,6 +101,21 @@ def _require_digest(which: str, actual: str, *, source: str) -> None:
     )
 
 
+def _log_ready(name: str, path: Path, started: float) -> None:
+    """Close a library event with what it cost and what is now cached.
+
+    Emitted on the reused path too — a near-zero time beside the same size is
+    what tells a reader the download was genuinely skipped rather than fast. The
+    path is not repeated here; the preceding check line carries it.
+    """
+    logger.info(
+        "%s: ready in %.1f s -- %s",
+        name,
+        time.perf_counter() - started,
+        format_size(path_size(path)),
+    )
+
+
 def download_library(
     which: str,
     cache_dir: Path | None = None,
@@ -126,14 +143,25 @@ def download_library(
         The library does not match its pinned digest.
     """
     destination = library_path(which, cache_dir)
-    if destination.is_file() and not force:
+    name = LIBRARY_FILES[which]
+    started = time.perf_counter()
+    cached = destination.is_file()
+    if cached and not force:
+        logger.info("%s: cache hit at %s; download skipped", name, destination)
         if verify:
             _require_digest(which, _file_digest(destination), source="cached")
+        _log_ready(name, destination, started)
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     url = EPICS_BASE_URL + LIBRARY_FILES[which]
     temporary = destination.with_suffix(destination.suffix + ".partial")
-    logger.info("downloading %s -> %s", url, destination)
+    logger.info(
+        "%s: %s at %s; downloading from %s",
+        name,
+        "refresh forced" if cached else "cache miss",
+        destination,
+        url,
+    )
     # An explicit User-Agent is required: the IAEA site is behind Cloudflare, which
     # rejects urllib's default "Python-urllib/x.y" agent with HTTP 403.
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
@@ -149,6 +177,7 @@ def download_library(
             temporary.unlink(missing_ok=True)
             raise
     temporary.replace(destination)
+    _log_ready(name, destination, started)
     return destination
 
 
@@ -189,6 +218,7 @@ def main(argv: list[str] | None = None) -> None:
         )
     epdl = download_library("epdl", args.cache_dir, force=args.force_download, verify=verify)
     eedl = download_library("eedl", args.cache_dir, force=args.force_download, verify=verify)
+    started = time.perf_counter()
     data = compile_materials(
         epdl.read_text(encoding="latin-1"),
         eedl.read_text(encoding="latin-1"),
@@ -201,7 +231,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     written = save_tables(data, args.output, dtype=getattr(np, args.dtype))
     logger.info("compiled %s", data.provenance)
-    logger.info("wrote %s", written)
+    logger.info(
+        "wrote %s in %.1f s -- %s",
+        written,
+        time.perf_counter() - started,
+        format_size(path_size(Path(written))),
+    )
 
 
 if __name__ == "__main__":

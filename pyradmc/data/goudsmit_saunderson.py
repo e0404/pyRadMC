@@ -66,6 +66,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from pyradmc.data.cache_report import format_size, path_size
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -913,7 +915,8 @@ def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
     path = _grid_cache_file(_GS_GRID_CACHE_DIR)
     stored = _lazy_grid_cache.get(path)
     if stored is not None and covers(stored):
-        return stored
+        return stored  # the per-bracket hot path: no disk, no log
+    started = time.perf_counter()
     # An eager build (or another process) may have extended the file since
     # our first read. Re-read before writing, including a coverage early-out.
     latest = _load_grid_cache(path)
@@ -922,17 +925,72 @@ def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
         stored.values.flags.writeable = False
         _lazy_grid_cache[path] = stored
         if covers(stored):
-            _log.info("loaded the reference Goudsmit-Saunderson grid from %s", path)
+            _log_grid_check(path, stored, _grid_cells(stored))
+            _log_grid_ready(path, stored, _grid_cells(stored), started)
             return stored
     if stored is not None:
         ix0, iy0 = min(ix0, stored.ix0), min(iy0, stored.iy0)
         ix1 = max(ix1, stored.ix0 + stored.values.shape[0] - 1)
         iy1 = max(iy1, stored.iy0 + stored.values.shape[1] - 1)
+    reused = _grid_cells(stored)
+    _log_grid_check(path, stored, (ix1 - ix0 + 1) * (iy1 - iy0 + 1))
     values = _fill_rectangle(ix0, ix1, iy0, iy1, stored, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
     grid = GSGridTables(values, ix0, iy0, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
     _lazy_grid_cache[path] = grid
     _try_save_grid_cache(path, grid)
+    _log_grid_ready(path, grid, reused, started)
     return grid
+
+
+def _grid_cells(grid: GSGridTables | None) -> int:
+    """Node count a stored rectangle holds; 0 when there is nothing stored."""
+    return 0 if grid is None else int(grid.values.shape[0] * grid.values.shape[1])
+
+
+def _log_grid_check(path: Path | None, stored: GSGridTables | None, target: int) -> None:
+    """Report what the stored grid covers, and therefore what happens next.
+
+    Three states, because they cost wildly different amounts: nothing stored (a
+    full build), stored but short of the requested window (an extension that
+    reuses every existing node bit-for-bit), and complete (nothing to do).
+    """
+    where = "in memory" if path is None else f"at {path}"
+    held = _grid_cells(stored)
+    if stored is None:
+        _log.info("GS grid: cache miss %s; building %d nodes", where, target)
+    elif held >= target:
+        _log.info("GS grid: cache hit %s; %d nodes complete, build skipped", where, held)
+    else:
+        _log.info(
+            "GS grid: cache incomplete %s; %d of %d nodes stored, building %d",
+            where,
+            held,
+            target,
+            target - held,
+        )
+
+
+def _log_grid_ready(path: Path | None, grid: GSGridTables, reused: int, started: float) -> None:
+    """Close a grid event with its wall cost and the cache it leaves behind.
+
+    Emitted on the complete-coverage path too, where the near-zero time beside
+    the same node count and size is the evidence that nothing was rebuilt. A
+    size of zero means the save failed (already warned about) or was never
+    attempted, so the grid is reported as memory-only rather than as an empty
+    file. The path is not repeated here; the preceding check line carries it.
+    """
+    on_disk = 0 if path is None else path_size(path)
+    where = format_size(on_disk) if on_disk else "held in memory, not persisted"
+    n_eta, n_theta2 = int(grid.values.shape[0]), int(grid.values.shape[1])
+    _log.info(
+        "GS grid: ready in %.2f s -- %d x %d nodes (%d built, %d reused), %s",
+        time.perf_counter() - started,
+        n_eta,
+        n_theta2,
+        n_eta * n_theta2 - reused,
+        reused,
+        where,
+    )
 
 
 def _grid_cache_key() -> tuple[float | int | str, ...]:
@@ -1090,8 +1148,11 @@ def _fill_rectangle(
     else:
         columns = [build_column(column) for column in range(n_columns)]
     values = np.stack(columns)
-    _log.info(
-        "built the Goudsmit-Saunderson grid: %d x %d tables of %d bins "
+    # Diagnostics, not the cache report: the worker count and this fill's own
+    # timing say how a build behaved, which only matters once it behaved oddly.
+    # The two INFO lines the callers emit are what a normal run reads.
+    _log.debug(
+        "filled the Goudsmit-Saunderson rectangle: %d x %d tables of %d bins "
         "(%d new, %d reused) in %.1f s (%d workers)",
         n_columns,
         n_rows,
@@ -1182,10 +1243,10 @@ def build_gs_grid(
 
         stored = None
         cache_file = None
+        started = time.perf_counter()
         if use_disk:
             directory = _GS_GRID_CACHE_DIR if cache_dir is None else Path(cache_dir)
             cache_file = _grid_cache_file(directory)
-            started = time.perf_counter()
             stored = _load_grid_cache(cache_file)
             if stored is not None:
                 s_ix_top = stored.ix0 + stored.values.shape[0] - 1
@@ -1197,11 +1258,8 @@ def build_gs_grid(
                     and iy_top <= s_iy_top
                 )
                 if covered:
-                    _log.info(
-                        "loaded the Goudsmit-Saunderson grid from %s in %.0f ms",
-                        cache_file,
-                        1e3 * (time.perf_counter() - started),
-                    )
+                    _log_grid_check(cache_file, stored, _grid_cells(stored))
+                    _log_grid_ready(cache_file, stored, _grid_cells(stored), started)
                     _grid_cache[key] = stored
                     return stored
                 # Partial coverage: extend to the union, so every stored node is
@@ -1211,10 +1269,13 @@ def build_gs_grid(
                 ix_top = max(ix_top, s_ix_top)
                 iy_top = max(iy_top, s_iy_top)
 
+        reused = _grid_cells(stored)
+        _log_grid_check(cache_file, stored, (ix_top - ix0 + 1) * (iy_top - iy0 + 1))
         values = _fill_rectangle(ix0, ix_top, iy0, iy_top, stored, nodes, bins, max_workers)
         grid = GSGridTables(values=values, ix0=ix0, iy0=iy0, n_u=nodes, bins_per_log=bins)
         if cache_file is not None:
             _try_save_grid_cache(cache_file, grid)
+        _log_grid_ready(cache_file, grid, reused, started)
         _grid_cache[key] = grid
         return grid
 

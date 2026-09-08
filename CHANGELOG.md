@@ -9,6 +9,19 @@ computed dose is listed under `Changed` or `Fixed` even when it is an improvemen
 the measured size of the effect where one was taken. A user re-running last month's plan
 must be able to find out from this file whether the numbers should have moved.
 
+## [Unreleased]
+
+### Changed
+
+- Both on-disk caches — the EPICS libraries and the Goudsmit-Saunderson grid — now
+  report themselves in the same two INFO records per event: what the check of the
+  existing cache found (missing, incomplete and by how much, or complete and therefore
+  skipped), then what the event cost in wall time and left behind in bytes. The
+  finalization is emitted on the reused path too, where a near-zero time beside an
+  unchanged size is the evidence that nothing was rebuilt. The Goudsmit-Saunderson
+  rectangle fill's own worker and timing detail moved to DEBUG. Logging only; no
+  cache layout, node value or dose change.
+
 ## [0.2.1] — 2026-09-06
 
 Startup and caching only. No dose value, cutoff or tolerance changes; a plan re-run

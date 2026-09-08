@@ -61,6 +61,26 @@ The check is fail-closed and deliberately awkward to bypass:
 Updating a pinned digest is not maintenance — it changes the cross-sections. Re-run the
 validation tier against the new library and record the outcome first.
 
+## What the caches say about themselves
+
+Both caches report the same two `logging.INFO` records per event, on the module logger
+(`pyradmc.…`) — nothing is printed, so set a handler to see them. The first says what
+the check of the existing cache found, and therefore whether the work that follows is
+skipped or executed; the second says what the event cost and what is now on disk. The
+finalization is emitted on the reused path too: a near-zero time beside an unchanged
+size is how you tell a skipped download from a fast one.
+
+```text
+EPDL2023.ALL: cache miss at ~/.cache/pyradmc/epics/EPDL2023.ALL; downloading from https://…
+EPDL2023.ALL: ready in 41.6 s -- 91.5 MB
+GS grid: cache incomplete at ~/.cache/pyradmc/gs-grid/gs-grid-6066f49e.npz; 4400 of 4680 nodes stored, building 280
+GS grid: ready in 26.31 s -- 60 x 78 nodes (280 built, 4400 reused), 19.2 MB
+```
+
+A grid that could not be persisted (a read-only cache directory, already a warning)
+finalizes as *held in memory, not persisted* rather than claiming a 0 B cache. The
+rectangle fill's own worker count and per-fill timing are `DEBUG`.
+
 ## Multiple-scattering table cache
 
 Reference and Warp transport share the deterministic Goudsmit-Saunderson grid at

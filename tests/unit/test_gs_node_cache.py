@@ -392,6 +392,116 @@ def test_parallel_extension_rebuilds_identical_nontrivial_rows(
     assert not parallel.flags.writeable
 
 
+def _info(caplog: pytest.LogCaptureFixture) -> list[str]:
+    import logging
+
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+
+
+def test_a_cold_eager_build_reports_the_miss_then_the_cost_and_the_size(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Cold: say up front that nodes are being built, then what that cost and left."""
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        grid = gs.build_gs_grid(-12.0, -12.0, 1.05e-12, cache_dir=tmp_path)
+
+    check, ready = _info(caplog)
+    assert "cache miss" in check
+    assert "building" in check
+    assert "ready in" in ready
+    assert str(gs._grid_cache_file(tmp_path)) in check
+    assert f"{grid.values.shape[0]} x {grid.values.shape[1]} nodes" in ready
+    assert "in memory" not in ready  # the size reported is the file actually written
+
+
+def test_a_warm_eager_load_reports_a_hit_a_skip_and_a_near_zero_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Warm: the same two records, so a reader can compare a cold run to a warm one."""
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+
+    gs.build_gs_grid(-12.0, -12.0, 1.05e-12, cache_dir=tmp_path)
+    monkeypatch.setattr(gs, "_grid_cache", {})  # a fresh process, warm disk
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        gs.build_gs_grid(-12.0, -12.0, 1.05e-12, cache_dir=tmp_path)
+
+    check, ready = _info(caplog)
+    assert "cache hit" in check
+    assert "build skipped" in check
+    assert "ready in" in ready
+    assert "0 built" in ready
+
+
+def test_a_partial_grid_reports_what_it_holds_and_what_it_must_still_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Incomplete coverage is its own state: the file is reused *and* extended."""
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+
+    held = gs.build_gs_grid(-12.0, -12.0, 1.05e-12, cache_dir=tmp_path)
+    stored_nodes = held.values.shape[0] * held.values.shape[1]
+    monkeypatch.setattr(gs, "_grid_cache", {})
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        grid = gs.build_gs_grid(-12.0, -11.7, 1.05e-12, cache_dir=tmp_path)
+
+    check, ready = _info(caplog)
+    target = grid.values.shape[0] * grid.values.shape[1]
+    assert "cache incomplete" in check
+    assert f"{stored_nodes} of {target} nodes" in check
+    assert f"{target - stored_nodes} built" in ready
+    assert f"{stored_nodes} reused" in ready
+
+
+def test_a_grid_that_could_not_be_persisted_says_so_instead_of_reporting_zero_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed write already warns; the finalization must not claim a 0 B cache."""
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+
+    def readonly(*args: object, **kwargs: object) -> None:
+        raise PermissionError("read-only cache directory")
+
+    monkeypatch.setattr(gs, "_save_grid_cache", readonly)
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        gs.build_gs_grid(-12.0, -12.0, 1.05e-12, cache_dir=tmp_path)
+
+    assert "in memory" in _info(caplog)[-1]
+
+
+def test_the_lazy_sampler_reports_its_extension_the_same_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reference path grows the same file and reports it in the same words."""
+    import logging
+
+    import pyradmc.data.goudsmit_saunderson as gs
+
+    monkeypatch.setattr(gs, "_GS_GRID_CACHE_DIR", tmp_path)
+    gs.gs_grid_node(-46, -111)
+    monkeypatch.setattr(gs, "_lazy_grid_cache", {})  # force a disk consult
+
+    with caplog.at_level(logging.INFO, logger="pyradmc"):
+        gs.gs_grid_node(-45, -110)
+
+    check, ready = _info(caplog)
+    assert "cache incomplete" in check
+    assert "1 of 4 nodes" in check
+    assert str(gs._grid_cache_file(tmp_path)) in check
+    assert "3 built, 1 reused" in ready
+
+
 def test_threaded_bracket_misses_share_immutable_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
