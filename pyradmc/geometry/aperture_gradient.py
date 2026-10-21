@@ -52,6 +52,7 @@ Stated prototype approximations, each refused at construction where it bites:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -67,12 +68,19 @@ from pyradmc.geometry.collimation import (
     jaw_edge_derivative,
     mlc_tip_edge_derivative,
 )
-from pyradmc.geometry.source import ParallelBeamSource, Primary, Source, SpectralBeamSource
+from pyradmc.geometry.source import (
+    BeamletSource,
+    ParallelBeamSource,
+    Primary,
+    Source,
+    SpectralBeamSource,
+)
 from pyradmc.rng import RNGState, uniform
 
 __all__ = [
     "BixelChainRuleSource",
     "EdgeDerivativeSource",
+    "EdgeGradientBeamletSource",
     "EdgeParameter",
     "FanEdgeDerivativeSource",
     "PathwiseDerivativeSource",
@@ -598,6 +606,50 @@ class ProfileChainRuleSource(_EdgeSampledSource):
         mass = self._cdf[k] - lower
         residual = np.clip((fractions - lower) / mass, 0.0, 1.0)
         return np.asarray(self._lows[k] + self._pitch * residual, dtype=np.float64)
+
+
+class EdgeGradientBeamletSource(BeamletSource):
+    """Many edge-gradient sources as the beamlets of one run.
+
+    Beamlet ``j`` emits exactly edge source ``j``'s rays, so a beamlet run of this
+    source computes every edge's ``dD/dx`` at once: as Dij columns (``run_dij``)
+    or, what an optimizer needs, already contracted with ``dL/dD``
+    (``run_beamlet_contraction``). Weights stay **signed** — a closing edge has a
+    negative derivative — which a contraction sums as they are; ``run_dij``'s
+    truncation is relative to a positive column maximum and is no place for
+    negative columns, so prefer the contraction (or carry the signs outside).
+    """
+
+    def __init__(self, edges: Sequence[Source]) -> None:
+        """Wrap the per-edge sources in beamlet order."""
+        if not edges:
+            raise ValueError("an edge set needs at least one edge")
+        self._edges = tuple(edges)
+
+    @property
+    def edges(self) -> tuple[Source, ...]:
+        """The per-edge sources, in beamlet order."""
+        return self._edges
+
+    @property
+    def max_energy(self) -> float:
+        """The highest energy any edge emits."""
+        return max(edge.max_energy for edge in self._edges)
+
+    @property
+    def n_beamlets(self) -> int:
+        """One beamlet per edge."""
+        return len(self._edges)
+
+    def emit(self, beamlet: int, rng_state: RNGState) -> Primary:
+        """Emit one ray of edge ``beamlet``."""
+        return self._edges[beamlet].emit(rng_state)
+
+    def sample_beamlet_batch(
+        self, seed: int, history_offset: int, n: int, beamlet: int
+    ) -> dict[str, NDArray[Any]]:
+        """Return edge ``beamlet``'s vectorized batch."""
+        return self._edges[beamlet].sample_batch(seed, history_offset, n)
 
 
 class RayFiniteDifferenceSource(Source):

@@ -417,3 +417,24 @@ def test_transmission_table_reuse_refuses_other_materials() -> None:
     with pytest.raises(ValueError, match="materials"):
         table.for_stack(other)
     assert table.for_stack(with_edge(_stack(), MLC_POS, 6.0))._stack.devices[1].tips_pos[0] == 6.0
+
+
+def test_edge_gradient_beamlets_delegate_to_their_edges() -> None:
+    """Beamlet j of the edge set emits exactly edge j's rays, signed weights kept."""
+    from pyradmc.geometry.aperture_gradient import EdgeGradientBeamletSource
+
+    edges = [
+        EdgeDerivativeSource(_beam(), _stack(), XS, MLC_POS),
+        EdgeDerivativeSource(_beam(), _stack(), XS, MLC_NEG),
+    ]
+    source = EdgeGradientBeamletSource(edges)
+    assert source.n_beamlets == 2
+    assert source.max_energy == ENERGY
+    rng = HostRNG()
+    for j, edge in enumerate(edges):
+        assert source.emit(j, rng.init_state(SEED, 3)) == edge.emit(rng.init_state(SEED, 3))
+        batch = source.sample_beamlet_batch(SEED, 5, 40, j)
+        direct = edge.sample_batch(SEED, 5, 40)
+        for name, column in direct.items():
+            np.testing.assert_array_equal(batch[name], column)
+    assert np.all(source.sample_beamlet_batch(SEED, 0, 40, 1)["weight"] <= 0.0)
