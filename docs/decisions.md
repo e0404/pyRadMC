@@ -442,9 +442,10 @@ NumPy costs 5.7 us each: the forward dose of the 10 segments took 100 s, and the
 gradient reference run 470 s. Evaluating the rest-of-stack transmission on the edge's own
 leaf pair only (exact under a parallel beam, pinned bit-identical) cut the reference run
 to 40 s, of which host ray sampling is still 31 s. Below ~3 000 histories per edge a
-fixed ~0.5 s per run of Dij assembly dominates. A loop of seconds per iteration needs
-in-kernel generation of the edge and collimated rays (the `@wp.func` collimation twins
-exist already) and per-edge scalar scoring in place of Dij columns.
+fixed ~0.5 s per run dominates, which a profile later showed is not Dij assembly but
+the host pre-sampling route seeding and draining the transport queues once per beamlet
+(~1.4 ms per edge); scoring the contraction instead of the Dij changed nothing at this
+grid size (0.58 s both, matched batch counts).
 
 **A Monte Carlo direct aperture optimization runs at seconds per iteration**
 (`examples/aperture_gradient_feasibility.py`, same problem): projected Adam on all 400
@@ -460,11 +461,51 @@ engine chose its built-in generators for `PencilBeamSource`, `ParallelBeamSource
 `BeamletGridSource` by `isinstance`, so a reweighting subclass silently transported as
 the open field (fixed: exact type, as `SpectralBeamSource` already did).
 
-Open, stated: parallel beam, monoenergetic, unfocused parameter device. A divergent fan
-needs `dT/dx` per ray direction rather than one profile; a spectrum needs one profile per
-energy; focused faces rotate about the focal spot when the edge moves. Leaf scatter (the
-first-Compton pre-solve) moves photons when the edge moves and is not covered; the
-attenuation configuration is.
+**The fan beam and the GPU route (2026-10-21).** Under a divergent fan an edge move is
+not a ray translation, so `FanEdgeDerivativeSource` importance-samples: rays along the
+edge from a proposal tabulated in `s = sqrt(|q - q0|)`, each weighted by its exact
+`dT/dx` from the chord edge-derivative twins (Hadamard: an endpoint on a surface moving
+with velocity `V` moves by `(n.V)/(n.d)`), energies from the beam's own spectrum, the
+focused-jaw jump on the edge line. Two fan-specific facts carried weight. The ray tangent
+to a rounded tip crosses the mid-plane short of the apex, by `R alpha^2 / 2` (measured
+0.095 mm at 2.6 cm off axis against 0.096 predicted), and that sliver holds about a
+quarter of the derivative mass: a proposal anchored at the apex was caught as a -27 %
+bias (z = -231); the support start is now the tangent in closed form. And near that
+tangent the float32 circle test cancels (`|p - c|^2 - R^2 ~ 1e-5` against an ulp of
+8e-6) and the kernel dropped exactly the rays carrying the largest weights, a 1-2 % bias
+that source-level means over 2e5 rays flagged at 7 sigma (a transport-level chi-squared
+over three edges had not); there the ray-circle gap factorizes without cancellation and
+the chord is closed-form. Unbiased against quadrature for both tip sides, straight and
+focused jaws; agrees with the CRN oracle through transport.
+
+The device route (`backends/warp/aperture.py`) uploads a whole edge set — every
+segment's stack in one device table, mu(E) rows per material, the per-edge geometry —
+builds the proposals on the device and generates the rays in-kernel; the contraction
+(`run_beamlet_contraction`, on both engines) scores `g_j = sum_v a_v D_vj` per column
+and batch without a Dij, in a fixed reduction order. A 400-edge fan gradient (6 MV,
+electrons on, 10 segments, 1 000 histories per edge) took 0.04 s against 2.67 s on the
+host route; rebuilding the 400 edge sources after a leaf move fell from 3.94 s to 0.04 s
+with the closed-form support start and device-built tables.
+
+**A Monte Carlo direct aperture optimization on a 6 MV fan runs at 0.6 s per
+iteration, fully on the GPU** (`examples/aperture_gradient_fan_dao.py`, RTX 4070 at
+healthy clocks): per iteration a device head pre-solve in attenuation mode plus transport
+for each of the 10 segments (4e5 histories each, one primary sample shared by the
+segments: 0.52 s) and the 400-edge gradient (2 000 histories per edge: 0.09 s). The loss
+fell from 1.65 to 0.26 in 40 iterations, about 25 s in all. The forward dose is now the
+cost; the gradient no longer is.
+
+Correlated sampling, the shipped Dij default, makes the columns share their
+fluctuations, so a chi-squared across columns is inflated (AGENTS.md 8): one fan
+comparison failed for exactly that reason before any kernel existed, and an earlier
+contraction test had passed only by the luck of its seed. Cross-column comparisons
+use the independent mapping.
+
+Open, stated: the parallel-beam sources stay monoenergetic and parallel-only; the fan
+estimator needs focused leaf sides, the focal spot at the stack frame's origin and the
+aperture axes on the frame's axes (a gantry angle is the adapter's frame rotation, as
+for every source). Leaf scatter (the first-Compton pre-solve) moves photons when the
+edge moves and is not covered; the attenuation configuration is.
 
 ## Hazards learned the hard way
 
