@@ -383,3 +383,37 @@ def test_strip_restricted_rest_of_stack_is_bit_identical(parameter: EdgeParamete
     directions = np.tile([0.0, 0.0, 1.0], (len(points), 1))
     expected = source.weight_scale * full.factors(np.full(len(points), ENERGY), points, directions)
     np.testing.assert_array_equal(weights, expected)
+
+
+def test_moved_edges_reuse_cached_tables_bit_identically() -> None:
+    """Rebuilding a source after the leaves move reuses the profile and mu tables.
+
+    Under a parallel beam the edge profile is translation-invariant along the leaf
+    travel and the mu(E) tables depend only on the materials, so an optimizer
+    re-targeting hundreds of edges per iteration need not rebuild either; the
+    reused source must be bit-identical to one built from scratch.
+    """
+    from pyradmc.geometry import aperture_gradient
+
+    moved = with_edge(_stack(), MLC_POS, 5.4)
+    warm = EdgeDerivativeSource(_beam(), _stack(), XS, MLC_POS)  # fills the caches
+    reused = EdgeDerivativeSource(_beam(), moved, XS, MLC_POS)
+    aperture_gradient.clear_caches()
+    fresh = EdgeDerivativeSource(_beam(), moved, XS, MLC_POS)
+    u = np.random.default_rng(SEED).random((500, 2))
+    for a, b in zip(reused._rays(u[:, 0], u[:, 1]), fresh._rays(u[:, 0], u[:, 1]), strict=True):
+        np.testing.assert_array_equal(a, b)
+    assert reused.weight_scale == fresh.weight_scale
+    assert warm.edge_coordinate(0.3) + 0.15 == pytest.approx(reused.edge_coordinate(0.3))
+
+
+def test_transmission_table_reuse_refuses_other_materials() -> None:
+    from pyradmc.geometry.collimation import _StackTransmission
+
+    table = _StackTransmission(_stack(), XS, ENERGY, 0.010, 512)
+    other = replace(
+        _stack(), devices=(replace(_stack().devices[0], density=1.0), _stack().devices[1])
+    )
+    with pytest.raises(ValueError, match="materials"):
+        table.for_stack(other)
+    assert table.for_stack(with_edge(_stack(), MLC_POS, 6.0))._stack.devices[1].tips_pos[0] == 6.0

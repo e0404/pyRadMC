@@ -446,6 +446,20 @@ fixed ~0.5 s per run of Dij assembly dominates. A loop of seconds per iteration 
 in-kernel generation of the edge and collimated rays (the `@wp.func` collimation twins
 exist already) and per-edge scalar scoring in place of Dij columns.
 
+**A Monte Carlo direct aperture optimization runs at seconds per iteration**
+(`examples/aperture_gradient_feasibility.py`, same problem): projected Adam on all 400
+tips and the 10 MU weights, each iteration a fresh forward dose (3e5 histories per
+segment) and a fresh gradient (1 000 per edge), 1.8 s per iteration on the RTX 4070
+with host ray sampling still in the loop. With a `1/sqrt(k)` step the loss fell
+monotonically from 1.61 to 0.34 in 25 iterations; at a constant 0.5 mm step it stalled
+after ~10 and drifted back up, the stochastic-gradient noise floor. Building the 400
+edge sources once per iteration costs 0.1 s, because the mu(E) tables and the inverse
+edge profiles do not depend on the leaf positions and are shared (bit-identical to a
+fresh build, pinned). The first run of this study also surfaced an engine bug: the Warp
+engine chose its built-in generators for `PencilBeamSource`, `ParallelBeamSource` and
+`BeamletGridSource` by `isinstance`, so a reweighting subclass silently transported as
+the open field (fixed: exact type, as `SpectralBeamSource` already did).
+
 Open, stated: parallel beam, monoenergetic, unfocused parameter device. A divergent fan
 needs `dT/dx` per ray direction rather than one profile; a spectrum needs one profile per
 energy; focused faces rotate about the focal spot when the edge moves. Leaf scatter (the

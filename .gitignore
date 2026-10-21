@@ -35,6 +35,7 @@ examples/halcyon_primary_fluence.dat
 # them. The figures the README embeds live in docs/assets/ instead, which is where a
 # documentation asset belongs; an example's own output is not one.
 examples/*.png
+examples/*.gif
 examples/*.csv
 
 # Local scratch: comparison scripts, sweeps and figures that need the vendor workbook,

@@ -43,6 +43,7 @@ Stated v1 approximations (each also noted where it bites):
 
 from __future__ import annotations
 
+import copy
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -969,6 +970,19 @@ class _StackTransmission(_RayWeightModel):
             ]
         )
         self._densities = np.asarray(stack.densities, dtype=np.float64)
+
+    def for_stack(self, stack: BeamLimitingStack) -> _StackTransmission:
+        """Return a copy evaluating ``stack`` with this table's mu(E) rows.
+
+        The rows depend only on the device materials and densities, so a stack whose
+        devices moved (an optimizer re-targeting leaves) reuses them unchanged; a
+        different material or density sequence is refused.
+        """
+        if stack.materials != self._stack.materials or stack.densities != self._stack.densities:
+            raise ValueError("table reuse needs the same device materials and densities")
+        clone = copy.copy(self)
+        clone._stack = stack
+        return clone
 
     def factors(self, energies: _F64, origins: _F64, directions: _F64) -> _F64:
         """Per-ray transmission factors in [0, 1], vectorized."""

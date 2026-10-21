@@ -75,6 +75,7 @@ __all__ = [
     "PathwiseDerivativeSource",
     "ProfileChainRuleSource",
     "RayFiniteDifferenceSource",
+    "clear_caches",
     "edge_value",
     "isolated_block",
     "isolated_parameter",
@@ -161,6 +162,48 @@ def with_edge(
     devices = list(stack.devices)
     devices[parameter.device] = moved
     return replace(stack, devices=tuple(devices))
+
+
+# Tables that never depend on an edge's position, shared across sources: an optimizer
+# re-targets hundreds of edges per iteration. Keyed on the cross-section source's id;
+# the entry holds the source itself, so a recycled id cannot alias a dead one.
+_TABLES: dict[tuple[Any, ...], tuple[CrossSectionSource, _StackTransmission]] = {}
+_PROFILES: dict[tuple[Any, ...], tuple[CrossSectionSource, _F64]] = {}
+
+
+def clear_caches() -> None:
+    """Drop the shared mu(E) tables and inverse edge profiles (tests, memory)."""
+    _TABLES.clear()
+    _PROFILES.clear()
+
+
+def _transmission_for(
+    stack: BeamLimitingStack, cross_sections: CrossSectionSource, e_max: float
+) -> _StackTransmission:
+    """Build a stack transmission whose mu(E) rows come from the shared table cache."""
+    key = (id(cross_sections), stack.materials, stack.densities, e_max)
+    entry = _TABLES.get(key)
+    if entry is None or entry[0] is not cross_sections:
+        entry = (
+            cross_sections,
+            _StackTransmission(stack, cross_sections, e_max, _E_MIN, _N_MU_TABLE),
+        )
+        _TABLES[key] = entry
+    return entry[1].for_stack(stack)
+
+
+def _block_shape(device: JawPair | MLC) -> tuple[Any, ...]:
+    """Everything the edge profile depends on under a parallel beam, but the position."""
+    if isinstance(device, MLC):
+        return (
+            "mlc",
+            device.z_top,
+            device.z_bottom,
+            device.tip_radius,
+            device.material,
+            device.density,
+        )
+    return ("jaw", device.z_top, device.z_bottom, device.material, device.density)
 
 
 def _retracted(stack: BeamLimitingStack, parameter: EdgeParameter) -> BeamLimitingStack:
@@ -289,15 +332,21 @@ class _EdgeSampledSource(Source):
             raise ValueError("the parameter's edge lies outside the beam's field")
         # Beyond this distance into the block every vertical ray sees the full slab.
         self._span = span + (device.z_bottom - device.z_top) + 1.0
-        self._isolated = _StackTransmission(
-            isolated_block(stack, parameter), cross_sections, beam.max_energy, _E_MIN, _N_MU_TABLE
-        )
-        self._other = _StackTransmission(
+        # The isolated block is evaluated with its edge at q = 0 (a canonical,
+        # position-free profile), so a source rebuilt after the edge moved reuses
+        # the cached profile and is bit-identical to one built from scratch.
+        canonical = with_edge(isolated_block(stack, parameter), isolated_parameter(parameter), 0.0)
+        self._isolated = _transmission_for(canonical, cross_sections, beam.max_energy)
+        self._other = _transmission_for(
             _strip_restricted(_retracted(stack, parameter), parameter),
             cross_sections,
             beam.max_energy,
-            _E_MIN,
-            _N_MU_TABLE,
+        )
+        self._profile_key = (
+            _block_shape(device),
+            parameter.side,
+            beam.energy,
+            id(cross_sections),
         )
         self._t_min = float(self._isolated_transmission(np.array([self._span]))[0])
         area = (beam.x_range[1] - beam.x_range[0]) * (beam.y_range[1] - beam.y_range[0])
@@ -326,7 +375,7 @@ class _EdgeSampledSource(Source):
 
     def _isolated_transmission(self, depth: _F64) -> _F64:
         """Isolated-block transmission at ``depth`` cm into the block from its edge."""
-        q = self._x + self._sign * depth
+        q = self._sign * depth  # canonical frame: the edge at q = 0
         r = np.full_like(q, 0.5 * (self._r_range[0] + self._r_range[1]))
         points = self._engine_points(q, r)
         directions = np.tile([0.0, 0.0, 1.0], (q.size, 1))
@@ -416,6 +465,11 @@ class EdgeDerivativeSource(_EdgeSampledSource):
         if n_table < 2:
             raise ValueError(f"n_table must be at least 2, got {n_table}")
         self._fractions = np.linspace(0.0, 1.0, n_table)
+        key = (*self._profile_key, n_table)
+        cached = _PROFILES.get(key)
+        if cached is not None and cached[0] is cross_sections:
+            self._depths = cached[1]
+            return
         targets = self._t_min + self._fractions * (1.0 - self._t_min)
         # Smallest depth whose transmission is <= target: T0 decreases with depth,
         # so this is the inverse at a smooth point and the jump location at a jump.
@@ -427,6 +481,7 @@ class EdgeDerivativeSource(_EdgeSampledSource):
             lo = np.where(above, mid, lo)
             hi = np.where(above, hi, mid)
         self._depths = hi
+        _PROFILES[key] = (cross_sections, hi)
 
     def edge_coordinate(self, fraction: float) -> float:
         """Map a uniform ``fraction`` to its across-edge coordinate ``q`` (cm)."""
