@@ -187,7 +187,8 @@ def _device_rays(edges, n_per: int):
     weights = queue.weight.numpy()[:total].astype(np.float64).reshape(len(edges), n_per)
     energies = queue.energy.numpy()[:total].astype(np.float64).reshape(len(edges), n_per)
     directions = np.stack([queue.ux.numpy(), queue.uy.numpy(), queue.uz.numpy()], axis=1)
-    return weights, energies, directions[:total].astype(np.float64).reshape(len(edges), n_per, 3)
+    directions = directions[:total].astype(np.float64).reshape(len(edges), n_per, 3)
+    return weights, energies, directions, edge_set
 
 
 def _response(edge, directions: np.ndarray) -> np.ndarray:
@@ -205,15 +206,19 @@ def test_device_weights_follow_the_host_arithmetic_ray_by_ray() -> None:
     accurate; the near-tangent rays are covered by the source-level means below.
     """
     edges = _edges()
-    weights, energies, directions = _device_rays(edges, 20_000)
-    for j, edge in enumerate(edges[:2]):  # the smooth tip edges
+    weights, energies, directions, edge_set = _device_rays(edges, 20_000)
+    n_table = edge_set.n_table
+    s_tables = edge_set.s.numpy().astype(np.float64).reshape(-1, n_table)
+    cell_tables = edge_set.cell.numpy().astype(np.float64).reshape(-1, n_table - 1)
+    for j, edge in enumerate(edges[:2]):  # the smooth tip edges: tables 0 and 1
         local = directions[j] @ edge._axes.T
         q = local[:, 0] / local[:, 2] * edge._z_mid
         r = local[:, 1] / local[:, 2] * edge._z_mid
         far = edge._sign * (q - edge._q0) > 1.0e-2
         s = np.sqrt(np.abs(q - edge._q0))
-        cell = np.clip(np.searchsorted(edge._s, s, side="right") - 1, 0, len(edge._s) - 2)
-        density = edge._cell_density[cell] / (2.0 * s)
+        # The device's own (float32) proposal tables: the density it weights by.
+        cell = np.clip(np.searchsorted(s_tables[j], s, side="right") - 1, 0, n_table - 2)
+        density = cell_tables[j][cell] / (2.0 * s)
         _, engine = edge._directions(q, r)
         inside = (
             (q >= edge._field[0][0]) & (q <= edge._field[0][1])
@@ -237,7 +242,7 @@ def test_device_rays_are_unbiased_at_the_source(j: int) -> None:
     weights and are where a float32 circle test cancels.
     """
     edges = _edges()
-    weights, _, directions = _device_rays(edges, 200_000)
+    weights, _, directions, _ = _device_rays(edges, 200_000)
     host = edges[j].sample_batch(SEED + 7, 0, 200_000)
     host_dirs = np.stack([host["ux"], host["uy"], host["uz"]], axis=1).astype(np.float64)
     host_w = host["weight"].astype(np.float64)

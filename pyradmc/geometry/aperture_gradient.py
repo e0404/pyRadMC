@@ -90,6 +90,7 @@ __all__ = [
     "RayFiniteDifferenceSource",
     "clear_caches",
     "edge_value",
+    "fan_support_start",
     "isolated_block",
     "isolated_parameter",
     "with_edge",
@@ -824,16 +825,61 @@ class PathwiseDerivativeSource(Source):
         return out
 
 
+def _support_start(block: JawPair | MLC, x: float, sign: float, z_mid: float) -> float | None:
+    """Mid-plane coordinate of the first focal ray with a chord through ``block``.
+
+    A rounded tip (circle of radius ``R`` centred at ``c = x + sign R`` on the
+    mid-plane, in the ``(u, w)`` projection where the fan geometry is
+    ``v``-invariant): the tangent from the focal spot, the root of
+    ``z^2 (c - q)^2 = R^2 (q^2 + z^2)`` on the open side,
+
+        q0 = (c z^2 - sign z R sqrt(z^2 + c^2 - R^2)) / (z^2 - R^2),
+
+    valid while the tangent point lies inside the slab (``None`` otherwise, for a
+    bisection fallback). A straight face at ``e``: the ray through its far corner,
+    ``q0 = e z_mid / w_far`` with ``w_far`` the slab face the diverging ray reaches
+    the face at first. A focused face is crossed end-on: ``q0 = x``.
+    """
+    z = z_mid
+    if isinstance(block, MLC):
+        radius = block.tip_radius
+        c = x + sign * radius
+        root = math.sqrt(z * z + c * c - radius * radius)
+        q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
+        # The tangent point: the foot of the perpendicular from the centre.
+        norm = math.hypot(q0, z)
+        foot = (c * q0 + z * z) / norm
+        w_tangent = foot * z / norm
+        if not block.z_top <= w_tangent <= block.z_bottom:
+            return None
+        return q0
+    if block.focused:
+        return x
+    w_far = block.z_bottom if sign * x >= 0.0 else block.z_top
+    return x * z / w_far
+
+
+def fan_support_start(record: FanEdgeRecord) -> float:
+    """Return the support start ``q0`` of a fan edge (closed form, see :func:`_support_start`)."""
+    q0 = _support_start(record.block, record.x, record.sign, record.z_mid)
+    if q0 is None:
+        raise ValueError("the tangent point lies outside the slab; no closed-form start")
+    return q0
+
+
 @dataclass(frozen=True)
 class FanEdgeRecord:
     """One fan edge as plain data: the contract with an in-kernel generator.
 
-    ``kind`` is 0 for a rounded MLC tip, 1 for a straight jaw face (both smooth:
-    proposal tables ``s``/``cdf``/``cell_density`` sample ``q = q0 + sign s^2``) and
-    2 for a focused jaw (a jump: every ray on ``q = x``, no tables). ``block`` is the
-    isolated block (:func:`isolated_block`), ``stack``/``device`` the full stack and
-    the parameter's device in it: the rest-of-stack transmission is the stack's
-    optical depth minus the block's. The remaining fields are those of
+    ``kind`` is 0 for a rounded MLC tip, 1 for a straight jaw face (both smooth: a
+    proposal sampled as ``q = q0 + sign s^2``, ``s`` in ``[0, sqrt(span)]``) and 2 for a
+    focused jaw (a jump: every ray on ``q = x``). ``block`` is the isolated block
+    (:func:`isolated_block`), ``stack``/``device`` the full stack and the parameter's
+    device in it: the rest-of-stack transmission is the stack's optical depth minus
+    the block's. The proposal itself is built by the consumer — the derivative
+    density along the edge's central ray ``r_c`` at ``e_ref`` on ``n_table`` nodes, with
+    a ``defensive`` uniform share — so a device can tabulate it in parallel; any
+    consistent proposal is unbiased. The remaining fields are those of
     :class:`FanEdgeDerivativeSource`, whose ``_rays`` the generator mirrors.
     """
 
@@ -849,9 +895,11 @@ class FanEdgeRecord:
     r_range: tuple[float, float]
     field: tuple[tuple[float, float], tuple[float, float]]
     scale: float
-    s: _F64
-    cdf: _F64
-    cell_density: _F64
+    span: float
+    r_c: float
+    e_ref: float
+    n_table: int
+    defensive: float
     spectrum: Spectrum
     cross_sections: CrossSectionSource
     e_max: float
@@ -966,39 +1014,51 @@ class FanEdgeDerivativeSource(Source):
         self._other = _transmission_for(rest, cross_sections, beam.max_energy)
         self._jump = isinstance(device, JawPair) and device.focused
         tip = device.tip_radius if isinstance(device, MLC) else 0.0
-        span = tip + (device.z_bottom - device.z_top) + 1.0
+        self._span = tip + (device.z_bottom - device.z_top) + 1.0
+        self._r_c = 0.5 * (self._r_range[0] + self._r_range[1])
+        self._n_table = n_table
+        self._defensive = defensive
         self._q0 = self._x
-        self._s = np.zeros(0)
-        self._cdf = np.zeros(0)
-        self._cell_density = np.zeros(0)
+        self._tables: tuple[_F64, _F64, _F64] | None = None
         if self._jump:
             return
+        q0 = _support_start(self._block, self._x, self._sign, self._z_mid)
+        if q0 is None:
+            # Support start by bisection on the chord: the first crossing, coming
+            # from outside the block, with a chord.
+            lo, hi = self._x - self._sign * 1.0, self._x + self._sign * self._span
+            for _ in range(_BISECTION_STEPS):
+                mid = 0.5 * (lo + hi)
+                if self._block_chords(np.array([mid]), np.array([self._r_c]))[0] > 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            q0 = hi
+        self._q0 = q0
 
-        # Support start: the first crossing, coming from outside the block, with a chord.
-        r_c = 0.5 * (self._r_range[0] + self._r_range[1])
-        lo, hi = self._x - self._sign * 1.0, self._x + self._sign * span
-        for _ in range(_BISECTION_STEPS):
-            mid = 0.5 * (lo + hi)
-            if self._block_chords(np.array([mid]), np.array([r_c]))[0] > 0.0:
-                hi = mid
+    def _proposal(self) -> tuple[_F64, _F64, _F64]:
+        """Return the host proposal tables ``(s, cdf, cell_density)``, built on first use.
+
+        Only the host routes need them (an in-kernel generator tabulates its own
+        from :meth:`device_record`), so construction stays cheap for an optimizer
+        that rebuilds every edge each iteration.
+        """
+        if self._tables is None:
+            n = self._n_table
+            s_max = math.sqrt(self._span)
+            s = np.linspace(0.0, s_max, n)
+            q = self._q0 + self._sign * s**2
+            e_ref = np.full(n, self._beam.spectrum.mean_energy)
+            density = np.abs(self._derivative(q, np.full(n, self._r_c), e_ref))
+            f = 2.0 * s * density
+            mass = 0.5 * (f[:-1] + f[1:]) * np.diff(s)
+            uniform_share = np.diff(s) / s_max
+            if mass.sum() > 0.0:
+                mass = (1.0 - self._defensive) * mass / mass.sum() + self._defensive * uniform_share
             else:
-                lo = mid
-        self._q0 = hi
-        s_max = math.sqrt(span)
-        s = np.linspace(0.0, s_max, n_table)
-        q = self._q0 + self._sign * s**2
-        e_ref = np.full(n_table, beam.spectrum.mean_energy)
-        density = np.abs(self._derivative(q, np.full(n_table, r_c), e_ref))
-        f = 2.0 * s * density
-        mass = 0.5 * (f[:-1] + f[1:]) * np.diff(s)
-        uniform_share = np.diff(s) / s_max
-        if mass.sum() > 0.0:
-            mass = (1.0 - defensive) * mass / mass.sum() + defensive * uniform_share
-        else:
-            mass = uniform_share
-        self._s = s
-        self._cdf = np.cumsum(mass) / mass.sum()
-        self._cell_density = mass / mass.sum() / np.diff(s)
+                mass = uniform_share
+            self._tables = (s, np.cumsum(mass) / mass.sum(), mass / mass.sum() / np.diff(s))
+        return self._tables
 
     @property
     def max_energy(self) -> float:
@@ -1027,9 +1087,11 @@ class FanEdgeDerivativeSource(Source):
             r_range=self._r_range,
             field=self._field,
             scale=self._scale,
-            s=self._s,
-            cdf=self._cdf,
-            cell_density=self._cell_density,
+            span=self._span,
+            r_c=self._r_c,
+            e_ref=self._beam.spectrum.mean_energy,
+            n_table=self._n_table,
+            defensive=self._defensive,
             spectrum=self._beam.spectrum,
             cross_sections=self._cross_sections,
             e_max=self._beam.max_energy,
@@ -1090,14 +1152,15 @@ class FanEdgeDerivativeSource(Source):
             full = self._block_t.factors(energies, origins, inside)
             core = self._sign * (1.0 - full)
         else:
-            k = np.minimum(np.searchsorted(self._cdf, u_q, side="right"), self._cdf.size - 1)
-            lower = np.where(k > 0, self._cdf[np.maximum(k - 1, 0)], 0.0)
-            residual = np.clip((u_q - lower) / (self._cdf[k] - lower), 0.0, 1.0)
-            s = self._s[k] + (self._s[k + 1] - self._s[k]) * residual
+            s_grid, cdf, cell_density = self._proposal()
+            k = np.minimum(np.searchsorted(cdf, u_q, side="right"), cdf.size - 1)
+            lower = np.where(k > 0, cdf[np.maximum(k - 1, 0)], 0.0)
+            residual = np.clip((u_q - lower) / (cdf[k] - lower), 0.0, 1.0)
+            s = s_grid[k] + (s_grid[k + 1] - s_grid[k]) * residual
             q = self._q0 + self._sign * s**2
             _, engine = self._directions(q, r)
             # Proposal density in q: the cell's density in s over |dq/ds| = 2 s.
-            density = self._cell_density[k] / np.maximum(2.0 * s, 1.0e-300)
+            density = cell_density[k] / np.maximum(2.0 * s, 1.0e-300)
             core = np.where(s > 0.0, self._derivative(q, r, energies) / density, 0.0)
         local_u, local_v = (q, r) if self._q_axis == 0 else (r, q)
         inside_field = (

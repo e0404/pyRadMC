@@ -85,6 +85,9 @@ class EdgeSet:
     v_lo: wp.array(dtype=float)
     v_hi: wp.array(dtype=float)
     scale: wp.array(dtype=float)
+    r_c: wp.array(dtype=float)
+    e_ref: wp.array(dtype=float)
+    defensive: wp.array(dtype=float)
     b_z_top: wp.array(dtype=float)
     b_z_bottom: wp.array(dtype=float)
     b_radius: wp.array(dtype=float)
@@ -169,18 +172,15 @@ def upload_edge_set(source: EdgeGradientBeamletSource, device: str) -> tuple[Edg
     combined, firsts = _concatenate(compiled)
 
     n_edges = len(records)
-    n_table = max((len(rec.s) for rec in records if rec.kind != 2), default=2)
+    smooth = [k for k, rec in enumerate(records) if rec.kind != 2]
+    n_table = records[smooth[0]].n_table if smooth else 2
+    if any(records[k].n_table != n_table for k in smooth):
+        raise ValueError("every smooth edge of a set needs the same n_table")
     table_index = np.full(n_edges, -1, dtype=np.int32)
-    s_rows, cdf_rows, cell_rows = [], [], []
-    for k, rec in enumerate(records):
-        if rec.kind == 2:
-            continue
-        if len(rec.s) != n_table:
-            raise ValueError("every smooth edge of a set needs the same n_table")
-        table_index[k] = len(s_rows)
-        s_rows.append(rec.s)
-        cdf_rows.append(rec.cdf)
-        cell_rows.append(rec.cell_density)
+    table_index[smooth] = np.arange(len(smooth), dtype=np.int32)
+    # The s grids are host linspaces; the cumulative proposal on them is
+    # tabulated on the device (build_proposals) once the set is complete.
+    s_rows = [np.linspace(0.0, math.sqrt(records[k].span), n_table) for k in smooth]
 
     def farr(values) -> wp.array:
         return wp.array(np.asarray(values, dtype=np.float32), dtype=float, device=device)
@@ -210,6 +210,9 @@ def upload_edge_set(source: EdgeGradientBeamletSource, device: str) -> tuple[Edg
     es.v_lo = farr(column(lambda r: r.field[1][0]))
     es.v_hi = farr(column(lambda r: r.field[1][1]))
     es.scale = farr(column(lambda r: r.scale))
+    es.r_c = farr(column(lambda r: r.r_c))
+    es.e_ref = farr(column(lambda r: r.e_ref))
+    es.defensive = farr(column(lambda r: r.defensive))
     es.b_z_top = farr(column(lambda r: r.block.z_top))
     es.b_z_bottom = farr(column(lambda r: r.block.z_bottom))
     es.b_radius = farr(column(lambda r: r.block.tip_radius if isinstance(r.block, MLC) else 0.0))
@@ -224,8 +227,9 @@ def upload_edge_set(source: EdgeGradientBeamletSource, device: str) -> tuple[Edg
     )
     empty = np.zeros(1)
     es.s = farr(np.concatenate(s_rows) if s_rows else empty)
-    es.cdf = farr(np.concatenate(cdf_rows) if cdf_rows else empty)
-    es.cell = farr(np.concatenate(cell_rows) if cell_rows else empty)
+    cells = max(1, len(smooth) * (n_table - 1))
+    es.cdf = wp.zeros(cells, dtype=float, device=device)
+    es.cell = wp.zeros(cells, dtype=float, device=device)
     es.seg_origin = farr(np.concatenate([c.origin for c in compiled]))
     es.seg_rot = farr(np.concatenate([c.rotation for c in compiled]))
     es.seg_lo = iarr(firsts)
@@ -234,16 +238,22 @@ def upload_edge_set(source: EdgeGradientBeamletSource, device: str) -> tuple[Edg
 
     energies = np.geomspace(_E_MIN, first.e_max, _N_MU)
     xs = first.cross_sections
-    log_mu = np.array(
-        [
-            np.log([xs.mu_over_rho_total(float(e), int(material)) for e in energies])
-            for material in combined.material
-        ]
-    )
+    rows = {
+        int(material): np.log([xs.mu_over_rho_total(float(e), int(material)) for e in energies])
+        for material in np.unique(combined.material)
+    }
+    log_mu = np.array([rows[int(material)] for material in combined.material])
     es.log_e_min = float(math.log(_E_MIN))
     es.inv_dlog = float((_N_MU - 1) / (math.log(first.e_max) - math.log(_E_MIN)))
     es.n_mu = _N_MU
     es.log_mu = wp.array(log_mu.astype(np.float32), dtype=float, device=device)
+    if smooth:
+        wp.launch(
+            build_proposals,
+            dim=len(smooth),
+            inputs=[es, iarr(smooth)],
+            device=device,
+        )
     spectrum = (farr(first.spectrum.edges), farr(first.spectrum.cdf))
     return es, spectrum
 
@@ -256,6 +266,135 @@ def _mu(es: EdgeSet, row: int, energy: float) -> float:
     i = wp.min(int(t), es.n_mu - 2)
     f = t - float(i)
     return wp.exp(es.log_mu[row, i] * (1.0 - f) + es.log_mu[row, i + 1] * f) * es.stack.density[row]
+
+
+@wp.func
+def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float, dw: float):
+    """Return ``(l_block, rate, l_rest)`` of edge ``j``'s block along one focal ray.
+
+    ``l_block``/``rate`` are the chord and its edge derivative that the weight uses;
+    ``l_rest`` is the twin's chord, which the stack's optical depth also contains,
+    so ``tau_stack - mu l_rest`` is the rest of the stack exactly. Near a rounded
+    tip's tangent ray (``s^2 < _NEAR_TANGENT_S2``) the twin's float32 circle test
+    cancels (``|p - c|^2 - R^2 ~ 1e-5`` against an ulp of 8e-6 at ``R = 8`` cm) and
+    loses the rays carrying the largest weights; there the gap between ray and
+    circle factorizes without cancellation,
+
+        g = s^2 (z + sign R (q + q0) / (A + A0)) / A,   A = sqrt(q^2 + z^2),
+
+    and the chord is the bare disc chord (half a millimetre long, inside a 6 cm
+    slab, a tip radius from the leaf body), so chord and rate are closed-form:
+    exact, not an expansion.
+    """
+    kind = es.kind[j]
+    sign = es.sign[j]
+    zm = es.z_mid[j]
+    above = int(0)  # noqa: UP018, RUF046 -- Warp needs the constructor to declare a mutated var
+    if sign > 0.0:
+        above = 1
+    l_block = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    rate = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    l_rest = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    if kind == 0:
+        l_block = mlc_leaf_path_length(
+            0.0, 0.0, 0.0, du, dv, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_radius[j],
+            es.b_lo[j], es.b_hi[j], es.x[j], 1, above,
+        )  # fmt: skip
+        # The stack's optical depth below holds the twin's chord of this very leaf:
+        # subtracting the same float32 value keeps T_rest exact either way.
+        l_rest = l_block
+        if s * s < _NEAR_TANGENT_S2:
+            # The closed-form near-tangent chord (see the docstring).
+            radius = es.b_radius[j]
+            a_q = wp.sqrt(qq * qq + zm * zm)
+            a_0 = wp.sqrt(es.q0[j] * es.q0[j] + zm * zm)
+            gap = s * s * (zm + sign * radius * (qq + es.q0[j]) / (a_q + a_0)) / a_q
+            gap = wp.max(gap, 0.0)
+            half = wp.sqrt(gap * (2.0 * radius - gap))
+            to_3d = 1.0 / wp.sqrt(du * du + dw * dw)
+            l_block = 2.0 * half * to_3d
+            rate = 0.0
+            if half > 0.0:
+                rate = to_3d * 2.0 * (radius - gap) / half * (-sign * zm / a_q)
+        else:
+            rate = mlc_tip_edge_derivative(
+                0.0, 0.0, 0.0, du, dv, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_radius[j],
+                es.b_lo[j], es.b_hi[j], es.x[j], 1, above,
+            )  # fmt: skip
+    else:
+        d_q = du
+        if es.q_axis[j] == 1:
+            d_q = dv
+        l_block = jaw_path_length(
+            0.0, d_q, 0.0, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_lo[j], es.b_hi[j],
+            es.b_focused[j], 0,
+        )  # fmt: skip
+        l_rest = l_block
+        rate = jaw_edge_derivative(
+            0.0, d_q, 0.0, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_lo[j], es.b_hi[j],
+            es.b_focused[j], above,
+        )  # fmt: skip
+
+    return l_block, rate, l_rest
+
+
+@wp.kernel
+def build_proposals(es: EdgeSet, smooth: wp.array(dtype=wp.int32)):
+    """Tabulate one smooth edge's proposal: the host ``_proposal``, on the device.
+
+    The derivative density ``|dT/dx|`` along the edge's central ray ``r_c`` at the
+    reference energy on the s grid (``q = q0 + sign s^2``), turned into cell masses
+    ``(f_k + f_k+1) ds / 2`` with ``f = 2 s rho`` (the density in ``s``, finite at a
+    tip's tangent ray), mixed with the defensive uniform share and normalized into
+    the cumulative ``cdf`` and the per-cell density ``cell``. One thread per edge,
+    sequential over its nodes; any consistent proposal is unbiased, and the
+    generator reads exactly these tables.
+    """
+    t = wp.tid()
+    j = smooth[t]
+    n = es.n_table
+    soff = es.table[j] * n
+    coff = es.table[j] * (n - 1)
+    sign = es.sign[j]
+    zm = es.z_mid[j]
+    s_max = es.s[soff + n - 1]
+    energy = es.e_ref[j]
+    mu_block = _mu(es, es.device[j], energy)
+    rr = es.r_c[j]
+    # First pass: the derivative mass per cell, and its total.
+    total = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    f_prev = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    for k in range(n):
+        sk = es.s[soff + k]
+        qq = es.q0[j] + sign * sk * sk
+        lu = qq
+        lv = rr
+        if es.q_axis[j] == 1:
+            lu = rr
+            lv = qq
+        inv = 1.0 / wp.sqrt(lu * lu + lv * lv + zm * zm)
+        l_block, rate, _l_rest = _block_terms(es, j, qq, sk, lu * inv, lv * inv, zm * inv)
+        f_k = 2.0 * sk * wp.abs(mu_block * wp.exp(-mu_block * l_block) * rate)
+        if sk == 0.0:
+            f_k = 0.0
+        if k > 0:
+            mass = 0.5 * (f_prev + f_k) * (sk - es.s[soff + k - 1])
+            es.cell[coff + k - 1] = mass
+            total += mass
+        f_prev = f_k
+    # Second pass: mix with the defensive share, normalize, accumulate.
+    share = es.defensive[j]
+    running = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
+    for c in range(n - 1):
+        width = es.s[soff + c + 1] - es.s[soff + c]
+        mass = width / s_max
+        if total > 0.0:
+            mass = (1.0 - share) * es.cell[coff + c] / total + share * width / s_max
+        running += mass
+        es.cdf[coff + c] = running
+        es.cell[coff + c] = mass / width
+    # The cumulative sum ends at 1 up to rounding; pin the last cell exactly.
+    es.cdf[coff + n - 2] = 1.0
 
 
 @wp.kernel
@@ -350,59 +489,7 @@ def generate_fan_edges(
 
     row = es.device[j]
     mu_block = _mu(es, row, energy)
-    above = int(0)  # noqa: UP018, RUF046 -- Warp needs the constructor to declare a mutated var
-    if sign > 0.0:
-        above = 1
-    l_block = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
-    rate = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
-    l_rest = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
-    if kind == 0:
-        l_block = mlc_leaf_path_length(
-            0.0, 0.0, 0.0, du, dv, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_radius[j],
-            es.b_lo[j], es.b_hi[j], es.x[j], 1, above,
-        )  # fmt: skip
-        # The stack's optical depth below holds the twin's chord of this very leaf:
-        # subtracting the same float32 value keeps T_rest exact either way.
-        l_rest = l_block
-        if s * s < _NEAR_TANGENT_S2:
-            # Near the tangent ray the twin's circle test cancels in float32
-            # (|p - c|^2 - R^2 ~ 1e-5 against an ulp of 8e-6 at R = 8 cm) and loses
-            # the rays that carry the largest weights. In (u, w) the gap between
-            # the ray and the tip circle factorizes without cancellation,
-            #   g = s^2 (z + sign R (q + q0) / (A + A0)) / A,  A = sqrt(q^2 + z^2),
-            # and this close to tangency the chord is the bare disc chord (half a
-            # millimetre inside a 6 cm slab, a tip radius from the leaf body), so
-            # chord and edge rate are closed-form: exact, not an expansion.
-            radius = es.b_radius[j]
-            a_q = wp.sqrt(qq * qq + zm * zm)
-            a_0 = wp.sqrt(es.q0[j] * es.q0[j] + zm * zm)
-            gap = s * s * (zm + sign * radius * (qq + es.q0[j]) / (a_q + a_0)) / a_q
-            gap = wp.max(gap, 0.0)
-            half = wp.sqrt(gap * (2.0 * radius - gap))
-            to_3d = 1.0 / wp.sqrt(du * du + dw * dw)
-            l_block = 2.0 * half * to_3d
-            rate = 0.0
-            if half > 0.0:
-                rate = to_3d * 2.0 * (radius - gap) / half * (-sign * zm / a_q)
-        else:
-            rate = mlc_tip_edge_derivative(
-                0.0, 0.0, 0.0, du, dv, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_radius[j],
-                es.b_lo[j], es.b_hi[j], es.x[j], 1, above,
-            )  # fmt: skip
-    else:
-        d_q = du
-        if es.q_axis[j] == 1:
-            d_q = dv
-        l_block = jaw_path_length(
-            0.0, d_q, 0.0, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_lo[j], es.b_hi[j],
-            es.b_focused[j], 0,
-        )  # fmt: skip
-        l_rest = l_block
-        rate = jaw_edge_derivative(
-            0.0, d_q, 0.0, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_lo[j], es.b_hi[j],
-            es.b_focused[j], above,
-        )  # fmt: skip
-
+    l_block, rate, l_rest = _block_terms(es, j, qq, s, du, dv, dw)
     tau = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
     for dev in range(es.seg_lo[seg], es.seg_hi[seg]):
         tau += _mu(es, dev, energy) * device_path_length(

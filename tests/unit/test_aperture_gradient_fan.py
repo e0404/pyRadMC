@@ -212,3 +212,23 @@ def test_fan_estimator_needs_the_focal_spot_at_the_frame_origin() -> None:
     stack = replace(_stack(), frame=BeamFrame(origin=(0.0, 0.0, -1.0)))
     with pytest.raises(ValueError, match="focal"):
         FanEdgeDerivativeSource(_beam(), stack, XS, MLC_POS)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "focused_jaw"),
+    [(MLC_POS, False), (MLC_NEG, False), (JAW_POS, False)],
+    ids=["tip-pos", "tip-neg", "jaw-straight"],
+)
+def test_support_start_closed_form_matches_the_chord_bisection(parameter, focused_jaw) -> None:
+    """The tangent / corner ray in closed form is where the isolated block's chord begins."""
+    from pyradmc.geometry.aperture_gradient import fan_support_start
+
+    stack = _stack(focused_jaw)
+    source = FanEdgeDerivativeSource(_beam(), stack, XS, parameter)
+    q0 = fan_support_start(source.device_record())
+    r_c = 0.5 * sum(source.device_record().r_range)
+    sign = 1.0 if parameter.side == "pos" else -1.0
+    outside = source._block_chords(np.array([q0 - sign * 1e-9]), np.array([r_c]))[0]
+    inside = source._block_chords(np.array([q0 + sign * 1e-6]), np.array([r_c]))[0]
+    assert outside == 0.0
+    assert inside > 0.0
