@@ -19,15 +19,19 @@ pure jump in transmission). The estimators (:mod:`pyradmc.geometry.aperture_grad
 - **C, edge-sampled** — rays drawn from ``|dT/dx|`` itself: penumbra rays for the
   tip, the edge line for the jaw. Unbiased in both cases.
 - **D, bixel chain rule** — what direct aperture optimization computes from a bixel
-  Dij: the same derivative measure spread uniformly over the bixel holding the edge.
+  Dij: the same derivative measure spread uniformly over the bixel holding the edge,
+  as for a sharp leaf end.
+- **E, profile-aware chain rule** — the same bixel Dij, but each bixel's ``dw/dx`` is
+  the drop of the edge's transmission profile across it: the derivative mass goes to
+  the bixels the penumbra actually crosses. Converges to C as the pitch shrinks.
 
 Panels: (a) the forward dose across both edges; (b, c) the gradient profiles, depth
-averaged over 1-4 cm; (d) the chain rule's error where an optimizer feels it: the
+averaged over 1-4 cm; (d) the chain rules' error where an optimizer feels it: the
 leaf gradient of the dose summed over a structure, as a function of how far the
 structure's edge sits from the tip. The console reports each estimator's reduced
 chi-squared against the oracle, its efficiency (1 / (relative variance x seconds))
-over the gradient region, and the chain rule's voxel-level L2 error as the tip
-moves through one 5 mm bixel.
+over the gradient region, and, as the tip moves through one 5 mm bixel, each 5 mm
+chain rule's worst structure-gradient error.
 
 Prototype restrictions (refused by the sources where they bite): parallel beam,
 monoenergetic, unfocused parameter devices. With the EPICS libraries available
@@ -56,6 +60,7 @@ from pyradmc.geometry.aperture_gradient import (
     EdgeDerivativeSource,
     EdgeParameter,
     PathwiseDerivativeSource,
+    ProfileChainRuleSource,
     RayFiniteDifferenceSource,
     edge_value,
     with_edge,
@@ -233,14 +238,6 @@ def efficiency(result, seconds: float, roi: np.ndarray) -> float:
     return float(1.0 / (relative.mean() * seconds))
 
 
-def chain_rule_error(exact, chain) -> tuple[float, float]:
-    """Relative L2 distance of the chain-rule gradient from the exact one, and its noise."""
-    norm = float(np.linalg.norm(exact.dose))
-    distance = float(np.linalg.norm(chain.dose - exact.dose)) / norm
-    noise = float(np.sqrt((exact.dose_sigma**2 + chain.dose_sigma**2).sum())) / norm
-    return distance, noise
-
-
 def structure_gradient(result, grid: VoxelGrid, boundary: float) -> tuple[float, float]:
     """Gradient summed over a structure: strip 0, the depth band, ``x >= boundary``.
 
@@ -256,6 +253,17 @@ def structure_gradient(result, grid: VoxelGrid, boundary: float) -> tuple[float,
     total = float(result.dose[region].sum())
     sigma = float(np.sqrt((result.dose_sigma[region] ** 2).sum()))
     return total, sigma
+
+
+def structure_ratios(exact, chain, grid: VoxelGrid, tip: float) -> np.ndarray:
+    """Rows ``(offset, chain / exact, sigma)`` of the structure gradient per offset."""
+    rows = []
+    for offset in OAR_OFFSETS:
+        c, c_sigma = structure_gradient(exact, grid, tip + offset)
+        d, d_sigma = structure_gradient(chain, grid, tip + offset)
+        ratio = d / c
+        rows.append((offset, ratio, abs(ratio) * np.hypot(c_sigma / c, d_sigma / d)))
+    return np.array(rows)
 
 
 def run_oracle(run, beam, stack, xs, parameter, n_histories: int) -> tuple[Any, float]:
@@ -313,42 +321,48 @@ def main() -> None:
                 BixelChainRuleSource(beam, stack, xs, parameter, bixel_pitch=0.25), n(1e6)
             ),
         }
+        runs["D chain rule 1 mm"] = run(
+            BixelChainRuleSource(beam, stack, xs, parameter, bixel_pitch=0.1), n(1e6)
+        )
+        for pitch in (0.5, 0.25, 0.1):
+            label = f"E profile rule {10 * pitch:g} mm"
+            source = ProfileChainRuleSource(beam, stack, xs, parameter, bixel_pitch=pitch)
+            runs[label] = run(source, n(1e6))
         results[name] = runs
         exact = runs["C edge-sampled"][0]
         roi = np.abs(exact.dose) > 0.1 * np.abs(exact.dose).max()
         oracle = runs["A oracle"][0]
         for label, (result, seconds) in runs.items():
             chi2, ndf = compare(result, oracle, roi) if label != "A oracle" else (1.0, 0)
-            fom = efficiency(result, seconds, roi) if not label.startswith("D") else float("nan")
+            fom = efficiency(result, seconds, roi) if label[0] in "ABC" else float("nan")
             print(
                 f"  {label:20s} {seconds:6.1f} s   chi2/ndf vs oracle {chi2:8.2f} (ndf {ndf})"
                 f"   efficiency {fom:10.3g}"
             )
 
-    print("-- chain rule vs exact as the tip moves through the bixel [5.0, 5.5) --")
-    sweep = []
+    print("-- structure-integrated gradient, chain rule / exact (structure edge - tip) --")
+    exact = results["tip"]["C edge-sampled"][0]
+    ratios = {
+        label: structure_ratios(exact, results["tip"][label][0], grid, TIP)
+        for label in results["tip"]
+        if label[0] in "DE"
+    }
+    for label, rows in ratios.items():
+        for offset, ratio, sigma in rows[::5]:
+            print(f"  {label:20s} offset {offset:+.1f} cm: {ratio:6.3f} +- {sigma:.3f}")
+
+    print("-- worst structure-gradient error, 5 mm chain rules, tip moving through [5.0, 5.5) --")
     for tip in TIP_SWEEP:
         moved = with_edge(stack, MLC_TIP, tip)
         exact, _ = run(EdgeDerivativeSource(beam, moved, xs, MLC_TIP), n(1e6))
-        chain, _ = run(BixelChainRuleSource(beam, moved, xs, MLC_TIP, bixel_pitch=0.5), n(1e6))
-        distance, noise = chain_rule_error(exact, chain)
-        sweep.append((tip, distance, noise))
-        print(f"  tip {tip:.2f} cm: |D - C| / |C| = {distance:.3f}  (noise {noise:.3f})")
-
-    print("-- structure-integrated gradient, chain rule / exact (structure edge - tip) --")
-    exact = results["tip"]["C edge-sampled"][0]
-    ratios = {}
-    for label in ("D chain rule 5 mm", "D chain rule 2.5 mm"):
-        chain = results["tip"][label][0]
-        rows = []
-        for offset in OAR_OFFSETS:
-            c, c_sigma = structure_gradient(exact, grid, TIP + offset)
-            d, d_sigma = structure_gradient(chain, grid, TIP + offset)
-            ratio = d / c
-            rows.append((offset, ratio, abs(ratio) * np.hypot(c_sigma / c, d_sigma / d)))
-        ratios[label] = np.array(rows)
-        for offset, ratio, sigma in rows[::5]:
-            print(f"  {label:20s} offset {offset:+.1f} cm: {ratio:6.3f} +- {sigma:.3f}")
+        line = f"  tip {tip:.2f} cm:"
+        for label, cls in (("D", BixelChainRuleSource), ("E", ProfileChainRuleSource)):
+            chain, _ = run(cls(beam, moved, xs, MLC_TIP, bixel_pitch=0.5), n(1e6))
+            rows = structure_ratios(exact, chain, grid, tip)
+            worst = int(np.argmax(np.abs(rows[:, 1] - 1.0)))
+            offset, ratio, sigma = rows[worst]
+            line += f"   {label}: {ratio:5.3f} +- {sigma:.3f} at {offset:+.1f} cm"
+        print(line)
 
     render(grid, forward, results, ratios)
 
@@ -381,13 +395,25 @@ def render(grid: VoxelGrid, forward, results, ratios) -> None:
         "C edge-sampled": dict(color="tab:blue", lw=1.8),
         "D chain rule 5 mm": dict(color="tab:red", lw=1.2, ls="--"),
         "D chain rule 2.5 mm": dict(color="tab:purple", lw=1.2, ls=":"),
+        "D chain rule 1 mm": dict(color="tab:pink", lw=1.2, ls="-."),
+        "E profile rule 5 mm": dict(color="tab:green", lw=1.2, ls="--"),
+        "E profile rule 2.5 mm": dict(color="tab:olive", lw=1.2, ls=":"),
+        "E profile rule 1 mm": dict(color="tab:cyan", lw=1.2, ls="-."),
     }
+    profiles = (
+        "A oracle",
+        "B pathwise",
+        "C edge-sampled",
+        "D chain rule 5 mm",
+        "E profile rule 5 mm",
+    )
     for ax, name, row, window, title in (
         (axes[0, 1], "tip", 0, (4.0, 7.5), "(b) d dose / d tip  (rounded leaf end)"),
         (axes[1, 0], "jaw", 1, (7.0, 9.6), "(c) d dose / d jaw edge  (straight face)"),
     ):
         scale = np.abs(depth_profile(results[name]["C edge-sampled"][0], row, grid)[0]).max()
-        for label, (result, _) in results[name].items():
+        for label in profiles:
+            result = results[name][label][0]
             mean, sigma = depth_profile(result, row, grid)
             if label == "A oracle":
                 ax.errorbar(x, mean / scale, yerr=sigma / scale, label=label, **styles[label])
@@ -410,7 +436,7 @@ def render(grid: VoxelGrid, forward, results, ratios) -> None:
         )
     ax.axhline(1.0, color="0.6", lw=0.8)
     ax.set(
-        title="(d) structure dose gradient, chain rule / exact",
+        title="(d) structure dose gradient, chain rules / exact",
         xlabel="structure edge minus leaf tip (cm)",
         ylabel="ratio",
         ylim=(0.0, None),

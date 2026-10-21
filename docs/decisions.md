@@ -380,21 +380,37 @@ The integrated sums agreed at every step to within 0.4 %. The per-ray response v
 a 1 mm voxel column, and a window of +-h averages over it. At low statistics the bias hid
 in the noise (chi2/ndf 1.3 at a tenth of the histories).
 
-**The naive bixel chain rule is wrong near the tip, and finer bixels do not fix it.** The
-DAO chain rule (`BixelChainRuleSource`, Shepard et al. 2002) carries the same derivative
-mass but spreads it uniformly over the bixel holding the tip, as for a sharp leaf end;
-the true mass of a rounded tip sits in its ~6 mm penumbra on the blocked side. Measured
-on the leaf-gradient of the dose summed over a structure whose edge lies a distance from
-the tip (tip mid-bixel at 5.15 cm): within 3 % beyond about 1.5 cm, but 0.74 (2.5 mm
-bixels) to 1.86 (5 mm bixels) times the exact value with the structure edge within
-0.5 cm of the tip, and the 2.5 mm chain rule stays 7-10 % low out to 2 cm. At voxel level
-the relative L2 error is 50-80 % across all tip positions in a 5 mm bixel, against 1.6 %
-noise. The defect is the leaf model, not the resolution: a chain rule whose
-bixel weights take `dw_k/dx` from the same transmission profile (the integral of
-`|dT/dx|` over bixel k), on bixels fine against the penumbra, converges to the exact
-estimator because the dose is linear in fluence. So the measured advantage of the
-Monte Carlo gradient is the leaf model plus no Dij storage and no resolution choice,
-not something a Dij cannot in principle do.
+**A Dij gives correct leaf gradients only with fine bixels *and* the right leaf
+model.** The DAO chain rule (`BixelChainRuleSource`, Shepard et al. 2002) spreads the
+derivative mass uniformly over the bixel holding the tip, as for a sharp leaf end; the
+true mass of a rounded tip lies in its ~6 mm penumbra on the blocked side. The
+profile-aware chain rule (`ProfileChainRuleSource`) keeps the same bixel Dij but takes
+each bixel's `dw_k/dx` from the transmission drop across it, which converges to the exact
+estimator as the pitch shrinks. Measured on the leaf gradient of the dose summed over a
+structure whose edge lies a distance from the tip (tip at 5.15 cm, ratio to exact):
+
+| chain rule | at 0 cm | at +0.5 cm | at +1 cm | voxel chi2/ndf vs oracle |
+|---|---|---|---|---|
+| DAO, 5 mm | 0.98 | 1.86 | 1.04 | 393 |
+| DAO, 2.5 mm | 0.74 | 0.57 | 0.90 | 285 |
+| DAO, 1 mm | 0.92 | 0.58 | 0.94 | 75 |
+| profile, 5 mm | 0.98 | 2.16 | 1.15 | 400 |
+| profile, 2.5 mm | 0.79 | 1.07 | 0.94 | 209 |
+| profile, 1 mm | 0.97 | 1.00 | 1.03 | 8 |
+
+At 5 mm the error is the bixel resolution and the leaf model does not matter: swept
+through one bixel, the worst structure-gradient ratio is 0.24 to 4.8 for DAO and 1.6 to
+4.9 for the profile rule. Below the penumbra width the leaf model takes over: the DAO
+rule stalls at -43 % with the structure edge 5 mm past the tip however fine the bixels,
+while the profile rule converges (within 3-6 % at 1 mm). At a straight jaw face there is
+no penumbra and the two rules coincide, both converging with pitch (chi2/ndf 3.2 and 3.5
+at 1 mm). An earlier version of this entry read the 5 mm result as a leaf-model
+effect; the 1 mm runs show it was resolution.
+
+So a Dij-based direct aperture optimization needs about 1 mm bixels along leaf travel
+near the tips plus profile-derived bixel weights to get leaf gradients right in the
+penumbra region. The edge-sampled estimator needs neither: its "columns" are the leaf
+edges themselves, and every history it spends is on the gradient.
 
 Open, stated: parallel beam, monoenergetic, unfocused parameter device. A divergent fan
 needs `dT/dx` per ray direction rather than one profile; a spectrum needs one profile per
