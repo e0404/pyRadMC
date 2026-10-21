@@ -66,6 +66,7 @@ from pyradmc.geometry.source import (
     SpectralBeamSource,
 )
 from pyradmc.progress import ProgressCallback, ProgressEmitter
+from pyradmc.scoring.contraction import ContractionResult
 from pyradmc.scoring.cylinder import CylindricalScoringGrid
 from pyradmc.scoring.dij import DijAssembler, DijResult
 from pyradmc.scoring.dose import ScoringGeometry
@@ -301,6 +302,21 @@ def _upload_queue(capacity: int, device: str) -> Queue:
     q.count = wp.zeros(1, dtype=wp.int32, device=device)
     q.capacity = capacity
     return q
+
+
+@dataclass
+class _BeamletRun:
+    """Every shard of one beamlet run plus its merged books (exact quanta)."""
+
+    shards: list[_DijShard]
+    group_starts: list[int]
+    scoring: ScoringGrid
+    device_list: list[str]
+    step_energy_fraction: float
+    emitted_energy: float
+    deposited_quanta: int
+    escaped_quanta: int
+    unscored_quanta: int
 
 
 @dataclass
@@ -1108,6 +1124,144 @@ class WarpEngine:
             multiple device threads, so the callback is thread-safe without any
             extra care on the caller's part.
         """
+        run = self._run_beamlet_groups(
+            source, n_histories_per_beamlet, n_batches, seed, pcut, ecut,
+            transport_electrons, truncation, correlated, beamlet_group_size,
+            scoring_grid, scoring_mode, step_energy_fraction, deposit_resolution_cm,
+            msc_model, devices, concurrent_batches, progress, None,
+        )  # fmt: skip
+        n_beamlets = source.n_beamlets
+        scoring = run.scoring
+        assembler = DijAssembler(
+            grid_shape=scoring.shape,
+            n_beamlets=n_beamlets,
+            n_histories_per_beamlet=n_histories_per_beamlet,
+            n_batches=n_batches,
+            truncation=truncation,
+            correlated=correlated,
+            scoring_mode=scoring_mode,
+            provenance=self._provenance(
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                run.step_energy_fraction,
+                deposit_resolution_cm,
+                devices=run.device_list,
+            ),
+        )
+
+        # The assembler takes blocks in ascending, gap-free beamlet order; shards
+        # finish in whatever order the devices happen to, so feed it from the merged
+        # map rather than as the blocks arrive.
+        blocks = {gs: block for r in run.shards for gs, block in r.blocks.items()}
+        for group_start in run.group_starts:
+            counts, indices, dose, sigma = blocks[group_start]
+            assembler.add_sparse_block(group_start, counts, indices, dose, sigma)
+
+        return assembler.finalize(
+            energy_emitted=run.emitted_energy,
+            energy_deposited=run.deposited_quanta * ENERGY_QUANTUM_MEV,
+            energy_escaped=run.escaped_quanta * ENERGY_QUANTUM_MEV,
+            energy_unscored=run.unscored_quanta * ENERGY_QUANTUM_MEV,
+        )
+
+    def run_beamlet_contraction(
+        self,
+        source: BeamletSource,
+        voxel_weights: np.ndarray,
+        n_histories_per_beamlet: int,
+        n_batches: int,
+        seed: int,
+        pcut: float = PCUT_MEV,
+        ecut: float = ECUT_MEV,
+        transport_electrons: bool = True,
+        correlated: bool = True,
+        beamlet_group_size: int | None = None,
+        scoring_grid: ScoringGrid | None = None,
+        scoring_mode: str = "dose_to_medium",
+        step_energy_fraction: float | None = None,
+        deposit_resolution_cm: float | None = None,
+        msc_model: str = "gs",
+        devices: Sequence[str] | None = None,
+        concurrent_batches: int = 1,
+        progress: ProgressCallback | None = None,
+    ) -> ContractionResult:
+        """Score ``g_j = sum_v a_v D_vj`` per beamlet; same contract as the reference engine.
+
+        See :meth:`pyradmc.backends.ref.engine.ReferenceEngine.run_beamlet_contraction`.
+        The run is :meth:`run_dij`'s — routes, groups, devices, batch lanes and the
+        history mapping — with only the per-batch fold replaced: each batch's
+        quanta map is contracted with the weights per (column, chunk) and per column
+        in chunk order (a fixed float64 order on a device, so bit-reproducible), and
+        no dense dose map, truncation or compaction exists.
+        """
+        scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
+        weights = np.asarray(voxel_weights, dtype=np.float64)
+        if weights.shape != scoring.shape:
+            raise ValueError(
+                f"voxel weight shape {weights.shape} != scoring grid shape {scoring.shape}"
+            )
+        if not np.all(np.isfinite(weights)):
+            raise ValueError("voxel weights must be finite")
+        run = self._run_beamlet_groups(
+            source, n_histories_per_beamlet, n_batches, seed, pcut, ecut,
+            transport_electrons, 0.0, correlated, beamlet_group_size,
+            scoring_grid, scoring_mode, step_energy_fraction, deposit_resolution_cm,
+            msc_model, devices, concurrent_batches, progress, weights,
+        )  # fmt: skip
+        blocks = {gs: block for r in run.shards for gs, block in r.blocks.items()}
+        values = np.concatenate([blocks[gs][0] for gs in run.group_starts])
+        sigma = np.concatenate([blocks[gs][1] for gs in run.group_starts])
+        return ContractionResult(
+            values=values,
+            sigma=sigma,
+            n_histories_per_beamlet=n_histories_per_beamlet,
+            n_batches=n_batches,
+            correlated=correlated,
+            energy_emitted=run.emitted_energy,
+            energy_deposited=run.deposited_quanta * ENERGY_QUANTUM_MEV,
+            energy_escaped=run.escaped_quanta * ENERGY_QUANTUM_MEV,
+            energy_unscored=run.unscored_quanta * ENERGY_QUANTUM_MEV,
+            provenance=self._provenance(
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                run.step_energy_fraction,
+                deposit_resolution_cm,
+                devices=run.device_list,
+            ),
+        )
+
+    def _run_beamlet_groups(
+        self,
+        source: BeamletSource,
+        n_histories_per_beamlet: int,
+        n_batches: int,
+        seed: int,
+        pcut: float,
+        ecut: float,
+        transport_electrons: bool,
+        truncation: float,
+        correlated: bool,
+        beamlet_group_size: int | None,
+        scoring_grid: ScoringGrid | None,
+        scoring_mode: str,
+        step_energy_fraction: float | None,
+        deposit_resolution_cm: float | None,
+        msc_model: str,
+        devices: Sequence[str] | None,
+        concurrent_batches: int,
+        progress: ProgressCallback | None,
+        contraction: np.ndarray | None,
+    ) -> _BeamletRun:
+        """Validate, size the groups, run every shard; shared by run_dij and the contraction.
+
+        ``contraction`` (voxel weights, scoring-grid shape) switches the per-group
+        reduction from dense columns to their contraction; transport, routes and
+        the history mapping are identical either way.
+        """
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -1180,25 +1334,6 @@ class WarpEngine:
             with pending_lock:
                 return pending.popleft() if pending else None
 
-        assembler = DijAssembler(
-            grid_shape=scoring.shape,
-            n_beamlets=n_beamlets,
-            n_histories_per_beamlet=n_histories_per_beamlet,
-            n_batches=n_batches,
-            truncation=truncation,
-            correlated=correlated,
-            scoring_mode=scoring_mode,
-            provenance=self._provenance(
-                seed,
-                pcut,
-                ecut,
-                msc_model,
-                step_energy_fraction,
-                deposit_resolution_cm,
-                devices=device_list,
-            ),
-        )
-
         emitter = ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet)
         args = dict(
             source=source,
@@ -1219,6 +1354,7 @@ class WarpEngine:
             dose_to_water=dose_to_water,
             concurrent_batches=concurrent_batches,
             emitter=emitter,
+            contraction=contraction,
         )
         # Kernel modules are loaded up front whenever any host thread beyond this
         # one will launch (device workers or batch lanes): warp's module loading is
@@ -1250,24 +1386,21 @@ class WarpEngine:
         emitted_quanta = sum(r.emitted_quanta for r in shard_results)
         emitted_energy = sum(r.emitted_energy for r in shard_results)
 
-        # The assembler takes blocks in ascending, gap-free beamlet order; shards
-        # finish in whatever order the devices happen to, so feed it from the merged
-        # map rather than as the blocks arrive.
-        blocks = {gs: block for r in shard_results for gs, block in r.blocks.items()}
-        for group_start in group_starts:
-            counts, indices, dose, sigma = blocks[group_start]
-            assembler.add_sparse_block(group_start, counts, indices, dose, sigma)
-
         use_lattice = type(source) is BeamletGridSource  # exact type: see run()
         if use_lattice:
             emitted_energy = n_beamlets * n_histories_per_beamlet * source.max_energy
         elif emitted_quanta:
             emitted_energy = float(emitted_quanta) * ENERGY_QUANTUM_MEV
-        return assembler.finalize(
-            energy_emitted=emitted_energy,
-            energy_deposited=deposited_quanta * ENERGY_QUANTUM_MEV,
-            energy_escaped=escaped_quanta * ENERGY_QUANTUM_MEV,
-            energy_unscored=unscored_quanta * ENERGY_QUANTUM_MEV,
+        return _BeamletRun(
+            shards=shard_results,
+            group_starts=group_starts,
+            scoring=scoring,
+            device_list=device_list,
+            step_energy_fraction=step_energy_fraction,
+            emitted_energy=emitted_energy,
+            deposited_quanta=deposited_quanta,
+            escaped_quanta=escaped_quanta,
+            unscored_quanta=unscored_quanta,
         )
 
     def _run_dij_shard(
@@ -1293,6 +1426,7 @@ class WarpEngine:
         dose_to_water: int,
         concurrent_batches: int,
         emitter: ProgressEmitter,
+        contraction: np.ndarray | None = None,
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -1382,8 +1516,10 @@ class WarpEngine:
             for _ in range(lanes)
         ]
         fold_stream = wp.Stream(device) if lanes > 1 else None
-        s1 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
-        s2 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
+        # A contraction keeps no dense dose map: its running sums are per column.
+        dense = 1 if contraction is not None else max_group * n_voxels
+        s1 = wp.zeros(dense, dtype=wp.float64, device=device)
+        s2 = wp.zeros(dense, dtype=wp.float64, device=device)
         total_q = wp.zeros(1, dtype=wp.int64, device=device)
         # Truncation runs one thread per (column, chunk) rather than one per column;
         # the layout is scheduling only and the output is independent of it. Sized
@@ -1396,6 +1532,22 @@ class WarpEngine:
         )
         col_max_dev = wp.zeros(max_group, dtype=wp.float64, device=device)
         chunk_counts_dev = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
+        # The contraction reduces per (column, chunk) on the same layout, then per
+        # column in chunk order: a fixed float64 order on this device.
+        contraction_buffers = None
+        if contraction is not None:
+            contraction_buffers = (
+                wp.array(
+                    np.asarray(contraction, dtype=np.float64).reshape(n_voxels),
+                    dtype=wp.float64,
+                    device=device,
+                ),
+                wp.zeros(max_group * n_chunks, dtype=wp.float64, device=device),
+                wp.zeros(max_group, dtype=wp.float64, device=device),
+                wp.zeros(max_group, dtype=wp.float64, device=device),
+                n_chunks,
+                voxel_chunk,
+            )
 
         route_args = dict(
             source=source,
@@ -1434,6 +1586,7 @@ class WarpEngine:
             s2=s2,
             total_q=total_q,
             device=device,
+            contraction=contraction_buffers,
         )
 
         while (group_start := next_group()) is not None:
@@ -1452,8 +1605,12 @@ class WarpEngine:
             # group's clear. Every dense launch below is dimensioned from ``group``,
             # so the tail beyond it is never read.
             span = group * n_voxels
-            wp.launch(kernels.fill_float64, dim=span, inputs=[s1, 0.0], device=device)
-            wp.launch(kernels.fill_float64, dim=span, inputs=[s2, 0.0], device=device)
+            if contraction_buffers is None:
+                wp.launch(kernels.fill_float64, dim=span, inputs=[s1, 0.0], device=device)
+                wp.launch(kernels.fill_float64, dim=span, inputs=[s2, 0.0], device=device)
+            else:
+                for sums in contraction_buffers[2:4]:
+                    wp.launch(kernels.fill_float64, dim=group, inputs=[sums, 0.0], device=device)
             # The fold resets every entry it consumes, so a quanta map only needs
             # clearing once per group rather than once per batch. It is still cleared
             # here rather than relying on the reset alone: a shorter group resets only
@@ -1504,6 +1661,27 @@ class WarpEngine:
                     "The geometry contains material or density the majorant "
                     "declaration did not cover."
                 )
+            if contraction_buffers is not None:
+                # The group's contraction is complete in g1/g2: per-column mean and
+                # sigma on the host (the BatchedDoseScorer estimator), no dense map,
+                # no truncation. Same books as the Dij path.
+                g1 = contraction_buffers[2].numpy()[:group].astype(np.float64)
+                g2 = contraction_buffers[3].numpy()[:group].astype(np.float64)
+                mean = g1 / n_batches
+                if n_batches == 1:
+                    sigma = np.zeros_like(mean)
+                else:
+                    var = np.maximum(0.0, g2 / n_batches - mean**2) * n_batches / (n_batches - 1)
+                    sigma = np.sqrt(var / n_batches)
+                if dose_to_water != 0:
+                    deposited_quanta += int(deposited.numpy()[0])
+                else:
+                    deposited_quanta += int(total_q.numpy()[0])
+                escaped_quanta += int(escaped.numpy()[0])
+                unscored_quanta += int(unscored.numpy()[0])
+                shard.blocks[group_start] = (mean, sigma)
+                emitter.tick(group * n_histories_per_beamlet)
+                continue
             # Turn the group's accumulated sums into per-column dose mean and sigma,
             # in place: each thread reads s1[tid]/s2[tid] and writes only its own
             # element, so aliasing the outputs onto the inputs is safe and saves two
@@ -1819,8 +1997,39 @@ class WarpEngine:
         s2,
         total_q,
         device,
+        contraction=None,
     ) -> None:
-        """Fold one batch's quanta map into the running sums (accumulate_dij_batch)."""
+        """Fold one batch's quanta map into the running sums (accumulate_dij_batch).
+
+        With ``contraction`` buffers the batch is contracted instead: per (column,
+        chunk) partials, then per column in chunk order into ``g1``/``g2``. Both
+        launches go on the fold stream, so the lanes' batch-ordered folds keep the
+        contraction's float64 order fixed as well.
+        """
+        if contraction is not None:
+            weights, partial, g1, g2, n_chunks, voxel_chunk = contraction
+            _launch(
+                kernels.contract_dij_batch,
+                group * n_chunks,
+                [
+                    edep,
+                    voxel_mass,
+                    weights,
+                    n_voxels,
+                    n_chunks,
+                    voxel_chunk,
+                    float(per_batch),
+                    float(ENERGY_QUANTUM_MEV),
+                    partial,
+                    total_q,
+                ],
+                device,
+                stream,
+            )
+            _launch(
+                kernels.close_contraction_batch, group, [partial, n_chunks, g1, g2], device, stream
+            )
+            return
         _launch(
             kernels.accumulate_dij_batch,
             group * n_voxels,
