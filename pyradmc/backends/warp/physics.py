@@ -82,6 +82,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "jaw_edge_derivative",
         "_mlc_tip_rate",
         "mlc_tip_edge_derivative",
+        "mlc_leaf_path_length",
     ),
 }
 

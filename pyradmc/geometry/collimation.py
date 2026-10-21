@@ -68,6 +68,7 @@ __all__ = [
     "TransmissionMaskSource",
     "jaw_edge_derivative",
     "jaw_path_length",
+    "mlc_leaf_path_length",
     "mlc_path_length",
     "mlc_tip_edge_derivative",
     "project_between_planes",
@@ -746,6 +747,86 @@ def mlc_tip_edge_derivative(
     is_hi = min(s_hi, min(g_hi, h_hi))
     center_u = tip + tip_radius if above != 0 else tip - tip_radius
     return _mlc_tip_rate(is_lo, is_hi, p_u, d_u, p_w, d_w, center_u, z_mid, tip_radius, above != 0)
+
+
+def mlc_leaf_path_length(
+    p_u: float,
+    p_v: float,
+    p_w: float,
+    d_u: float,
+    d_v: float,
+    d_w: float,
+    z_top: float,
+    z_bottom: float,
+    tip_radius: float,
+    edge_lo: float,
+    edge_hi: float,
+    tip: float,
+    focused_sides: int,
+    above: int,
+) -> float:
+    """Chord of one local-frame ray through one leaf end (cm).
+
+    The leaf that :func:`mlc_tip_edge_derivative` differentiates, same arguments:
+    :func:`mlc_path_length` of a one-pair MLC with the opposing tip retracted,
+    without the leaf arrays (pinned equal in the unit tier). The edge-gradient
+    kernel needs this one leaf's transmission per ray.
+    """
+    if d_w == 0.0:
+        if p_w < z_top or p_w > z_bottom:
+            return 0.0
+        s_lo = -math.inf
+        s_hi = math.inf
+    else:
+        t_a = (z_top - p_w) / d_w
+        t_b = (z_bottom - p_w) / d_w
+        s_lo = min(t_a, t_b)
+        s_hi = max(t_a, t_b)
+    z_mid = 0.5 * (z_top + z_bottom)
+    if focused_sides != 0:
+        k = z_mid
+        w_p = p_w
+        w_d = d_w
+    else:
+        k = 1.0
+        w_p = 1.0
+        w_d = 0.0
+    a_lo = k * p_v - edge_lo * w_p
+    b_lo = k * d_v - edge_lo * w_d
+    a_hi = k * p_v - edge_hi * w_p
+    b_hi = k * d_v - edge_hi * w_d
+    if b_lo == 0.0:
+        if a_lo >= 0.0:
+            g_lo = -math.inf
+            g_hi = math.inf
+        else:
+            g_lo = math.inf
+            g_hi = -math.inf
+    elif b_lo > 0.0:
+        g_lo = -a_lo / b_lo
+        g_hi = math.inf
+    else:
+        g_lo = -math.inf
+        g_hi = -a_lo / b_lo
+    if b_hi == 0.0:
+        if a_hi <= 0.0:
+            h_lo = -math.inf
+            h_hi = math.inf
+        else:
+            h_lo = math.inf
+            h_hi = -math.inf
+    elif b_hi < 0.0:
+        h_lo = -a_hi / b_hi
+        h_hi = math.inf
+    else:
+        h_lo = -math.inf
+        h_hi = -a_hi / b_hi
+    is_lo = max(s_lo, max(g_lo, h_lo))
+    is_hi = min(s_hi, min(g_hi, h_hi))
+    center_u = tip + tip_radius if above != 0 else tip - tip_radius
+    return _mlc_tip_length(
+        is_lo, is_hi, p_u, d_u, p_w, d_w, center_u, z_mid, tip_radius, above != 0
+    )
 
 
 @dataclass(frozen=True)

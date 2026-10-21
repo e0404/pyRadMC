@@ -50,7 +50,7 @@ from pyradmc import (
     __version__,
 )
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.backends.warp import kernels
+from pyradmc.backends.warp import aperture, kernels
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
 from pyradmc.data.interface import CrossSectionSource
 from pyradmc.geometry.collimation import TransmissionMaskSource
@@ -1363,6 +1363,8 @@ class WarpEngine:
         if len(device_list) > 1 or concurrent_batches > 1:
             for d in device_list:
                 wp.load_module(kernels, device=d)
+                if aperture.is_device_edge_set(source):
+                    wp.load_module(aperture, device=d)
         if len(device_list) == 1:
             shard_results = [self._run_dij_shard(device_list[0], _next_group, **args)]
         else:
@@ -1464,6 +1466,13 @@ class WarpEngine:
         if not use_lattice and not use_spectral and source.warp_beamlet_sampler is not None:
             beamlet_generator = kernels.make_beamlet_generator_kernel(source.warp_beamlet_sampler)
             emitted_counter = wp.zeros(1, dtype=wp.int64, device=device)
+        # A set of fan edges (exact types) generates in-kernel from one uploaded
+        # edge set: the host route seeded and drained the queues once per edge.
+        use_edges = aperture.is_device_edge_set(source)
+        edge_set = None
+        if use_edges:
+            edge_set = aperture.upload_edge_set(source, device)
+            emitted_counter = wp.zeros(1, dtype=wp.int64, device=device)
         if use_spectral:
             spectrum = source.spectrum
             spectral_tables = (
@@ -1556,6 +1565,8 @@ class WarpEngine:
             use_lattice=use_lattice,
             use_spectral=use_spectral,
             spectral_tables=spectral_tables,
+            use_edges=use_edges,
+            edge_set=edge_set,
             seed=seed,
             n_per=n_histories_per_beamlet,
             per_batch=per_batch,
@@ -1806,6 +1817,8 @@ class WarpEngine:
         use_lattice,
         use_spectral,
         spectral_tables,
+        use_edges,
+        edge_set,
         seed,
         n_per,
         per_batch,
@@ -1881,6 +1894,42 @@ class WarpEngine:
                 group_arrays,
                 group_start,
                 group,
+                seed,
+                n_per,
+                per_batch,
+                batch,
+                correlated,
+                chunk,
+                block_histories,
+                gi,
+                si,
+                density,
+                material,
+                tab,
+                res.queues,
+                res.slots,
+                res.edep,
+                escaped,
+                unscored,
+                deposited,
+                violations,
+                pcut,
+                ecut,
+                step_energy_fraction,
+                deposit_resolution,
+                msc_model_gs,
+                transport_electrons,
+                dose_to_water,
+                emitted_counter,
+                device,
+                res.stream,
+                res.staging,
+            )
+            return 0.0
+        if use_edges:
+            self._generate_group_edges(
+                edge_set,
+                group_start,
                 seed,
                 n_per,
                 per_batch,
@@ -3254,6 +3303,106 @@ class WarpEngine:
             wp.array(centers[:, 1].astype(np.float32), dtype=float, device=device),
             wp.array(centers[:, 2].astype(np.float32), dtype=float, device=device),
         )
+
+    def _generate_group_edges(
+        self,
+        edge_set,
+        group_start,
+        seed,
+        n_per,
+        per_batch,
+        batch,
+        correlated,
+        chunk,
+        block_histories,
+        gi,
+        si,
+        density,
+        material,
+        tab,
+        queues,
+        slots,
+        edep,
+        escaped,
+        unscored,
+        deposited,
+        violations,
+        pcut,
+        ecut,
+        step_energy_fraction,
+        deposit_resolution,
+        msc_model_gs,
+        transport_electrons,
+        dose_to_water,
+        emitted,
+        device,
+        stream=None,
+        staging=None,
+    ) -> None:
+        """Built-in fan edge route: one batch of the group in-kernel.
+
+        The spectral route's block chunking with
+        :func:`~pyradmc.backends.warp.aperture.generate_fan_edges` as the generator;
+        one launch and one drain per chunk for the whole group, where the host route
+        paid one of each per edge.
+        """
+        edges, (sp_edges, sp_cdf) = edge_set
+        t = 0
+        while t < block_histories:
+            n_chunk = min(chunk, block_histories - t)
+            for q in queues:
+                _reset_count(q, device, stream)
+            _launch(
+                aperture.generate_fan_edges,
+                n_chunk,
+                [
+                    seed,
+                    group_start,
+                    n_per,
+                    per_batch,
+                    batch,
+                    t,
+                    1 if correlated else 0,
+                    sp_edges,
+                    sp_cdf,
+                    int(sp_cdf.shape[0]),
+                    edges,
+                    slots,
+                    emitted,
+                    queues[0],
+                ],
+                device,
+                stream,
+            )
+            _set_count(queues[0], n_chunk, device, stream)
+            self._drain_queues(
+                queues[0],
+                queues[1],
+                queues[2],
+                queues[3],
+                gi,
+                si,
+                density,
+                material,
+                tab,
+                slots,
+                edep,
+                escaped,
+                unscored,
+                deposited,
+                violations,
+                pcut,
+                ecut,
+                step_energy_fraction,
+                deposit_resolution,
+                msc_model_gs,
+                transport_electrons,
+                dose_to_water,
+                device,
+                stream,
+                staging,
+            )
+            t += n_chunk
 
     def _generate_group_spectral(
         self,

@@ -75,6 +75,7 @@ from pyradmc.geometry.source import (
     Source,
     SpectralBeamSource,
 )
+from pyradmc.geometry.spectrum import Spectrum
 from pyradmc.rng import RNGState, uniform
 
 __all__ = [
@@ -83,6 +84,7 @@ __all__ = [
     "EdgeGradientBeamletSource",
     "EdgeParameter",
     "FanEdgeDerivativeSource",
+    "FanEdgeRecord",
     "PathwiseDerivativeSource",
     "ProfileChainRuleSource",
     "RayFiniteDifferenceSource",
@@ -822,6 +824,39 @@ class PathwiseDerivativeSource(Source):
         return out
 
 
+@dataclass(frozen=True)
+class FanEdgeRecord:
+    """One fan edge as plain data: the contract with an in-kernel generator.
+
+    ``kind`` is 0 for a rounded MLC tip, 1 for a straight jaw face (both smooth:
+    proposal tables ``s``/``cdf``/``cell_density`` sample ``q = q0 + sign s^2``) and
+    2 for a focused jaw (a jump: every ray on ``q = x``, no tables). ``block`` is the
+    isolated block (:func:`isolated_block`), ``stack``/``device`` the full stack and
+    the parameter's device in it: the rest-of-stack transmission is the stack's
+    optical depth minus the block's. The remaining fields are those of
+    :class:`FanEdgeDerivativeSource`, whose ``_rays`` the generator mirrors.
+    """
+
+    stack: BeamLimitingStack
+    device: int
+    block: JawPair | MLC
+    kind: int
+    sign: float
+    x: float
+    q0: float
+    z_mid: float
+    q_axis: int
+    r_range: tuple[float, float]
+    field: tuple[tuple[float, float], tuple[float, float]]
+    scale: float
+    s: _F64
+    cdf: _F64
+    cell_density: _F64
+    spectrum: Spectrum
+    cross_sections: CrossSectionSource
+    e_max: float
+
+
 class FanEdgeDerivativeSource(Source):
     """The exact edge gradient under a divergent fan, by importance sampling.
 
@@ -891,6 +926,9 @@ class FanEdgeDerivativeSource(Source):
                 "under a fan the MLC needs focused_sides=True (a focal ray stays in its strip)"
             )
         self._beam = beam
+        self._stack = stack
+        self._device_index = parameter.device
+        self._cross_sections = cross_sections
         self._axes = np.array([frame.u_axis, frame.v_axis, frame.w_axis])
         self._origin = np.asarray(frame.origin, dtype=np.float64)
         self._x = edge_value(stack, parameter)
@@ -929,6 +967,10 @@ class FanEdgeDerivativeSource(Source):
         self._jump = isinstance(device, JawPair) and device.focused
         tip = device.tip_radius if isinstance(device, MLC) else 0.0
         span = tip + (device.z_bottom - device.z_top) + 1.0
+        self._q0 = self._x
+        self._s = np.zeros(0)
+        self._cdf = np.zeros(0)
+        self._cell_density = np.zeros(0)
         if self._jump:
             return
 
@@ -962,6 +1004,36 @@ class FanEdgeDerivativeSource(Source):
     def max_energy(self) -> float:
         """The beam spectrum's top energy."""
         return self._beam.max_energy
+
+    def device_record(self) -> FanEdgeRecord:
+        """Everything an in-kernel generator needs for this edge, as plain data."""
+        block = self._block
+        if self._jump:
+            kind = 2
+        elif isinstance(block, MLC):
+            kind = 0
+        else:
+            kind = 1
+        return FanEdgeRecord(
+            stack=self._stack,
+            device=self._device_index,
+            block=block,
+            kind=kind,
+            sign=self._sign,
+            x=self._x,
+            q0=self._q0,
+            z_mid=self._z_mid,
+            q_axis=self._q_axis,
+            r_range=self._r_range,
+            field=self._field,
+            scale=self._scale,
+            s=self._s,
+            cdf=self._cdf,
+            cell_density=self._cell_density,
+            spectrum=self._beam.spectrum,
+            cross_sections=self._cross_sections,
+            e_max=self._beam.max_energy,
+        )
 
     def _directions(self, q: _F64, r: _F64) -> tuple[_F64, _F64]:
         """Local and engine-frame unit directions of the focal rays through (q, r)."""

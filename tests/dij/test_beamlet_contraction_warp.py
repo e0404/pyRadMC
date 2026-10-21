@@ -104,12 +104,14 @@ def test_contraction_is_inert_to_batch_lanes() -> None:
 
 
 def test_contraction_agrees_with_the_reference_engine() -> None:
+    """Independent streams: correlated columns share fluctuations (AGENTS.md 8)."""
+    independent = dict(KWARGS, correlated=False)
     warp_result = _engine("cpu").run_beamlet_contraction(
-        _source(), _weights(_grid().shape), n_histories_per_beamlet=1_600, seed=SEED, **KWARGS
+        _source(), _weights(_grid().shape), n_histories_per_beamlet=1_600, seed=SEED, **independent
     )
     ref = ReferenceEngine(grid=_grid(), cross_sections=_xs(_grid()), rng=HostRNG())
     ref_result = ref.run_beamlet_contraction(
-        _source(), _weights(_grid().shape), n_histories_per_beamlet=400, seed=SEED, **KWARGS
+        _source(), _weights(_grid().shape), n_histories_per_beamlet=400, seed=SEED, **independent
     )
     assert_chi2_consistent_batched(
         ref_result.values,

@@ -114,3 +114,25 @@ def test_mlc_tip_edge_derivative_matches_finite_difference(focused_sides: int, a
         assert derivative == pytest.approx(fd, rel=1e-4, abs=1e-5)
         checked += fd != 0.0
     assert checked > 200
+
+
+@pytest.mark.parametrize("focused_sides", [0, 1])
+@pytest.mark.parametrize("above", [True, False])
+def test_single_leaf_chord_equals_the_one_pair_mlc_chord(focused_sides: int, above: bool) -> None:
+    """mlc_leaf_path_length is mlc_path_length of one pair with the other tip retracted."""
+    from pyradmc.geometry.collimation import mlc_leaf_path_length
+
+    rng = np.random.default_rng(SEED + 2)
+    edges = np.array([0.0, 2.0])
+    tip = 5.25
+    neg = np.array([-1.0e4 if above else tip])
+    pos = np.array([tip if above else 1.0e4])
+    for p_u, p_v, p_w, d_u, d_v, d_w in _rays(2000, rng, spread=3.0):
+        ray = (p_u, p_v, p_w, d_u, d_v, d_w)
+        full = mlc_path_length(
+            *ray, Z_TOP, Z_BOTTOM, TIP_RADIUS, 1, 0, 0, edges, neg, pos, focused_sides, 0
+        )
+        leaf = mlc_leaf_path_length(
+            *ray, Z_TOP, Z_BOTTOM, TIP_RADIUS, 0.0, 2.0, tip, focused_sides, 1 if above else 0
+        )
+        assert leaf == pytest.approx(full, rel=1e-12, abs=1e-12)
