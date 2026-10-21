@@ -362,3 +362,24 @@ def test_profile_chain_rule_converges_to_the_exact_gradient() -> None:
     mean, sem = _mc_mean(source, edge_value(_stack(), MLC_POS))
     reference = _quadrature_derivative(MLC_POS, 1.0e-3)
     assert abs(mean - reference) < 4.0 * sem, (mean, sem, reference)
+
+
+@pytest.mark.parametrize("parameter", [MLC_POS, MLC_NEG, JAW_POS])
+def test_strip_restricted_rest_of_stack_is_bit_identical(parameter: EdgeParameter) -> None:
+    """Under a parallel beam a ray in strip i cuts no other leaf pair: dropping them is exact.
+
+    The edge sources evaluate the rest-of-stack transmission on the parameter's strip
+    only (the host cost scales with the number of leaf pairs otherwise); every
+    skipped pair contributes an exact +0.0 to the chord sum, so the weights must be
+    bit-identical to the full stack with the parameter's block retracted.
+    """
+    from pyradmc.geometry.collimation import _StackTransmission
+
+    source = EdgeDerivativeSource(_beam(), _stack(), XS, parameter)
+    far = 1.0e4 if parameter.side == "pos" else -1.0e4
+    full = _StackTransmission(with_edge(_stack(), parameter, far), XS, ENERGY, 0.010, 512)
+    u = np.random.default_rng(SEED).random((2000, 2))
+    points, weights = source._rays(u[:, 0], u[:, 1])
+    directions = np.tile([0.0, 0.0, 1.0], (len(points), 1))
+    expected = source.weight_scale * full.factors(np.full(len(points), ENERGY), points, directions)
+    np.testing.assert_array_equal(weights, expected)

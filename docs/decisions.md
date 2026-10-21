@@ -412,6 +412,40 @@ near the tips plus profile-derived bixel weights to get leaf gradients right in 
 penumbra region. The edge-sampled estimator needs neither: its "columns" are the leaf
 edges themselves, and every history it spends is on the gradient.
 
+**Feasibility inside an optimizer loop (measured 2026-10-21).** An optimizer needs
+not the Jacobian but `g_e = sum_v dL/dD_v dD_v/dx_e`, one number per edge. Measured on
+400 edges (20-pair tungsten MLC, 10 step-and-shoot segments with MU weights, C-shaped
+PTV around an OAR, 46k voxels of 2.5 x 2.5 x 5 mm, 2 MeV, electrons on, quadratic
+objective at a mid-optimization iterate), all edges as beamlets of one `run_dij` and the
+columns contracted with `dL/dD` afterwards, six replicas per point against a reference
+at 2e5 histories per edge (0.15 % noise):
+
+| histories / edge | error of the gradient vector | cosine to reference |
+|---|---|---|
+| 300 | 9 % | 0.998 |
+| 1 000 | 8 % | 0.999 |
+| 3 000 | 3.5 % | 0.9998 |
+| 10 000 | 2.4 % | 0.9999 |
+| 30 000 | 0.9 % | 1.0000 |
+
+The error falls as 1/sqrt(N); correlated and independent sampling are equivalent (the
+correlated mapping gives a slightly better direction at the lowest counts). So a few
+hundred to a thousand histories per edge already point the gradient within a few
+degrees, which is the stochastic-optimizer regime. A clinical arc of ~15 000 moving
+edges then needs roughly 5e6 to 1.5e7 histories per gradient, a second or two of GPU
+transport. The relative noise grows as the gradient shrinks near the optimum, so late
+iterations will need more histories than early ones.
+
+**The host is the bottleneck, not transport.** An open beam transports 2e6 histories
+in 0.04 s on the RTX 4070 (healthy clocks), but weighting rays through the 20-pair MLC in
+NumPy costs 5.7 us each: the forward dose of the 10 segments took 100 s, and the first
+gradient reference run 470 s. Evaluating the rest-of-stack transmission on the edge's own
+leaf pair only (exact under a parallel beam, pinned bit-identical) cut the reference run
+to 40 s, of which host ray sampling is still 31 s. Below ~3 000 histories per edge a
+fixed ~0.5 s per run of Dij assembly dominates. A loop of seconds per iteration needs
+in-kernel generation of the edge and collimated rays (the `@wp.func` collimation twins
+exist already) and per-edge scalar scoring in place of Dij columns.
+
 Open, stated: parallel beam, monoenergetic, unfocused parameter device. A divergent fan
 needs `dT/dx` per ray direction rather than one profile; a spectrum needs one profile per
 energy; focused faces rotate about the focal spot when the edge moves. Leaf scatter (the

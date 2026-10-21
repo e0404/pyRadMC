@@ -169,6 +169,31 @@ def _retracted(stack: BeamLimitingStack, parameter: EdgeParameter) -> BeamLimiti
     return with_edge(stack, parameter, far)
 
 
+def _strip_restricted(stack: BeamLimitingStack, parameter: EdgeParameter) -> BeamLimitingStack:
+    """Return ``stack`` with the parameter's MLC cut down to the parameter's leaf pair.
+
+    Only for the edge-sampled sources: their rays are parallel to ``w`` inside the
+    pair's strip, and a parallel-sided leaf of another pair has an empty slab
+    interval along such a ray, so every dropped pair contributes an exact ``+0.0``
+    to the chord sum (pinned bit-identical in the unit tier). The host cost of the
+    rest-of-stack transmission then no longer scales with the number of pairs.
+    """
+    device = stack.devices[parameter.device]
+    if not isinstance(device, MLC):
+        return stack
+    assert parameter.pair is not None
+    i = parameter.pair
+    single = replace(
+        device,
+        leaf_edges_v=(device.leaf_edges_v[i], device.leaf_edges_v[i + 1]),
+        tips_neg=(device.tips_neg[i],),
+        tips_pos=(device.tips_pos[i],),
+    )
+    devices = list(stack.devices)
+    devices[parameter.device] = single
+    return replace(stack, devices=tuple(devices))
+
+
 def isolated_block(stack: BeamLimitingStack, parameter: EdgeParameter) -> BeamLimitingStack:
     """Return a one-device stack holding only the parameter's block (or leaf).
 
@@ -268,7 +293,11 @@ class _EdgeSampledSource(Source):
             isolated_block(stack, parameter), cross_sections, beam.max_energy, _E_MIN, _N_MU_TABLE
         )
         self._other = _StackTransmission(
-            _retracted(stack, parameter), cross_sections, beam.max_energy, _E_MIN, _N_MU_TABLE
+            _strip_restricted(_retracted(stack, parameter), parameter),
+            cross_sections,
+            beam.max_energy,
+            _E_MIN,
+            _N_MU_TABLE,
         )
         self._t_min = float(self._isolated_transmission(np.array([self._span]))[0])
         area = (beam.x_range[1] - beam.x_range[0]) * (beam.y_range[1] - beam.y_range[0])
