@@ -24,6 +24,7 @@ from pyradmc.geometry.aperture_gradient import (
     BixelChainRuleSource,
     EdgeDerivativeSource,
     EdgeParameter,
+    ProfileChainRuleSource,
     RayFiniteDifferenceSource,
     edge_value,
     with_edge,
@@ -297,3 +298,67 @@ def test_bixel_chain_rule_spreads_the_edge_over_its_bixel() -> None:
     assert abs(xs.mean() - 5.25) < 4.0 * (pitch / math.sqrt(12.0)) / math.sqrt(xs.size)
     # Both carry the same total derivative measure; only where it is placed differs.
     assert source.weight_scale == pytest.approx(exact.weight_scale)
+
+
+# --- the profile-aware chain rule -------------------------------------------------
+
+
+def _profile_masses(parameter: EdgeParameter, pitch: float) -> dict[int, float]:
+    """Exact per-bixel share of ``|dT/dx|``: transmission drops across each bixel.
+
+    Independent of the source: both jaw blocks and the opposing tip are retracted,
+    and the lattice is walked boundary by boundary along the leaf's profile with
+    the test's own transmission helper (vertical rays in strip 0).
+    """
+    stack = with_edge(with_edge(_stack(), JAW_POS, 1.0e4), JAW_NEG, -1.0e4)
+    pos = parameter.side == "pos"
+    stack = with_edge(stack, MLC_NEG if pos else MLC_POS, -1.0e4 if pos else 1.0e4)
+    x = edge_value(stack, parameter)
+    first = math.floor(x / pitch) if pos else math.ceil(x / pitch) - 1
+    masses: dict[int, float] = {}
+    previous = 1.0  # just outside the block
+    for j in range(int(15.0 / pitch) + 2):
+        k = first + j if pos else first - j
+        boundary = (k + 1) * pitch if pos else k * pitch
+        t = _transmission(stack, boundary, 1.0)
+        masses[k] = previous - t
+        previous = t
+    return masses
+
+
+@pytest.mark.parametrize("parameter", [MLC_POS, MLC_NEG])
+def test_profile_chain_rule_weights_bixels_by_their_profile_share(parameter) -> None:
+    """Bixel k is drawn with probability m_k / (1 - T_min), uniformly inside it."""
+    pitch = 0.1
+    source = ProfileChainRuleSource(_beam(), _stack(), XS, parameter, bixel_pitch=pitch)
+    columns = source.sample_batch(SEED, 0, 40_000)
+    x = columns["x"].astype(np.float64)
+    k = np.floor(x / pitch).astype(int)
+    expected = _profile_masses(parameter, pitch)
+    total = sum(expected.values())
+    for bixel, mass in expected.items():
+        p = mass / total
+        if p < 1e-3:
+            continue
+        observed = np.mean(k == bixel)
+        assert abs(observed - p) < 4.0 * math.sqrt(p * (1 - p) / x.size) + 1e-12, bixel
+    # Uniform within the bixel: the in-bixel offset has mean 1/2, variance 1/12.
+    offset = x / pitch - k
+    assert abs(offset.mean() - 0.5) < 4.0 * math.sqrt(1 / 12 / x.size)
+    exact = EdgeDerivativeSource(_beam(), _stack(), XS, parameter)
+    assert source.weight_scale == pytest.approx(exact.weight_scale)
+
+
+def test_profile_chain_rule_puts_a_straight_edge_in_one_bixel() -> None:
+    """A jump has all its mass at the edge: the bixel holding the edge gets all of it."""
+    source = ProfileChainRuleSource(_beam(), _stack(), XS, JAW_POS, bixel_pitch=0.5)
+    x = source.sample_batch(SEED, 0, 2000)["x"]
+    assert x.min() >= 5.5 and x.max() <= 6.0  # the edge 5.6 sits in [5.5, 6.0)
+
+
+def test_profile_chain_rule_converges_to_the_exact_gradient() -> None:
+    """At a pitch fine against the penumbra it is unbiased for dE[T g]/dx."""
+    source = ProfileChainRuleSource(_beam(), _stack(), XS, MLC_POS, bixel_pitch=0.002)
+    mean, sem = _mc_mean(source, edge_value(_stack(), MLC_POS))
+    reference = _quadrature_derivative(MLC_POS, 1.0e-3)
+    assert abs(mean - reference) < 4.0 * sem, (mean, sem, reference)

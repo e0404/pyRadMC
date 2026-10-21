@@ -73,6 +73,7 @@ __all__ = [
     "EdgeDerivativeSource",
     "EdgeParameter",
     "PathwiseDerivativeSource",
+    "ProfileChainRuleSource",
     "RayFiniteDifferenceSource",
     "edge_value",
     "isolated_block",
@@ -444,6 +445,72 @@ class BixelChainRuleSource(_EdgeSampledSource):
 
     def _q_for(self, fractions: _F64) -> _F64:
         return self._bixel[0] + (self._bixel[1] - self._bixel[0]) * fractions
+
+
+class ProfileChainRuleSource(_EdgeSampledSource):
+    """The bixel chain rule with bixel weights taken from the edge's own profile.
+
+    DAO's open-fraction model treats the leaf end as sharp. Here bixel ``k`` carries
+    its mean transmission instead, ``w_k(x) = (1/pitch) int_k T(q; x) dq``, so
+
+        dw_k/dx = sign * m_k / pitch,    m_k = int_k |dT/dx| dq
+                                             = the drop of T0 across bixel k,
+
+    and the gradient ``sum_k Dij_k dw_k/dx`` needs nothing beyond the bixel Dij
+    DAO already uses — only a different ``dw/dx``. As a source: bixel ``k`` is drawn
+    with probability ``m_k / (1 - T_min)`` and the ray placed uniformly inside it
+    (one uniform: the bixel from the cumulative masses, the in-bixel position from
+    the residual). The masses come from the exact chord geometry at the bixel
+    boundaries, not from the inverse table. As ``bixel_pitch -> 0`` this is
+    :class:`EdgeDerivativeSource`. The lattice convention is that of
+    :class:`BixelChainRuleSource`.
+    """
+
+    def __init__(
+        self,
+        beam: ParallelBeamSource,
+        stack: BeamLimitingStack,
+        cross_sections: CrossSectionSource,
+        parameter: EdgeParameter,
+        *,
+        bixel_pitch: float,
+        bixel_origin: float = 0.0,
+    ) -> None:
+        """Integrate the edge profile over each bixel of the lattice it crosses."""
+        super().__init__(beam, stack, cross_sections, parameter)
+        if bixel_pitch <= 0.0:
+            raise ValueError(f"bixel_pitch must be positive, got {bixel_pitch}")
+        relative = (self._x - bixel_origin) / bixel_pitch
+        n_bixels = math.ceil(self._span / bixel_pitch) + 1
+        steps = np.arange(n_bixels)
+        if self._sign > 0.0:
+            index = math.floor(relative) + steps
+            far_edge = bixel_origin + (index + 1) * bixel_pitch
+        else:
+            index = math.ceil(relative) - 1 - steps
+            far_edge = bixel_origin + index * bixel_pitch
+        depths = np.minimum(np.abs(far_edge - self._x), self._span)
+        # Transmission just outside the block is 1 (a straight face's own plane
+        # counts as inside, so start from the limit rather than from depth 0).
+        profile = np.concatenate([[1.0], self._isolated_transmission(depths)])
+        masses = np.maximum(-np.diff(profile), 0.0)
+        keep = masses > 0.0
+        self._lows = bixel_origin + index[keep] * bixel_pitch
+        self._cdf = np.cumsum(masses[keep]) / masses[keep].sum()
+        self._pitch = bixel_pitch
+
+    @property
+    def bixel_masses(self) -> tuple[_F64, _F64]:
+        """``(bixel lower edges, normalized masses m_k / (1 - T_min))`` with m_k > 0."""
+        masses = np.diff(np.concatenate([[0.0], self._cdf]))
+        return np.asarray(self._lows, dtype=np.float64), np.asarray(masses, dtype=np.float64)
+
+    def _q_for(self, fractions: _F64) -> _F64:
+        k = np.minimum(np.searchsorted(self._cdf, fractions, side="right"), self._cdf.size - 1)
+        lower = np.where(k > 0, self._cdf[np.maximum(k - 1, 0)], 0.0)
+        mass = self._cdf[k] - lower
+        residual = np.clip((fractions - lower) / mass, 0.0, 1.0)
+        return np.asarray(self._lows[k] + self._pitch * residual, dtype=np.float64)
 
 
 class RayFiniteDifferenceSource(Source):
