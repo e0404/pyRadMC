@@ -326,6 +326,82 @@ exit plane (the commissioning example's air-gap pattern). The head pre-solve's s
 slide of contaminant electrons and the fringe field in the head are documented
 limitations, not loop code.
 
+## Aperture gradients (prototype), 2026-10-21
+
+Branch `aperture-gradient-prototype`; `pyradmc/geometry/aperture_gradient.py`,
+`examples/aperture_gradient_demo.py`. The question: can a Monte Carlo gradient of the dose
+with respect to a leaf tip or jaw edge, perhaps via Warp's autodiff, beat the bixel-Dij
+chain rule that direct aperture optimization uses?
+
+**Do not tape the transport.** Pathwise autodiff of the transport kernels is the wrong
+tool on three independent grounds: discrete decisions (interaction channel, voxel index,
+rejection loops) have zero derivative almost everywhere, so the gradient is silently
+biased rather than noisy; the step loop is a data-dependent `while` loop and secondaries
+move through atomic-append queues and reused buffers, none of which a tape can replay;
+and the engine compiles with `enable_backward=False` on purpose (3x compile time). Under
+attenuation-only collimation it is also unnecessary: an edge coordinate enters a history
+only through its primary weight, the transport after the stack never sees it, and the
+dose is linear in the weights, so `dD/dx = E[dT/dx K]`. Every gradient estimator is
+then an ordinary `Source` with no engine change. For fluence or transmission-mask
+parameters the Dij already *is* the Jacobian.
+
+**The tape fits only the geometry, and there it is blind to edges.** Taping the scalar
+collimation twins (`backends/warp/aperture_ad.py`) gives each ray's `d(chord)/dx` exactly
+(matches the float64 host central difference). That pathwise derivative is the whole of
+what autodiff of a fully taped run could return, and it fails twice:
+
+- A straight face hit end-on makes `T` jump, so the derivative is a point mass on the
+  edge line, which no sampled ray ever lies on: the tape returns **exactly zero** for a
+  jaw under a parallel beam (chi2/ndf 658 against the oracle). This is the boundary-term
+  failure known from differentiable rendering (Li et al. 2018, edge sampling).
+- At a rounded tip the chord grows like `sqrt(delta)` from the apex, so the per-ray
+  derivative goes like `1/sqrt(delta)` and its variance diverges logarithmically (cut
+  off only by the float32 ray position). The mean is right: the derivative mass per
+  bin across the tip matches the exact estimator to within 1.2 sigma, down to 0.1 um
+  from the apex. The estimate is not usable: the top 0.1 % of rays carry 14 % of the sum,
+  so a typical run comes out low and its batch sigma does not see what it missed.
+  Independent pathwise runs agree with each other (chi2/ndf 1.06 and 1.16) and all
+  disagree with the exact estimator (2.4 to 3.4). Efficiency is 1/1000 of it.
+
+**Sampling rays from `|dT/dx|` is exact and cheap.** For a translated edge,
+`T(q; x) = T0(q - x)` along the leaf-travel coordinate, so `|dT/dx|` is the total-variation
+measure of `T0`, of finite mass `1 - T_min`, sampled by inverting the monotone profile
+(`EdgeDerivativeSource`). A jump inverts onto the edge line, a rounded tip onto its
+penumbra, and the weight is a constant times the transmission through the rest of the
+stack. Against the common-random-number central difference (the oracle) on 1 mm voxels,
+2 MeV, real tungsten, electron transport on: chi2/ndf 1.20 (tip, ndf 113) and 1.02 (jaw,
+ndf 96), at 76x and 130x the oracle's efficiency. That oracle is already restricted to the
+slice of field its weights live on; over the whole field it is about 8x worse again.
+
+**The oracle needed its own care.** At a 0.5 mm finite-difference step the oracle was
+biased: chi2/ndf 11.7 (jaw) and 12.4 (tip) against the exact estimator, falling to 1.55
+and 1.63 at 0.25 mm and 1.00 and 0.69 at 0.1 mm, about as h^4 (a squared O(h^2) bias).
+The integrated sums agreed at every step to within 0.4 %. The per-ray response varies within
+a 1 mm voxel column, and a window of +-h averages over it. At low statistics the bias hid
+in the noise (chi2/ndf 1.3 at a tenth of the histories).
+
+**The naive bixel chain rule is wrong near the tip, and finer bixels do not fix it.** The
+DAO chain rule (`BixelChainRuleSource`, Shepard et al. 2002) carries the same derivative
+mass but spreads it uniformly over the bixel holding the tip, as for a sharp leaf end;
+the true mass of a rounded tip sits in its ~6 mm penumbra on the blocked side. Measured
+on the leaf-gradient of the dose summed over a structure whose edge lies a distance from
+the tip (tip mid-bixel at 5.15 cm): within 3 % beyond about 1.5 cm, but 0.74 (2.5 mm
+bixels) to 1.86 (5 mm bixels) times the exact value with the structure edge within
+0.5 cm of the tip, and the 2.5 mm chain rule stays 7-10 % low out to 2 cm. At voxel level
+the relative L2 error is 50-80 % across all tip positions in a 5 mm bixel, against 1.6 %
+noise. The defect is the leaf model, not the resolution: a chain rule whose
+bixel weights take `dw_k/dx` from the same transmission profile (the integral of
+`|dT/dx|` over bixel k), on bixels fine against the penumbra, converges to the exact
+estimator because the dose is linear in fluence. So the measured advantage of the
+Monte Carlo gradient is the leaf model plus no Dij storage and no resolution choice,
+not something a Dij cannot in principle do.
+
+Open, stated: parallel beam, monoenergetic, unfocused parameter device. A divergent fan
+needs `dT/dx` per ray direction rather than one profile; a spectrum needs one profile per
+energy; focused faces rotate about the focal spot when the edge moves. Leaf scatter (the
+first-Compton pre-solve) moves photons when the edge moves and is not covered; the
+attenuation configuration is.
+
 ## Hazards learned the hard way
 
 **Kernel compilation could leak into host modules.** Loading the Warp physics patched
