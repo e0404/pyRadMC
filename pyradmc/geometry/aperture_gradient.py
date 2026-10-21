@@ -64,14 +64,17 @@ from pyradmc.geometry.collimation import (
     BeamLimitingStack,
     JawPair,
     _StackTransmission,
+    jaw_edge_derivative,
+    mlc_tip_edge_derivative,
 )
-from pyradmc.geometry.source import ParallelBeamSource, Primary, Source
+from pyradmc.geometry.source import ParallelBeamSource, Primary, Source, SpectralBeamSource
 from pyradmc.rng import RNGState, uniform
 
 __all__ = [
     "BixelChainRuleSource",
     "EdgeDerivativeSource",
     "EdgeParameter",
+    "FanEdgeDerivativeSource",
     "PathwiseDerivativeSource",
     "ProfileChainRuleSource",
     "RayFiniteDifferenceSource",
@@ -765,3 +768,250 @@ class PathwiseDerivativeSource(Source):
         out = dict(columns)
         out["weight"] = (columns["weight"].astype(np.float64) * factors).astype(np.float32)
         return out
+
+
+class FanEdgeDerivativeSource(Source):
+    """The exact edge gradient under a divergent fan, by importance sampling.
+
+    A fan ray is fixed by its crossing ``(q, r)`` of the parameter device's
+    mid-plane (``q`` across the edge, ``r`` along it). Moving the edge is no longer
+    a translation of these rays, so there is no single profile to invert; instead
+
+        dD/dx = E_proposal[ (L_r / A) * dT/dx(ray, E) * T_rest(ray, E) / p(q) ],
+
+    with ``r`` uniform over the edge's extent in the field (length ``L_r``), ``E``
+    drawn from the beam's own spectrum, ``q`` from a tabulated proposal density
+    ``p``, ``A`` the beam's aperture area projected to the mid-plane, and ``dT/dx``
+    exact per ray: ``-mu(E) T_block dl/dx``, with the chord's edge derivative from
+    the scalar twins (:func:`~pyradmc.geometry.collimation.mlc_tip_edge_derivative`,
+    :func:`~pyradmc.geometry.collimation.jaw_edge_derivative`). Any proposal that
+    covers the support is unbiased. This one is the derivative density itself along
+    the edge's central ray at the spectrum's mean energy, so the weight ratio stays
+    near one, plus a defensive uniform share. It is tabulated in
+    ``s = sqrt(|q - q0|)`` from the support start ``q0``: a rounded tip's derivative
+    grows like ``1/sqrt(q - q0)`` from the ray tangent to the tip, and in ``s`` that
+    singularity is a finite density, matched by the proposal, so the ratio stays
+    bounded. ``q0`` is found by bisection on the chord: under the fan the tangent ray
+    crosses the mid-plane short of the apex (by about ``R alpha^2 / 2``, 0.3 mm 5 cm
+    off axis), so the parallel profile's support would miss a sliver of mass.
+
+    A **focused jaw** seen from its focal spot is end-on: every ray sees the full
+    slant thickness or nothing, ``T`` jumps at ``q = x``, and the derivative is the
+    boundary term ``sign (1 - T_full) delta(q - x)``. It is sampled on the edge
+    line, exactly as :class:`EdgeDerivativeSource` samples a straight face under a
+    parallel beam.
+
+    Geometry contract (refused otherwise): the beam is a :class:`SpectralBeamSource`
+    whose focal point is the stack frame's origin and whose aperture axes are the
+    frame's ``u`` and ``v`` axes (aperture plane normal to ``w``); an MLC parameter
+    has focused sides, so a focal ray stays inside its strip through the slab (which
+    also makes the strip-restricted rest of stack exact). Four uniforms per history:
+    two for the energy, one along the edge, one across it. The host batch route
+    evaluates the chord derivative with a per-ray Python loop: correct, not fast.
+    """
+
+    def __init__(
+        self,
+        beam: SpectralBeamSource,
+        stack: BeamLimitingStack,
+        cross_sections: CrossSectionSource,
+        parameter: EdgeParameter,
+        *,
+        n_table: int = 513,
+        defensive: float = 0.05,
+    ) -> None:
+        """Validate the fan geometry and tabulate the proposal along the edge."""
+        if not isinstance(beam, SpectralBeamSource):
+            raise ValueError("the fan estimator needs a SpectralBeamSource beam")
+        frame = stack.frame
+        if not np.allclose(frame.origin, beam.focal_point, atol=1.0e-9):
+            raise ValueError("the beam's focal point must be the stack frame's origin")
+        if not (
+            np.allclose(beam.u_axis, frame.u_axis, atol=_AXIS_TOLERANCE)
+            and np.allclose(beam.v_axis, frame.v_axis, atol=_AXIS_TOLERANCE)
+        ):
+            raise ValueError("the beam's aperture axes must be the frame's u and v axes")
+        if not 0.0 <= defensive < 1.0:
+            raise ValueError(f"the defensive share must be in [0, 1), got {defensive}")
+        device = _resolve(stack, parameter)
+        if isinstance(device, MLC) and not device.focused_sides:
+            raise ValueError(
+                "under a fan the MLC needs focused_sides=True (a focal ray stays in its strip)"
+            )
+        self._beam = beam
+        self._axes = np.array([frame.u_axis, frame.v_axis, frame.w_axis])
+        self._origin = np.asarray(frame.origin, dtype=np.float64)
+        self._x = edge_value(stack, parameter)
+        self._sign = 1.0 if parameter.side == "pos" else -1.0
+        self._z_mid = 0.5 * (device.z_top + device.z_bottom)
+        self._q_axis = 0 if isinstance(device, MLC) or device.axis == "u" else 1
+
+        centre = (np.asarray(beam.center, dtype=np.float64) - self._origin) @ self._axes.T
+        if centre[2] <= 0.0:
+            raise ValueError("the aperture must lie downstream of the focal spot")
+        scale = self._z_mid / centre[2]
+        half = (0.5 * beam.width_u * scale, 0.5 * beam.width_v * scale)
+        self._field = (
+            (centre[0] * scale - half[0], centre[0] * scale + half[0]),
+            (centre[1] * scale - half[1], centre[1] * scale + half[1]),
+        )
+        r_field = self._field[1 - self._q_axis]
+        if isinstance(device, MLC):
+            assert parameter.pair is not None
+            strip = (device.leaf_edges_v[parameter.pair], device.leaf_edges_v[parameter.pair + 1])
+            self._r_range = (max(strip[0], r_field[0]), min(strip[1], r_field[1]))
+        else:
+            self._r_range = r_field
+        r_length = self._r_range[1] - self._r_range[0]
+        if r_length <= 0.0:
+            raise ValueError("the parameter's edge lies outside the beam's field")
+        self._scale = r_length / (4.0 * half[0] * half[1])
+
+        isolated = isolated_block(stack, parameter)
+        self._block = isolated.devices[0]
+        self._block_t = _transmission_for(isolated, cross_sections, beam.max_energy)
+        rest = _retracted(stack, parameter)
+        if isinstance(device, MLC):
+            rest = _strip_restricted(rest, parameter)
+        self._other = _transmission_for(rest, cross_sections, beam.max_energy)
+        self._jump = isinstance(device, JawPair) and device.focused
+        tip = device.tip_radius if isinstance(device, MLC) else 0.0
+        span = tip + (device.z_bottom - device.z_top) + 1.0
+        if self._jump:
+            return
+
+        # Support start: the first crossing, coming from outside the block, with a chord.
+        r_c = 0.5 * (self._r_range[0] + self._r_range[1])
+        lo, hi = self._x - self._sign * 1.0, self._x + self._sign * span
+        for _ in range(_BISECTION_STEPS):
+            mid = 0.5 * (lo + hi)
+            if self._block_chords(np.array([mid]), np.array([r_c]))[0] > 0.0:
+                hi = mid
+            else:
+                lo = mid
+        self._q0 = hi
+        s_max = math.sqrt(span)
+        s = np.linspace(0.0, s_max, n_table)
+        q = self._q0 + self._sign * s**2
+        e_ref = np.full(n_table, beam.spectrum.mean_energy)
+        density = np.abs(self._derivative(q, np.full(n_table, r_c), e_ref))
+        f = 2.0 * s * density
+        mass = 0.5 * (f[:-1] + f[1:]) * np.diff(s)
+        uniform_share = np.diff(s) / s_max
+        if mass.sum() > 0.0:
+            mass = (1.0 - defensive) * mass / mass.sum() + defensive * uniform_share
+        else:
+            mass = uniform_share
+        self._s = s
+        self._cdf = np.cumsum(mass) / mass.sum()
+        self._cell_density = mass / mass.sum() / np.diff(s)
+
+    @property
+    def max_energy(self) -> float:
+        """The beam spectrum's top energy."""
+        return self._beam.max_energy
+
+    def _directions(self, q: _F64, r: _F64) -> tuple[_F64, _F64]:
+        """Local and engine-frame unit directions of the focal rays through (q, r)."""
+        u, v = (q, r) if self._q_axis == 0 else (r, q)
+        local = np.stack([u, v, np.full_like(u, self._z_mid)], axis=1)
+        local /= np.linalg.norm(local, axis=1, keepdims=True)
+        return local, local @ self._axes
+
+    def _block_chords(self, q: _F64, r: _F64) -> _F64:
+        """Chord of each focal ray through the parameter's isolated block (cm)."""
+        local, _ = self._directions(q, r)
+        return np.asarray(self._block.path_lengths(np.zeros_like(local), local), dtype=np.float64)
+
+    def _chord_rates(self, local: _F64) -> _F64:
+        """Evaluate the block chord's pathwise edge derivative per local ray (scalar twins)."""
+        block = self._block
+        pos = 1 if self._sign > 0.0 else 0
+        out = np.empty(len(local))
+        for k, (du, dv, dw) in enumerate(local):
+            if isinstance(block, MLC):
+                out[k] = mlc_tip_edge_derivative(
+                    0.0, 0.0, 0.0, du, dv, dw, block.z_top, block.z_bottom, block.tip_radius,
+                    block.leaf_edges_v[0], block.leaf_edges_v[1], self._x, 1, pos,
+                )  # fmt: skip
+            else:
+                d_q = du if block.axis == "u" else dv
+                out[k] = jaw_edge_derivative(
+                    0.0, d_q, 0.0, dw, block.z_top, block.z_bottom, block.edge_neg,
+                    block.edge_pos, 1 if block.focused else 0, pos,
+                )  # fmt: skip
+        return out
+
+    def _derivative(self, q: _F64, r: _F64, energies: _F64) -> _F64:
+        """``dT_block/dx`` per focal ray: ``-mu(E) T_block dl/dx``."""
+        local, engine = self._directions(q, r)
+        origins = np.tile(self._origin, (len(q), 1))
+        mu = self._block_t.linear_attenuation(energies)[:, 0]
+        transmission = self._block_t.factors(energies, origins, engine)
+        return np.asarray(-mu * transmission * self._chord_rates(local), dtype=np.float64)
+
+    def _rays(self, energies: _F64, u_r: _F64, u_q: _F64) -> tuple[_F64, _F64]:
+        """Engine-frame directions and weights for one batch of draws.
+
+        The single arithmetic behind :meth:`emit` and :meth:`sample_batch`.
+        """
+        n = len(energies)
+        r = self._r_range[0] + (self._r_range[1] - self._r_range[0]) * u_r
+        origins = np.tile(self._origin, (n, 1))
+        if self._jump:
+            q = np.full(n, self._x)
+            _, engine = self._directions(q, r)
+            # Just inside the block, where the ray sees the full slant thickness.
+            _, inside = self._directions(q + self._sign * 1.0e-7, r)
+            full = self._block_t.factors(energies, origins, inside)
+            core = self._sign * (1.0 - full)
+        else:
+            k = np.minimum(np.searchsorted(self._cdf, u_q, side="right"), self._cdf.size - 1)
+            lower = np.where(k > 0, self._cdf[np.maximum(k - 1, 0)], 0.0)
+            residual = np.clip((u_q - lower) / (self._cdf[k] - lower), 0.0, 1.0)
+            s = self._s[k] + (self._s[k + 1] - self._s[k]) * residual
+            q = self._q0 + self._sign * s**2
+            _, engine = self._directions(q, r)
+            # Proposal density in q: the cell's density in s over |dq/ds| = 2 s.
+            density = self._cell_density[k] / np.maximum(2.0 * s, 1.0e-300)
+            core = np.where(s > 0.0, self._derivative(q, r, energies) / density, 0.0)
+        local_u, local_v = (q, r) if self._q_axis == 0 else (r, q)
+        inside_field = (
+            (local_u >= self._field[0][0])
+            & (local_u <= self._field[0][1])
+            & (local_v >= self._field[1][0])
+            & (local_v <= self._field[1][1])
+        )
+        other = self._other.factors(energies, origins, engine)
+        weights = np.where(inside_field, self._scale * core * other, 0.0)
+        return engine, np.asarray(weights, dtype=np.float64)
+
+    def emit(self, rng_state: RNGState) -> Primary:
+        """Emit one focal ray along the edge; consumes exactly four uniforms."""
+        energy = self._beam.spectrum.sample_energy(rng_state)
+        u_r = uniform(rng_state)
+        u_q = uniform(rng_state)
+        directions, weights = self._rays(np.array([energy]), np.array([u_r]), np.array([u_q]))
+        d = directions[0]
+        x0, y0, z0 = (float(c) for c in self._origin)
+        return Primary(energy, x0, y0, z0, d[0], d[1], d[2], weight=float(weights[0]))
+
+    def sample_batch(self, seed: int, history_offset: int, n: int) -> dict[str, NDArray[Any]]:
+        """Pre-sample on the chunk-invariant ``PCG64(seed)`` stream, four draws per history."""
+        bitgen = np.random.PCG64(seed)
+        bitgen.advance(4 * history_offset)
+        draws = np.random.Generator(bitgen).random((n, 4))
+        energies = self._beam.spectrum.sample_energies(draws[:, 0], draws[:, 1])
+        directions, weights = self._rays(energies, draws[:, 2], draws[:, 3])
+        f32 = np.float32
+        return {
+            "particle_type": np.ones(n, dtype=np.int32),
+            "energy": energies.astype(f32),
+            "x": np.full(n, self._origin[0], dtype=f32),
+            "y": np.full(n, self._origin[1], dtype=f32),
+            "z": np.full(n, self._origin[2], dtype=f32),
+            "ux": directions[:, 0].astype(f32),
+            "uy": directions[:, 1].astype(f32),
+            "uz": directions[:, 2].astype(f32),
+            "weight": weights.astype(f32),
+        }

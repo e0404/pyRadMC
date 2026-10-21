@@ -1242,6 +1242,16 @@ class _StackTransmission(_RayWeightModel):
         clone._stack = stack
         return clone
 
+    def linear_attenuation(self, energies: _F64) -> _F64:
+        """Per-device ``(mu/rho)(E) rho`` in 1/cm, shape ``(n, n_devices)``.
+
+        The same log-log table :meth:`factors` attenuates with, so a derivative
+        ``dT/dx = -mu T dl/dx`` built on it differentiates exactly that transmission.
+        """
+        log_e = np.log(np.asarray(energies, dtype=np.float64))
+        mu = np.exp(np.stack([np.interp(log_e, self._log_energies, row) for row in self._log_mu]))
+        return np.asarray(mu.T * self._densities, dtype=np.float64)
+
     def factors(self, energies: _F64, origins: _F64, directions: _F64) -> _F64:
         """Per-ray transmission factors in [0, 1], vectorized."""
         thickness = self._stack.path_lengths(origins, directions)  # (n, n_devices)
