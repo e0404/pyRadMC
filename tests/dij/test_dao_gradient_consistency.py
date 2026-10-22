@@ -25,12 +25,9 @@ consistency"). The per-edge statistic is Welch's t with its Welch-Satterthwaite
 degrees of freedom, mapped to a normal score, so the chi-squared over a handful of
 edges is calibrated at the replicate and batch counts used here.
 
-**Known defect, pinned as a strict xfail:** a negative-weight history loses the
-dose its electrons deposit by continuous loss — both engines skip a deposit whose
-weighted amount is ``<= 0`` (``deposit_or_escape`` in ``transport/electron.py`` and
-``_deposit_or_escape`` in the Warp kernels) — so every ``neg``-side edge gradient
-(all of whose weights are negative) is too small by the electron share of the dose
-(about 4-5x here). The positive-side edges are unaffected and must agree.
+Both sides of every pair are pinned. The ``neg``-side edges (all of whose weights
+are negative) were the ones that exposed the transport's negative-weight defect,
+fixed 2026-10-23 (``tests/integration/test_signed_weights.py``).
 """
 
 from __future__ import annotations
@@ -89,12 +86,6 @@ EDGES = (
 # Per device: (edge histories, edge batches, FD replicates, FD histories per column).
 BUDGET = {"cpu": (8_000, 16, 8, 10_000), "cuda:0": (64_000, 16, 16, 200_000)}
 DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)]
-NEG_DEFECT = pytest.mark.xfail(
-    raises=AssertionError,
-    strict=True,
-    reason="negative-weight histories lose their electron continuous-loss deposits "
-    "(deposit guard `amount <= 0` in transport/electron.py and backends/warp/kernels.py)",
-)
 
 
 def _grid() -> VoxelGrid:
@@ -251,7 +242,6 @@ def test_positive_side_gradients_match_the_forward_model(results, adjoint: str) 
     assert p > ALPHA, (adjoint, p)
 
 
-@NEG_DEFECT
 @pytest.mark.parametrize("adjoint", ["ones", "signed"])
 def test_negative_side_gradients_match_the_forward_model(results, adjoint: str) -> None:
     picks = _side("neg")
