@@ -977,19 +977,65 @@ both forms give the same bits (test-pinned). Before any change, a snapshot was t
 of the per-edge route's uploaded arrays and contractions (256 arrays, cpu and cuda);
 it was bit-identical after every step.
 
-**Found, not fixed: the in-kernel near-tangent chord is wrong outside its regime.**
-`_block_terms` takes its closed-form near-tangent chord whenever `s^2 < 2e-3`. That
+**Found and fixed: the in-kernel near-tangent chord was wrong outside its regime.**
+`_block_terms` took its closed-form near-tangent chord whenever `s^2 < 2e-3`. That
 chord is exact only where `q0` is the tangent ray and the bare disc chord lies inside
-the slab. A support start found by bisection is not a tangent ray, and a tangent point
-close to a slab face cuts the disc chord. On the fixture (2 cm slab, `R` = 20 cm,
-off-axis field, 16 000 histories per edge) the host and device routes disagreed on
-every bisected edge (+15 to +30 %, z up to 14) and on a closed-form tip whose tangent
-point is 2.5 mm inside a face (z = -7.4). With the branch disabled, all 37 resolved
-edges agree within |z| < 3. The per-edge device route has the same defect (the two
-routes are bit-identical). The DAO example's geometry (6 cm slab, `R` = 8 cm, tips
-within 2.7 cm of the axis) is clear of it. A strict xfail pins it. A fix would
-restrict the branch to closed-form starts whose chord stays in the slab. It is a
-change to the device route's physics with its own test, and the maintainer's call.
+the slab. A support start found by bisection is not a tangent ray (it is a ray
+clipping a slab corner), and a tangent point close to a slab face has its disc chord
+cut by the face. On the fixture (2 cm slab, `R` = 20 cm, off-axis field, 16 000
+histories per edge) the host and device routes disagreed on every bisected edge
+(+15 to +30 %, z up to 14) and on a closed-form tip whose tangent point is 2.5 mm
+inside a face (z = -7.4). Per ray in the near-tangent band, the chord came out 4-170x
+too long on the bisected edge, and the chord and rate up to 1.9x and 2x too large
+near the face. The per-edge device route had the same defect (the two routes are
+bit-identical). The DAO example's geometry (6 cm slab, `R` = 8 cm, tips within
+2.7 cm of the axis) was clear of it.
+
+The fix brings the device route back to its host oracle without giving up the
+branch's purpose, which is to avoid the float32 cancellation of the twin's circle test
+at a genuine tangent:
+
+- **A host flag.** A new `tangent` column, decided on the host in float64, marks
+  edges whose `q0` is a closed-form tangent ray (`FanEdgeRecord.tangent`, from both
+  builders).
+- **The branch condition.** The closed form is taken only on such edges.
+- **Inside the slab.** Where the bare disc chord lies inside the slab, checked per ray
+  from the tip centre's projection `t_c` on the ray, the closed form is unchanged.
+- **Cut by a face.** Where a face cuts the chord, it is clipped there in closed form.
+  A clipped end does not move with the edge; an open one moves at `cu +- dhalf/dx`.
+- **Otherwise the twin.** A bisected edge goes to the twin, which is
+  cancellation-free there.
+
+After the fix all 36 resolved edges agree with the host route: max |z| 2.69, on a
+straight-jaw edge the fix does not touch (2.69 before too), and mean z^2 1.50. The
+edges that were biased, before -> after:
+
+| edge | z before | z after |
+|---|---|---|
+| bisected, x = 3.3 | +13.97 | +0.95 |
+| bisected, x = 3.0 (closed pair) | -7.92 / +8.74 | -0.68 / -1.43 |
+| bisected, x = 3.1 / 3.9 | -8.68 / +9.67 | +0.67 / -2.42 |
+| bisected, x = 2.7 (closed pair) | -6.24 / +7.45 | +1.12 / +0.60 |
+| near-face tangent, x = 2.5 (closed pair) | -7.38 / +3.00 | -0.62 / -1.03 |
+
+The former xfail now passes. The per-ray tests run on cpu and cuda against the
+float64 host chord and rate in the band `s^2` in [1e-4, 2e-3):
+
+- **Near-face and clear tangent edges** (the closed form, whole or clipped): within
+  the repo's float32 chord tolerance of 2e-3. Measured: rate at most 4.9e-4 and
+  1.2e-4.
+- **The bisected edge** (the twin): within a bound derived from the twin's arithmetic.
+  Its ray-circle discriminant `D = 4 h^2` carries a rounding error of about
+  `eps b^2 ~ 4 eps t_c^2`, so the rate carries about `eps t_c^2 / (2 h^2)`. The test
+  allows 4x that; measured at most 2.7x (about 2e-3).
+
+The same model predicts up to 1.9e-2 for the twin on the near-face tangent. That is
+the cancellation the closed form avoids.
+
+Every snapshot stayed bit-identical, so no edge where the closed form held moved.
+That covers the 256-array snapshot (proposal tables and contractions, cpu and cuda)
+and the DAO example's own geometry (tungsten, 400 edges, proposal tables and
+contractions, both sampling modes, cpu and cuda) before and after the fix.
 
 **The reference check and its power.** The reference engine was run against the
 in-kernel route in the DAO regime: two segments of a focused jaw over a 6 cm two-pair
@@ -1058,7 +1104,10 @@ engine:
 - the dense per-group quanta map that the contraction route still fills, zeroes and
   reduces (5.3 ms together). Contracting deposits directly would need a fixed-point
   per-column accumulator to stay deterministic;
-- the launch count.
+- the launch count (69 per call).
+
+Recorded as the next engine lever, deferred: with the gradient at ~24 ms a DAO
+iteration should come to ~80 ms, under the 0.1 s target.
 
 **Not done: one upload shared by the forward pass and the gradient.** Letting the edge
 kernel read the segmented fan's `StackArrays` + `SegmentArrays` would save the
