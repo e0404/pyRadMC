@@ -919,3 +919,158 @@ multinomial, because `emit` never sees the history index. Stratified allocation 
 either a per-column history count in `run_dij` on both engines or an index-aware emit.
 
 **Review fix (integration):** the plan view's host batch (`SegmentedPlanSource.sample_batch`) is built from the segment source's `sample_beamlet_batch`, one batch per distinct segment, not from the bare fan. A segment subclass that reweights its primaries now reaches the Warp host route exactly as it reaches the reference engine through `emit` (reproduced before the fix: the reference halved, Warp did not). Voxel doses are not exactly proportional under reweighting because the photon roulette weight cap changes a few decisions; the test pins the emitted energy exactly and the total dose loosely.
+
+## Vectorized edge sets, 2026-10-22
+
+**An aperture gradient's edges are built from the segments' arrays, not one object per
+edge.** The DAO example built 400 `FanEdgeDerivativeSource` objects per iteration
+(validation, isolated and retracted stacks and their transmission models) in about
+80 ms, then spent another 12 ms in `upload_edge_set` on per-edge records, a scalar
+mu-curve loop over 512 energies and 53 small uploads. That is against a 0.1 s
+iteration, and an arc's ~15 000 edges would have cost seconds. `SegmentedEdgeSource`
+(`geometry/segment_edges.py`) lists every tip and jaw edge of a `SegmentedFanSource`:
+segment-major, then device in stack order (or a given selection), then leaf pair,
+then side (`neg`, `pos`). It builds the device columns with array arithmetic. The
+position-free part comes from the per-edge source's own helper (`_fan_edge_geometry`,
+now shared): mid-plane field, edge extent, `L_r / A`, span, `s` grid and isolated
+slab, evaluated once per (device, pair, side) slot. It is tiled over the segments and
+memoised per (fan, template, selection, segment count), all of which `with_settings`
+keeps. The positions come straight from the settings arrays, and `q0` from vectorized
+closed forms. On a host route, beamlet `k` builds the equivalent per-edge source on
+first use and delegates to it (the oracle). The Warp engine generates the exact type
+over an exact `SegmentedFanSource` in-kernel through the existing generator; any
+subclass of either takes the host route (test-pinned with a reweighting subclass). The
+fan's type is not checked: an edge source reads only the fan's spectrum and geometry,
+on both routes.
+
+**One contract, two builders, pinned equal.** `FanEdgeColumns` is the plain-data form
+of an edge set (float64 and int32, before the device cast). `fan_edge_columns(records)`
+builds it from per-edge records, with the old `upload_edge_set` body's arithmetic
+unchanged; `SegmentedEdgeSource.device_columns()` builds it vectorized. The fixture has
+focused and straight jaws on both axes; open, nearly closed (1e-6 cm) and closed pairs;
+tips on the field limit; and tips whose support start needs the bisection. On it every
+column is `np.array_equal` in float64, every uploaded device array (the device-built
+proposal tables included) is equal, and `run_beamlet_contraction` (values, sigma,
+energy books) is bit-identical, on cpu and on cuda separately, correlated and
+independent. Two numerical points carried weight:
+
+- `np.hypot` and `math.hypot` differ by one ulp on 18 % of inputs (measured). The
+  vectorized tangent-point slab test therefore re-decides every point within 1e-12
+  (relative) of a slab face with the scalar definition. A test that places slab faces
+  exactly on the tangent point fails without that guard. `q0` itself uses only `sqrt`
+  and arithmetic, both correctly rounded, so it is bit-equal without any guard.
+- The bisection fallback is vectorized over the edges that need it, using
+  `MLC.path_lengths`' interval primitives in its expression order, so every halving
+  takes the per-edge loop's branch.
+
+**Upload.** Every column goes up in one float32 and one int32 transfer, sliced into
+the `EdgeSet` fields: a small cuda upload costs ~50 us, a view ~7 us. The mu rows come
+from the per-source curve memo (`geometry.mucache`: the same scalar queries, element
+for element). A new `s_row` index lets edges share `s` grids, one per slot instead of
+one per edge, which saves 30 MB of device memory at 15 000 edges; the per-edge route
+keeps `s_row == table`. The proposal tabulation can run its 513 chord evaluations per
+edge in a node-parallel kernel before the unchanged per-edge sums. That pays only
+while the one-thread-per-edge kernel starves the card (interleaved, same edge set):
+400 edges 1.53 -> 0.69 ms, 4 000 edges 1.23 -> 0.83 ms, even at 8 000, and worse at
+15 000 (2.29 -> 2.95 ms). So it is taken below 128 edges per SM, on cuda only, and
+both forms give the same bits (test-pinned). Before any change, a snapshot was taken
+of the per-edge route's uploaded arrays and contractions (256 arrays, cpu and cuda);
+it was bit-identical after every step.
+
+**Found, not fixed: the in-kernel near-tangent chord is wrong outside its regime.**
+`_block_terms` takes its closed-form near-tangent chord whenever `s^2 < 2e-3`. That
+chord is exact only where `q0` is the tangent ray and the bare disc chord lies inside
+the slab. A support start found by bisection is not a tangent ray, and a tangent point
+close to a slab face cuts the disc chord. On the fixture (2 cm slab, `R` = 20 cm,
+off-axis field, 16 000 histories per edge) the host and device routes disagreed on
+every bisected edge (+15 to +30 %, z up to 14) and on a closed-form tip whose tangent
+point is 2.5 mm inside a face (z = -7.4). With the branch disabled, all 37 resolved
+edges agree within |z| < 3. The per-edge device route has the same defect (the two
+routes are bit-identical). The DAO example's geometry (6 cm slab, `R` = 8 cm, tips
+within 2.7 cm of the axis) is clear of it. A strict xfail pins it. A fix would
+restrict the branch to closed-form starts whose chord stays in the slab. It is a
+change to the device route's physics with its own test, and the maintainer's call.
+
+**The reference check and its power.** The reference engine was run against the
+in-kernel route in the DAO regime: two segments of a focused jaw over a 6 cm two-pair
+MLC, 12 edges, KERMA, independent sampling, 8 batches. The reference ran 1 000
+histories per edge (it costs ~1.2 ms per history on this source) and Warp 16 000.
+Each compared value is an edge's whole contraction, hundreds of histories' deposits
+per batch, so the batched chi-squared sits at its null here rather than below it as
+on sparse voxels: over 10 seed pairs, 0 rejections at alpha = 0.01, median p 0.64.
+In-kernel mutants on the uploaded columns over the same pairs:
+
+| mutant | caught at alpha = 0.01 |
+|---|---|
+| one edge's sign flipped | 10/10 (chi2 870-2 400 against a null of 16) |
+| one edge +10 % | 0/10 |
+| one edge +5 % | 0/10 |
+| every edge +2 % | 0/10 |
+
+The reference's per-edge sigma (2-16 %) limits this oracle to gross errors: signs,
+mapping, a missing factor. Fine-grained equivalence rests on bit-identity with the
+per-edge route, whose own statistics are pinned in `test_fan_edge_inkernel_warp.py`.
+
+**Measured.** RTX 4070 laptop; clocks 1980-2535 MHz under load with no power-cap
+reason. The CPU was saturated by another agent's jobs and the GPU shared, so absolute
+times drift: the tables give interleaved best-of-9 values, with ranges over three
+alternations. One DAO gradient step (tungsten MLC, 10 segments x 20 pairs = 400
+edges, 2 000 histories per edge, 2 batches, electrons on), the branch-point tree
+against this branch in alternating processes:
+
+| | build the edges | contraction | step |
+|---|---|---|---|
+| per-edge objects, before | 82-102 ms | 38-41 ms | 126-151 ms |
+| `SegmentedEdgeSource` | 0.37-0.44 ms | 22.7-24.2 ms | 23.4-24.6 ms |
+
+On an idle machine before the change the per-edge step was 51 + 12 (upload) + 18 ms.
+Build plus upload of the edge set alone:
+
+| edges | host time | proposal kernels (device) |
+|---|---|---|
+| 400 | 0.2 ms build, 0.1 ms columns, 1.0-1.7 ms upload | 0.7-0.8 ms |
+| 15 000 (125 segments x 60 pairs) | 1.0 ms build, 0.9 ms columns, ~4 ms upload | 2.7 ms |
+
+At 15 000 edges the device holds about 63 MB, nearly all of it the per-edge proposal
+tables. The upload's remaining host time is Warp object overhead: ~56 slice views and
+~72 struct field assignments, 0.55 ms at 400 edges, the price of the `EdgeSet` field
+layout. The DAO example (`tip_gradient` now builds a `SegmentedEdgeSource` over a
+`with_settings` iterate) measured 0.03 s per gradient against 0.09 s recorded on
+2026-10-21.
+
+**Where a 400-edge contraction's time goes** (Warp activity timing, one call, ~24 ms
+wall; 17.4 ms of GPU activity):
+
+| activity | GPU time |
+|---|---|
+| transport kernels (electron 5.3, photon 1.9) | 7.2 ms |
+| contraction reduction (`contract_dij_batch`, 2 batches) | 3.5 ms |
+| edge generator, 4 launches | 2.4 ms |
+| memsets and fills of the dense group map (400 x 46 080 int64 per batch) | 1.8 ms |
+| proposal tables (since reduced to 0.7 ms) | 1.6 ms |
+| host-device copies | 0.5 ms |
+
+The remaining ~7 ms is host time: 69 kernel launches per call (Warp's argument
+packing of the large structs) and the drain's synchronizing readbacks. Only the
+proposals and the upload were inside this change. The next levers belong to the
+engine:
+
+- the dense per-group quanta map that the contraction route still fills, zeroes and
+  reduces (5.3 ms together). Contracting deposits directly would need a fixed-point
+  per-column accumulator to stay deterministic;
+- the launch count.
+
+**Not done: one upload shared by the forward pass and the gradient.** Letting the edge
+kernel read the segmented fan's `StackArrays` + `SegmentArrays` would save the
+combined stack's share of one packed transfer (tens of microseconds). It would also
+need a second chord path in the generator: the per-edge route allows any stack and
+frame per segment, which one template cannot express. Sharing the forward's
+attenuation table would not be bit-preserving either. `MuArrays` interpolates
+`log(rho mu/rho)` with `inv_dlog` taken from `np.log(geomspace)`, while the edge
+kernel interpolates `log(mu/rho)` and multiplies by the density after `exp`, so every
+edge weight would move at float32 rounding. The forward `run_dij` also re-uploads its
+`SegmentedFanUpload` per call, so there is no resident upload to share yet.
+
+**Open.** A leaf pair with no extent in the field is refused, as the per-edge source
+refuses it; an arc whose outer pairs leave the field needs a pair selection (not
+built). The tables still hold one proposal row per edge, as the generator requires.
