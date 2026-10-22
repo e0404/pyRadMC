@@ -8,11 +8,11 @@ one projected Adam step on all tips and the segment MU weights:
   (:func:`pyradmc.backends.warp.presolve.presolve_head_device`: the narrow-beam MLC
   transmission the gradient differentiates) handed to transport without a copy back;
 - **gradient** — every leaf edge of every segment is a beamlet of one
-  :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_beamlet_contraction` over an
-  :class:`~pyradmc.geometry.aperture_gradient.EdgeGradientBeamletSource` of
-  :class:`~pyradmc.geometry.aperture_gradient.FanEdgeDerivativeSource` edges: rays
-  generated in-kernel from device-built proposal tables, each weighted by its exact
-  ``dT/dx``, and contracted with ``dL/dD`` on the device. One number per edge, no Dij.
+  :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_beamlet_contraction` over a
+  :class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource` (the segments' tips
+  as arrays, no Python object per edge): rays generated in-kernel from device-built
+  proposal tables, each weighted by its exact ``dT/dx``, and contracted with
+  ``dL/dD`` on the device. One number per edge, no Dij.
 
 Setup: water 12 x 10 x 12 cm on 2.5 x 2.5 x 5 mm voxels; Varian 6 MV Ali-Rogers
 spectrum from a point focal spot 100 cm above the surface; a tungsten MLC (6 cm
@@ -40,13 +40,10 @@ from pathlib import Path
 import numpy as np
 
 from pyradmc.data.materials import TUNGSTEN
-from pyradmc.geometry.aperture_gradient import (
-    EdgeGradientBeamletSource,
-    EdgeParameter,
-    FanEdgeDerivativeSource,
-)
 from pyradmc.geometry.collimation import MLC, BeamFrame, BeamLimitingStack
 from pyradmc.geometry.grid import VoxelGrid
+from pyradmc.geometry.segment_edges import SegmentedEdgeSource
+from pyradmc.geometry.segments import SegmentedFanSource
 from pyradmc.geometry.source import SpectralBeamSource
 from pyradmc.geometry.spectrum import ali_rogers_mv
 
@@ -171,6 +168,7 @@ class FanPlan:
         self.structures = structures
         self.prescription = 1.0
         self.seed = 1
+        self.segments: SegmentedFanSource | None = None
 
     def _seed(self) -> int:
         self.seed += 1
@@ -218,19 +216,20 @@ class FanPlan:
     def tip_gradient(
         self, tips: np.ndarray, weights: np.ndarray, grad_dose: np.ndarray, n_per_edge: int
     ) -> np.ndarray:
-        """dL/d(tip) for all 400 edges from one in-kernel contraction, (S, pairs, 2)."""
-        edges = []
-        for s in range(N_SEGMENTS):
-            stack = segment_stack(tips[s])
-            for i in range(N_PAIRS):
-                for side in ("neg", "pos"):
-                    edges.append(
-                        FanEdgeDerivativeSource(
-                            self.beam, stack, self.xs, EdgeParameter(device=0, side=side, pair=i)
-                        )
-                    )
+        """dL/d(tip) for all 400 edges from one in-kernel contraction, (S, pairs, 2).
+
+        The edges are segment-major, then leaf pair, then side (neg, pos): the
+        ``(S, pairs, 2)`` layout of ``tips``. Each iteration re-targets the same fan
+        and template through ``with_settings``, so only the tips are new.
+        """
+        if self.segments is None:
+            self.segments = SegmentedFanSource(
+                self.beam, segment_stack(tips[0]), self.xs,
+                tips_neg=tips[..., 0], tips_pos=tips[..., 1],
+            )  # fmt: skip
+        self.segments = self.segments.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1])
         result = self.engine.run_beamlet_contraction(
-            EdgeGradientBeamletSource(edges),
+            SegmentedEdgeSource(self.segments),
             grad_dose,
             n_histories_per_beamlet=n_per_edge,
             n_batches=2,
