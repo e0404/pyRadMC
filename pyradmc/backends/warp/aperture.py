@@ -1,11 +1,15 @@
-"""In-kernel fan edge-gradient rays: the device route of ``EdgeGradientBeamletSource``.
+"""In-kernel fan edge-gradient rays: the device route of the fan edge sets.
 
 The host pre-sampling route seeds and drains the transport queues once per beamlet;
 for an edge set (one beamlet per leaf edge, hundreds to thousands of them) that
 per-edge overhead dominated the gradient's wall clock (~1.4 ms per edge on the
-RTX 4070, measured 2026-10-21). This module uploads a whole set of
-:class:`~pyradmc.geometry.aperture_gradient.FanEdgeDerivativeSource` edges once and
-generates their rays in-kernel, mirroring the host ``_rays`` arithmetic in float32:
+RTX 4070, measured 2026-10-21). This module uploads a whole edge set once — an
+``EdgeGradientBeamletSource`` of
+:class:`~pyradmc.geometry.aperture_gradient.FanEdgeDerivativeSource` edges, or a
+:class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource`, both reduced to the
+same host :class:`~pyradmc.geometry.aperture_gradient.FanEdgeColumns` (pinned equal)
+and packed into one float32 and one int32 transfer — and generates their rays
+in-kernel, mirroring the host ``_rays`` arithmetic in float32:
 
 - energy by spectrum CDF inversion (the spectral beamlet route's draws), then the
   position along the edge, then the proposal draw ``q = q0 + sign s^2`` from the
@@ -35,16 +39,26 @@ import warp as wp
 
 from pyradmc.backends.warp.kernels import PHOTON, Queue, _escape
 from pyradmc.backends.warp.physics import warp_physics
-from pyradmc.backends.warp.presolve import StackArrays, device_path_length, upload_stack
+from pyradmc.backends.warp.presolve import StackArrays, device_path_length
 from pyradmc.geometry.aperture_gradient import (
     EdgeGradientBeamletSource,
+    FanEdgeColumns,
     FanEdgeDerivativeSource,
-    FanEdgeRecord,
+    fan_edge_columns,
 )
-from pyradmc.geometry.collimation import MLC, CompiledStack
+from pyradmc.geometry.mucache import mu_curve
+from pyradmc.geometry.segment_edges import SegmentedEdgeSource
+from pyradmc.geometry.segments import SegmentedFanSource
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform
 
-__all__ = ["EdgeSet", "generate_fan_edges", "is_device_edge_set", "upload_edge_set"]
+__all__ = [
+    "EdgeSet",
+    "edge_columns",
+    "generate_fan_edges",
+    "is_device_edge_set",
+    "upload_edge_columns",
+    "upload_edge_set",
+]
 
 wp.set_module_options({"enable_backward": False})
 
@@ -74,6 +88,7 @@ class EdgeSet:
     device: wp.array(dtype=wp.int32)
     q_axis: wp.array(dtype=wp.int32)
     table: wp.array(dtype=wp.int32)
+    s_row: wp.array(dtype=wp.int32)
     sign: wp.array(dtype=float)
     x: wp.array(dtype=float)
     q0: wp.array(dtype=float)
@@ -109,153 +124,168 @@ class EdgeSet:
 
 
 def is_device_edge_set(source) -> bool:
-    """Report whether ``source`` is exactly an ``EdgeGradientBeamletSource`` of fan edges."""
+    """Report whether ``source`` is an edge set this module generates in-kernel.
+
+    Exact types only (an ``emit``/``sample_beamlet_batch`` override must not be
+    bypassed): an ``EdgeGradientBeamletSource`` of ``FanEdgeDerivativeSource`` edges,
+    or a ``SegmentedEdgeSource`` over an exact ``SegmentedFanSource``. The fan's own
+    type is not checked on either: an edge source reads only the fan's spectrum and
+    geometry, never its ``emit``/``sample_batch``, on the host route as here.
+    """
+    if type(source) is SegmentedEdgeSource:
+        return type(source.segments) is SegmentedFanSource
     return type(source) is EdgeGradientBeamletSource and all(
         type(edge) is FanEdgeDerivativeSource for edge in source.edges
     )
 
 
-def _concatenate(stacks: list[CompiledStack]) -> tuple[CompiledStack, list[int]]:
-    """One CompiledStack holding every segment's devices; per-segment first device."""
-    firsts = []
-    total = 0
-    edges_shift = 0
-    tips_shift = 0
-    parts: dict[str, list[np.ndarray]] = {}
-    per_device = (
-        "kind", "z_top", "z_bottom", "material", "density", "jaw_axis", "jaw_edge_neg",
-        "jaw_edge_pos", "jaw_focused", "mlc_tip_radius", "mlc_focused_sides", "mlc_n_pairs",
-    )  # fmt: skip
-    for c in stacks:
-        firsts.append(total)
-        total += c.n_devices
-        for name in per_device:
-            parts.setdefault(name, []).append(np.asarray(getattr(c, name)))
-        parts.setdefault("mlc_edges_off", []).append(np.asarray(c.mlc_edges_off) + edges_shift)
-        parts.setdefault("mlc_tips_off", []).append(np.asarray(c.mlc_tips_off) + tips_shift)
-        parts.setdefault("leaf_edges_v", []).append(np.asarray(c.leaf_edges_v))
-        parts.setdefault("tips_neg", []).append(np.asarray(c.tips_neg))
-        parts.setdefault("tips_pos", []).append(np.asarray(c.tips_pos))
-        edges_shift += len(c.leaf_edges_v)
-        tips_shift += len(c.tips_pos)
-    combined = CompiledStack(
-        n_devices=total,
-        origin=stacks[0].origin,
-        rotation=stacks[0].rotation,
-        **{name: np.concatenate(values) for name, values in parts.items()},
-    )
-    return combined, firsts
+def edge_columns(source) -> FanEdgeColumns:
+    """Build the host columns of an in-kernel edge set (:func:`is_device_edge_set` sources).
 
-
-def upload_edge_set(source: EdgeGradientBeamletSource, device: str) -> tuple[EdgeSet, tuple]:
-    """Upload a fan edge set; return it and the shared spectrum's ``(edges, cdf)``.
-
-    All edges must share one spectrum and one cross-section source (one beam
-    quality per run); segments are told apart by their stack objects.
+    A segmented edge source builds them vectorized; a list of per-edge sources goes
+    through their records. The two are pinned column-equal for the same edges.
     """
-    records: list[FanEdgeRecord] = [edge.device_record() for edge in source.edges]
-    first = records[0]
-    for rec in records:
-        if not np.array_equal(rec.spectrum.edges, first.spectrum.edges) or not np.array_equal(
-            rec.spectrum.cdf, first.spectrum.cdf
-        ):
-            raise ValueError("an in-kernel edge set needs one shared spectrum")
-        if rec.cross_sections is not first.cross_sections or rec.e_max != first.e_max:
-            raise ValueError("an in-kernel edge set needs one cross-section source and e_max")
+    if type(source) is SegmentedEdgeSource:
+        return source.device_columns()
+    return fan_edge_columns([edge.device_record() for edge in source.edges])
 
-    stack_ids: dict[int, int] = {}
-    compiled: list[CompiledStack] = []
-    for rec in records:
-        if id(rec.stack) not in stack_ids:
-            stack_ids[id(rec.stack)] = len(compiled)
-            compiled.append(rec.stack.flatten())
-    combined, firsts = _concatenate(compiled)
 
-    n_edges = len(records)
-    smooth = [k for k, rec in enumerate(records) if rec.kind != 2]
-    n_table = records[smooth[0]].n_table if smooth else 2
-    if any(records[k].n_table != n_table for k in smooth):
-        raise ValueError("every smooth edge of a set needs the same n_table")
-    table_index = np.full(n_edges, -1, dtype=np.int32)
-    table_index[smooth] = np.arange(len(smooth), dtype=np.int32)
-    # The s grids are host linspaces; the cumulative proposal on them is
-    # tabulated on the device (build_proposals) once the set is complete.
-    s_rows = [np.linspace(0.0, math.sqrt(records[k].span), n_table) for k in smooth]
+def upload_edge_set(source, device: str) -> tuple[EdgeSet, tuple]:
+    """Upload a fan edge set; return it and the shared spectrum's ``(edges, cdf)``."""
+    return upload_edge_columns(edge_columns(source), device)
 
-    def farr(values) -> wp.array:
-        return wp.array(np.asarray(values, dtype=np.float32), dtype=float, device=device)
 
-    def iarr(values) -> wp.array:
-        return wp.array(np.asarray(values, dtype=np.int32), dtype=wp.int32, device=device)
+def _log_mu_rows(columns: FanEdgeColumns) -> np.ndarray:
+    """``log(mu/rho)`` on the host transmission grid, one row per combined device.
 
-    def column(get) -> np.ndarray:
-        return np.array([get(rec) for rec in records], dtype=np.float64)
+    Through the per-source curve memo: element for element the scalar
+    ``mu_over_rho_total(float(e), material)`` queries on ``geomspace(_E_MIN, e_max,
+    _N_MU)`` that this upload used to repeat on every call.
+    """
+    rows = {
+        int(material): np.log(
+            mu_curve(columns.cross_sections, int(material), _E_MIN, columns.e_max, _N_MU, None)[1]
+        )
+        for material in np.unique(columns.stack.material)
+    }
+    return np.array([rows[int(material)] for material in columns.stack.material])
+
+
+_EDGE_INTS = (
+    "kind", "segment", "device", "q_axis", "table", "s_row", "b_focused", "seg_lo", "seg_hi",
+)  # fmt: skip
+_EDGE_FLOATS = (
+    "sign", "x", "q0", "z_mid", "r_lo", "r_hi", "u_lo", "u_hi", "v_lo", "v_hi", "scale", "r_c",
+    "e_ref", "defensive", "b_z_top", "b_z_bottom", "b_radius", "b_lo", "b_hi", "s",
+    "seg_origin", "seg_rot",
+)  # fmt: skip
+_STACK_INTS = (
+    "kind", "material", "jaw_axis", "jaw_focused", "mlc_focused_sides", "mlc_n_pairs",
+    "mlc_edges_off", "mlc_tips_off",
+)  # fmt: skip
+_STACK_FLOATS = (
+    "origin", "rotation", "z_top", "z_bottom", "density", "jaw_edge_neg", "jaw_edge_pos",
+    "mlc_tip_radius", "leaf_edges_v", "tips_neg", "tips_pos",
+)  # fmt: skip
+
+
+def _packed(parts: list[np.ndarray], dtype, wp_dtype, device: str) -> list[wp.array]:
+    """Upload ``parts`` in one transfer; return one device view per part.
+
+    Each part is cast exactly as a separate ``wp.array(np.asarray(part, dtype))``
+    would cast it; the views keep the shared buffer alive (Warp's slice back-ref).
+    One copy instead of one per column: a small upload costs ~50 us on the RTX
+    4070 laptop, a view ~7 us.
+    """
+    flat = [np.asarray(part, dtype=dtype).reshape(-1) for part in parts]
+    if any(f.size == 0 for f in flat):
+        raise ValueError("an edge-set column is empty")
+    buffer = wp.array(np.concatenate(flat), dtype=wp_dtype, device=device)
+    views = []
+    start = 0
+    for f in flat:
+        views.append(buffer[start : start + f.size])
+        start += f.size
+    return views
+
+
+def upload_edge_columns(columns: FanEdgeColumns, device: str) -> tuple[EdgeSet, tuple]:
+    """Upload host edge columns to ``device`` and tabulate the proposals there.
+
+    Every float column goes up as float32, every index as int32 (the stack's as
+    :func:`~pyradmc.backends.warp.presolve.upload_stack` casts them), packed into one
+    buffer per type; the cumulative proposal on each smooth edge's ``s`` grid is
+    built by ``build_proposals``.
+    """
+    smooth = np.flatnonzero(columns.table >= 0).astype(np.int32)
+    n_table = columns.n_table
+    stack = columns.stack
+    log_mu = _log_mu_rows(columns)
+
+    ints = _packed(
+        [getattr(columns, name) for name in _EDGE_INTS]
+        + [getattr(stack, name) for name in _STACK_INTS]
+        + ([smooth] if len(smooth) else []),
+        np.int32,
+        wp.int32,
+        device,
+    )
+    floats = _packed(
+        [getattr(columns, name) for name in _EDGE_FLOATS]
+        + [getattr(stack, name) for name in _STACK_FLOATS]
+        + [log_mu, columns.spectrum.edges, columns.spectrum.cdf],
+        np.float32,
+        float,
+        device,
+    )
 
     es = EdgeSet()
     es.n_table = int(n_table)
-    es.kind = iarr([rec.kind for rec in records])
-    seg_of = [stack_ids[id(rec.stack)] for rec in records]
-    es.segment = iarr(seg_of)
-    es.device = iarr([firsts[seg] + rec.device for seg, rec in zip(seg_of, records, strict=True)])
-    es.q_axis = iarr([rec.q_axis for rec in records])
-    es.table = iarr(table_index)
-    es.sign = farr(column(lambda r: r.sign))
-    es.x = farr(column(lambda r: r.x))
-    es.q0 = farr(column(lambda r: r.q0))
-    es.z_mid = farr(column(lambda r: r.z_mid))
-    es.r_lo = farr(column(lambda r: r.r_range[0]))
-    es.r_hi = farr(column(lambda r: r.r_range[1]))
-    es.u_lo = farr(column(lambda r: r.field[0][0]))
-    es.u_hi = farr(column(lambda r: r.field[0][1]))
-    es.v_lo = farr(column(lambda r: r.field[1][0]))
-    es.v_hi = farr(column(lambda r: r.field[1][1]))
-    es.scale = farr(column(lambda r: r.scale))
-    es.r_c = farr(column(lambda r: r.r_c))
-    es.e_ref = farr(column(lambda r: r.e_ref))
-    es.defensive = farr(column(lambda r: r.defensive))
-    es.b_z_top = farr(column(lambda r: r.block.z_top))
-    es.b_z_bottom = farr(column(lambda r: r.block.z_bottom))
-    es.b_radius = farr(column(lambda r: r.block.tip_radius if isinstance(r.block, MLC) else 0.0))
-    es.b_lo = farr(
-        column(lambda r: r.block.leaf_edges_v[0] if isinstance(r.block, MLC) else r.block.edge_neg)
-    )
-    es.b_hi = farr(
-        column(lambda r: r.block.leaf_edges_v[1] if isinstance(r.block, MLC) else r.block.edge_pos)
-    )
-    es.b_focused = iarr(
-        [0 if isinstance(rec.block, MLC) else int(rec.block.focused) for rec in records]
-    )
-    empty = np.zeros(1)
-    es.s = farr(np.concatenate(s_rows) if s_rows else empty)
+    for name, view in zip(_EDGE_INTS, ints, strict=False):
+        setattr(es, name, view)
+    for name, view in zip(_EDGE_FLOATS, floats, strict=False):
+        setattr(es, name, view)
+    es.stack = StackArrays()
+    es.stack.n_devices = stack.n_devices
+    for name, view in zip(_STACK_INTS, ints[len(_EDGE_INTS) :], strict=False):
+        setattr(es.stack, name, view)
+    for name, view in zip(_STACK_FLOATS, floats[len(_EDGE_FLOATS) :], strict=False):
+        setattr(es.stack, name, view)
     cells = max(1, len(smooth) * (n_table - 1))
-    es.cdf = wp.zeros(cells, dtype=float, device=device)
-    es.cell = wp.zeros(cells, dtype=float, device=device)
-    es.seg_origin = farr(np.concatenate([c.origin for c in compiled]))
-    es.seg_rot = farr(np.concatenate([c.rotation for c in compiled]))
-    es.seg_lo = iarr(firsts)
-    es.seg_hi = iarr([f + c.n_devices for f, c in zip(firsts, compiled, strict=True)])
-    es.stack = upload_stack(combined, device)
-
-    energies = np.geomspace(_E_MIN, first.e_max, _N_MU)
-    xs = first.cross_sections
-    rows = {
-        int(material): np.log([xs.mu_over_rho_total(float(e), int(material)) for e in energies])
-        for material in np.unique(combined.material)
-    }
-    log_mu = np.array([rows[int(material)] for material in combined.material])
+    tables = wp.zeros(2 * cells, dtype=float, device=device)
+    es.cdf = tables[:cells]
+    es.cell = tables[cells:]
     es.log_e_min = float(math.log(_E_MIN))
-    es.inv_dlog = float((_N_MU - 1) / (math.log(first.e_max) - math.log(_E_MIN)))
+    es.inv_dlog = float((_N_MU - 1) / (math.log(columns.e_max) - math.log(_E_MIN)))
     es.n_mu = _N_MU
-    es.log_mu = wp.array(log_mu.astype(np.float32), dtype=float, device=device)
-    if smooth:
+    tail = len(_EDGE_FLOATS) + len(_STACK_FLOATS)
+    es.log_mu = floats[tail].reshape(log_mu.shape)
+    if len(smooth):
+        _tabulate_proposals(es, ints[-1], len(smooth), n_table, device)
+    return es, (floats[tail + 1], floats[tail + 2])
+
+
+# Below this many smooth edges per SM the one-thread-per-edge proposal kernel leaves
+# the GPU mostly idle and the node densities go first, one thread per node. Measured
+# on the RTX 4070 laptop (46 SMs), interleaved, same edge set: 400 edges 1.53 ->
+# 0.69 ms, 4 000 edges 1.23 -> 0.83 ms, 8 000 even, 15 000 edges 2.29 -> 2.95 ms
+# (the split then only adds the density array's traffic). Bit-identical either way.
+_SPLIT_EDGES_PER_SM = 128
+
+
+def _tabulate_proposals(es, smooth: wp.array, n_smooth: int, n_table: int, device: str) -> None:
+    """Launch the proposal tabulation, node densities split out when that is faster."""
+    d = wp.get_device(device)
+    if d.is_cuda and n_smooth < _SPLIT_EDGES_PER_SM * int(getattr(d, "sm_count", 0) or 0):
+        densities = wp.empty(n_smooth * n_table, dtype=float, device=device)
         wp.launch(
-            build_proposals,
-            dim=len(smooth),
-            inputs=[es, iarr(smooth)],
+            proposal_densities, dim=(n_table, n_smooth), inputs=[es, smooth, densities],
             device=device,
-        )
-    spectrum = (farr(first.spectrum.edges), farr(first.spectrum.cdf))
-    return es, spectrum
+        )  # fmt: skip
+        wp.launch(build_proposals, dim=n_smooth, inputs=[es, smooth, densities, 1], device=device)
+    else:
+        unused = wp.empty(1, dtype=float, device=device)
+        wp.launch(build_proposals, dim=n_smooth, inputs=[es, smooth, unused, 0], device=device)
 
 
 @wp.func
@@ -285,6 +315,15 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
     and the chord is the bare disc chord (half a millimetre long, inside a 6 cm
     slab, a tip radius from the leaf body), so chord and rate are closed-form:
     exact, not an expansion.
+
+    **Known defect, not yet fixed** (found 2026-10-22, pinned by a strict xfail in
+    ``tests/dij/test_segmented_edge_source_warp.py``): the branch is taken whenever
+    ``s^2 < _NEAR_TANGENT_S2``, but it is exact only where ``q0`` is the tangent ray
+    and the bare disc chord lies inside the slab. A support start found by
+    bisection (tangent point outside the slab) or a tangent point close to a slab
+    face breaks both; there the in-kernel weights are biased (15-30 % on a 2 cm slab
+    with ``R = 20`` cm, z up to 14 against the host route). The DAO example's
+    geometry (6 cm slab, ``R = 8`` cm, tips within 2.7 cm of the axis) is clear of it.
     """
     kind = es.kind[j]
     sign = es.sign[j]
@@ -338,45 +377,75 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
     return l_block, rate, l_rest
 
 
+@wp.func
+def _node_density(es: EdgeSet, j: int, sk: float, mu_block: float) -> float:
+    """``f = 2 s |dT/dx|`` of edge ``j`` at proposal node ``s = sk``.
+
+    Along the edge's central ray ``r_c`` at the reference energy (``mu_block``), at
+    ``q = q0 + sign s^2``: the derivative density in ``s``, finite at a tip's
+    tangent ray, zero at ``s = 0``.
+    """
+    zm = es.z_mid[j]
+    rr = es.r_c[j]
+    qq = es.q0[j] + es.sign[j] * sk * sk
+    lu = qq
+    lv = rr
+    if es.q_axis[j] == 1:
+        lu = rr
+        lv = qq
+    inv = 1.0 / wp.sqrt(lu * lu + lv * lv + zm * zm)
+    l_block, rate, _l_rest = _block_terms(es, j, qq, sk, lu * inv, lv * inv, zm * inv)
+    f_k = 2.0 * sk * wp.abs(mu_block * wp.exp(-mu_block * l_block) * rate)
+    if sk == 0.0:
+        f_k = 0.0
+    return f_k
+
+
 @wp.kernel
-def build_proposals(es: EdgeSet, smooth: wp.array(dtype=wp.int32)):
+def proposal_densities(es: EdgeSet, smooth: wp.array(dtype=wp.int32), f: wp.array(dtype=float)):
+    """Evaluate the proposal's node densities, one thread per (node, smooth edge).
+
+    ``f[k * n_smooth + t] = _node_density`` of smooth edge ``t`` at node ``k``:
+    node-major, so these writes and :func:`build_proposals`' per-edge reads are
+    both coalesced across a warp.
+    """
+    k, t = wp.tid()
+    j = smooth[t]
+    mu_block = _mu(es, es.device[j], es.e_ref[j])
+    f[k * smooth.shape[0] + t] = _node_density(es, j, es.s[es.s_row[j] * es.n_table + k], mu_block)
+
+
+@wp.kernel
+def build_proposals(
+    es: EdgeSet,
+    smooth: wp.array(dtype=wp.int32),
+    f: wp.array(dtype=float),
+    precomputed: int,
+):
     """Tabulate one smooth edge's proposal: the host ``_proposal``, on the device.
 
-    The derivative density ``|dT/dx|`` along the edge's central ray ``r_c`` at the
-    reference energy on the s grid (``q = q0 + sign s^2``), turned into cell masses
-    ``(f_k + f_k+1) ds / 2`` with ``f = 2 s rho`` (the density in ``s``, finite at a
-    tip's tangent ray), mixed with the defensive uniform share and normalized into
-    the cumulative ``cdf`` and the per-cell density ``cell``. One thread per edge,
-    sequential over its nodes; any consistent proposal is unbiased, and the
-    generator reads exactly these tables.
+    The node densities (``_node_density``: read from ``f`` when ``precomputed``,
+    else evaluated here) turned into cell masses ``(f_k + f_k+1) ds / 2``, mixed
+    with the defensive uniform share and normalized into the cumulative ``cdf`` and
+    the per-cell density ``cell``. One thread per edge, sequential over its cells (a
+    fixed summation order; both density routes give the same bits, test-pinned);
+    any consistent proposal is unbiased, and the generator reads exactly these
+    tables.
     """
     t = wp.tid()
     j = smooth[t]
     n = es.n_table
-    soff = es.table[j] * n
+    soff = es.s_row[j] * n
     coff = es.table[j] * (n - 1)
-    sign = es.sign[j]
-    zm = es.z_mid[j]
     s_max = es.s[soff + n - 1]
-    energy = es.e_ref[j]
-    mu_block = _mu(es, es.device[j], energy)
-    rr = es.r_c[j]
+    mu_block = _mu(es, es.device[j], es.e_ref[j])
     # First pass: the derivative mass per cell, and its total.
     total = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
     f_prev = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
     for k in range(n):
         sk = es.s[soff + k]
-        qq = es.q0[j] + sign * sk * sk
-        lu = qq
-        lv = rr
-        if es.q_axis[j] == 1:
-            lu = rr
-            lv = qq
-        inv = 1.0 / wp.sqrt(lu * lu + lv * lv + zm * zm)
-        l_block, rate, _l_rest = _block_terms(es, j, qq, sk, lu * inv, lv * inv, zm * inv)
-        f_k = 2.0 * sk * wp.abs(mu_block * wp.exp(-mu_block * l_block) * rate)
-        if sk == 0.0:
-            f_k = 0.0
+        # Warp compiles the conditional as two branches and a select: lazy, not both.
+        f_k = f[k * smooth.shape[0] + t] if precomputed != 0 else _node_density(es, j, sk, mu_block)
         if k > 0:
             mass = 0.5 * (f_prev + f_k) * (sk - es.s[soff + k - 1])
             es.cell[coff + k - 1] = mass
@@ -470,7 +539,7 @@ def generate_fan_edges(
         resid = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
         if width > 0.0:
             resid = wp.min(wp.max((u_q - lower) / width, 0.0), 1.0)
-        soff = es.table[j] * es.n_table
+        soff = es.s_row[j] * es.n_table
         s = es.s[soff + lo_c] + (es.s[soff + lo_c + 1] - es.s[soff + lo_c]) * resid
         qq = es.q0[j] + sign * s * s
         dens = es.cell[coff + lo_c] / wp.max(2.0 * s, 1.0e-30)

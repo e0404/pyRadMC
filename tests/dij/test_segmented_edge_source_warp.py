@@ -1,0 +1,328 @@
+"""The segmented edge set on the Warp engine: the per-edge route's bits, without its objects.
+
+:class:`SegmentedEdgeSource` builds the in-kernel edge set's columns vectorized; the
+per-edge route builds them from one :class:`FanEdgeDerivativeSource` per edge. For the
+same edges, seed and device the two must be indistinguishable: pinned here on the
+uploaded device arrays (every ``EdgeSet`` column, the concatenated stack, the mu rows,
+the device-built proposal tables) and on ``run_beamlet_contraction`` itself
+(``np.array_equal`` of values, sigma and energy books), correlated and independent,
+over the unit tier's fixture — focused and straight jaws, open, nearly closed and
+closed leaf pairs, tips on the field limit and tips whose support start needs the
+bisection fallback. Within one device only: CPU and GPU never agree bit for bit
+(AGENTS.md 2.3). Then that the route is taken, that a subclass keeps the host route,
+and that the reference engine agrees statistically.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from pyradmc.backends.ref.engine import ReferenceEngine
+from pyradmc.data.analytic import AnalyticCrossSections
+from pyradmc.data.materials import WATER
+from pyradmc.geometry.aperture_gradient import (
+    EdgeGradientBeamletSource,
+    EdgeParameter,
+    FanEdgeDerivativeSource,
+)
+from pyradmc.geometry.collimation import MLC, BeamFrame, BeamLimitingStack, JawPair
+from pyradmc.geometry.grid import VoxelGrid
+from pyradmc.geometry.segment_edges import SegmentedEdgeSource
+from pyradmc.geometry.segments import SegmentedFanSource
+from pyradmc.geometry.source import SpectralBeamSource
+from pyradmc.geometry.spectrum import Spectrum
+from pyradmc.rng.host import HostRNG
+from tests.conftest import SEED, assert_chi2_consistent_batched
+from tests.unit.test_segmented_edge_source import (
+    XS,
+    _expected_parameters,
+    _per_edge,
+    _segments,
+)
+
+wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
+
+pytestmark = pytest.mark.warp
+
+DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)]
+
+
+def _grid() -> VoxelGrid:
+    """Water under the fixture's field (engine x 3..11, y -5..1 at the surface)."""
+    return VoxelGrid.uniform_water(
+        shape=(16, 3, 8), spacing=(0.5, 2.0, 1.0), origin=(3.0, -5.0, 0.0)
+    )
+
+
+def _weights() -> np.ndarray:
+    x, y, z = np.meshgrid(*(np.arange(n) for n in _grid().shape), indexing="ij")
+    return np.exp(-(((x - 7.0) / 4.0) ** 2)) * (1.0 + 0.2 * y) - 0.05 * z
+
+
+def _engine(device: str):
+    from pyradmc.backends.warp.engine import WarpEngine
+
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    return WarpEngine(grid=_grid(), cross_sections=XS, device=device)
+
+
+def _pair() -> tuple[SegmentedEdgeSource, EdgeGradientBeamletSource]:
+    """The same 40 edges both ways: vectorized, and one per-edge source each."""
+    segments = _segments()
+    return (
+        SegmentedEdgeSource(segments),
+        EdgeGradientBeamletSource(_per_edge(segments, _expected_parameters(4))),
+    )
+
+
+def _device_arrays(edge_set) -> dict[str, np.ndarray]:
+    es, (sp_edges, sp_cdf) = edge_set
+    out = {"sp_edges": sp_edges.numpy(), "sp_cdf": sp_cdf.numpy()}
+    for name in dir(es):
+        value = getattr(es, name)
+        if isinstance(value, wp.array):
+            out[name] = value.numpy()
+        elif name == "stack":
+            for sub in dir(value):
+                if isinstance(getattr(value, sub), wp.array):
+                    out[f"stack.{sub}"] = getattr(value, sub).numpy()
+        elif isinstance(value, int | float) and not name.startswith("_"):
+            out[name] = np.array(value)
+    # What each edge reads of the s grids (rows may be shared between edges).
+    s_row = out.pop("s_row")
+    out["s_grids"] = out.pop("s").reshape(-1, int(out["n_table"]))[s_row[s_row >= 0]]
+    out["smooth"] = s_row >= 0
+    return out
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_uploaded_edge_set_equals_the_per_edge_upload(device: str) -> None:
+    from pyradmc.backends.warp import aperture
+
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    vectorized, per_edge = _pair()
+    got = _device_arrays(aperture.upload_edge_set(vectorized, device))
+    want = _device_arrays(aperture.upload_edge_set(per_edge, device))
+    assert got.keys() == want.keys()
+    assert {"cdf", "cell", "log_mu", "stack.tips_pos", "q0"} <= got.keys()
+    for name in want:
+        np.testing.assert_array_equal(got[name], want[name], err_msg=name)
+
+
+@pytest.mark.parametrize("correlated", [True, False], ids=["correlated", "independent"])
+@pytest.mark.parametrize("device", DEVICES)
+def test_contraction_is_bit_identical_to_the_per_edge_route(device: str, correlated: bool) -> None:
+    engine = _engine(device)
+    vectorized, per_edge = _pair()
+    kwargs = dict(
+        n_histories_per_beamlet=400 if device == "cpu" else 4_000,
+        n_batches=2,
+        seed=SEED,
+        correlated=correlated,
+    )
+    got = engine.run_beamlet_contraction(vectorized, _weights(), **kwargs)
+    want = engine.run_beamlet_contraction(per_edge, _weights(), **kwargs)
+    assert np.count_nonzero(want.values) > 20  # most edges see the phantom
+    np.testing.assert_array_equal(got.values, want.values)
+    np.testing.assert_array_equal(got.sigma, want.sigma)
+    assert got.energy_emitted == want.energy_emitted
+    assert got.energy_deposited == want.energy_deposited
+    assert got.energy_escaped == want.energy_escaped
+
+
+def test_the_in_kernel_route_is_taken(monkeypatch) -> None:
+    def refuse(*args, **kwargs):
+        raise AssertionError("no host sampling and no per-edge object on the in-kernel route")
+
+    monkeypatch.setattr(SegmentedEdgeSource, "sample_beamlet_batch", refuse)
+    monkeypatch.setattr(SegmentedEdgeSource, "edge", refuse)
+    monkeypatch.setattr(FanEdgeDerivativeSource, "__init__", refuse)
+    result = _engine("cpu").run_beamlet_contraction(
+        SegmentedEdgeSource(_segments()),
+        _weights(),
+        n_histories_per_beamlet=200,
+        n_batches=2,
+        seed=SEED,
+        transport_electrons=False,
+    )
+    assert np.all(np.isfinite(result.values)) and np.any(result.values != 0.0)
+
+
+class _HostEdges(SegmentedEdgeSource):
+    """A subclass: the engine cannot know it samples as its parent does."""
+
+
+class _HostList(EdgeGradientBeamletSource):
+    """The per-edge list's host route, for comparison."""
+
+
+class _HostSegments(SegmentedFanSource):
+    """A segmented-fan subclass under an exact edge source: host route too."""
+
+
+def test_subclasses_take_the_host_route_and_match_the_per_edge_host_route() -> None:
+    """The host route delegates to the per-edge sources: equal to their host route, bitwise."""
+    engine = _engine("cpu")
+    segments = _segments()
+    kwargs = dict(n_histories_per_beamlet=60, n_batches=2, seed=SEED, transport_electrons=False)
+    want = engine.run_beamlet_contraction(
+        _HostList(_per_edge(segments, _expected_parameters(4))), _weights(), **kwargs
+    )
+    got = engine.run_beamlet_contraction(_HostEdges(segments), _weights(), **kwargs)
+    np.testing.assert_array_equal(got.values, want.values)
+    np.testing.assert_array_equal(got.sigma, want.sigma)
+    inner = _HostSegments(
+        segments.fan,
+        segments.template,
+        XS,
+        jaw_neg=segments.jaw_neg[:, :2],
+        jaw_pos=segments.jaw_pos[:, :2],
+        tips_neg=segments.tips_neg,
+        tips_pos=segments.tips_pos,
+    )
+    got = engine.run_beamlet_contraction(SegmentedEdgeSource(inner), _weights(), **kwargs)
+    np.testing.assert_array_equal(got.values, want.values)
+
+
+# -- statistics, in the regime the in-kernel near-tangent chord is built for ---------------
+
+FOCAL = (5.0, 2.0, -100.0)
+SPECTRUM = Spectrum(edges=[1.8, 2.2], weights=[1.0])
+
+
+def _demo_segments() -> SegmentedFanSource:
+    """Two segments of a focused jaw over a 6 cm, R = 8 cm two-pair MLC (dense water).
+
+    The DAO example's regime: thick slab, tips a few millimetres off axis, every
+    support start in closed form. Every edge sits in the field and moves the dose;
+    segment 1 holds a closed pair.
+    """
+    fan = SpectralBeamSource(
+        SPECTRUM, focal_point=FOCAL, center=(5.5, 2.0, 0.0), width_u=1.0, width_v=4.0
+    )
+    template = BeamLimitingStack(
+        frame=BeamFrame(origin=FOCAL),
+        devices=(
+            JawPair(
+                axis="u", z_top=30.0, z_bottom=37.8, edge_neg=-5.0, edge_pos=5.0,
+                material=WATER, density=5.0, focused=True,
+            ),
+            MLC(
+                z_top=50.0, z_bottom=56.0, leaf_edges_v=(-1.06, 0.0, 1.06),
+                tips_neg=(-5.0, -5.0), tips_pos=(5.0, 5.0), tip_radius=8.0,
+                material=WATER, density=5.0, focused_sides=True,
+            ),
+        ),
+    )  # fmt: skip
+    return SegmentedFanSource(
+        fan,
+        template,
+        XS_DEMO,
+        jaw_neg=[[0.03], [0.01]],
+        jaw_pos=[[0.30], [0.18]],
+        tips_neg=[[0.05, 0.10], [0.15, 0.25]],
+        tips_pos=[[0.27, 0.35], [0.40, 0.25]],
+    )
+
+
+def _demo_grid() -> VoxelGrid:
+    return VoxelGrid.uniform_water(shape=(20, 2, 8), spacing=(0.5, 2.0, 1.0))
+
+
+XS_DEMO = AnalyticCrossSections(geometry_densities=_demo_grid().max_density_by_material())
+
+
+def _demo_weights() -> np.ndarray:
+    x, y, z = np.meshgrid(*(np.arange(n) for n in _demo_grid().shape), indexing="ij")
+    return np.exp(-(((x - 11.0) / 3.0) ** 2)) * (1.0 + 0.2 * y) - 0.05 * z
+
+
+STAT_KWARGS = dict(n_batches=8, transport_electrons=False, correlated=False)
+
+
+def test_reference_engine_agrees_statistically() -> None:
+    """The reference engine (the per-edge oracle through ``emit``) against the device.
+
+    Independent sampling (correlated columns share their fluctuations, AGENTS.md 8),
+    KERMA mode, 8 batches. Each compared value is one edge's whole contraction, a sum
+    over every voxel of hundreds of histories' deposits per batch, so the batched
+    chi-squared is at its null here, not bounded below it as on sparse voxels (the
+    segmented-fan entry of docs/decisions.md). Calibration and power were measured
+    in a probe (decisions.md, "Vectorized edge sets").
+    """
+    from pyradmc.backends.warp.engine import WarpEngine
+
+    source = SegmentedEdgeSource(_demo_segments())
+    assert source.n_beamlets == 12
+    engine = WarpEngine(grid=_demo_grid(), cross_sections=XS_DEMO, device="cpu")
+    device = engine.run_beamlet_contraction(
+        source, _demo_weights(), n_histories_per_beamlet=16_000, seed=SEED, **STAT_KWARGS
+    )
+    reference = ReferenceEngine(grid=_demo_grid(), cross_sections=XS_DEMO, rng=HostRNG())
+    ref = reference.run_beamlet_contraction(
+        SegmentedEdgeSource(_demo_segments()),
+        _demo_weights(),
+        n_histories_per_beamlet=1_000,
+        seed=SEED,
+        **STAT_KWARGS,
+    )
+    assert np.all(np.abs(device.values) > 3.0 * device.sigma)  # every edge resolved
+    assert_chi2_consistent_batched(ref.values, ref.sigma, 8, device.values, device.sigma, 8)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "known defect of the in-kernel edge route (both edge-set types): the closed-form "
+        "near-tangent chord of _block_terms is applied whenever s^2 < 2e-3, also where q0 "
+        "came from the bisection (not a tangent ray) or the bare disc chord leaves a thin "
+        "slab; decisions.md, 'Vectorized edge sets'"
+    ),
+)
+def test_in_kernel_route_is_unbiased_where_the_support_start_is_bisected() -> None:
+    """Device against host route on two fixture edges: a bisected start, a thin-slab tangent.
+
+    Measured on the fixture at 16k histories per edge: z = +14 and -7.4, and every
+    one of 37 resolved edges within |z| < 3 once the near-tangent branch is disabled.
+    """
+    engine = _engine("cpu")
+    segments = _segments()
+    picks = [
+        (2, EdgeParameter(2, "pos", 1)),  # x = 3.3: support start by bisection
+        (1, EdgeParameter(2, "neg", 1)),  # x = 2.5: tangent point 2.5 mm inside a face
+    ]
+    kwargs = dict(n_histories_per_beamlet=16_000, n_batches=8, transport_electrons=False)
+    kwargs["correlated"] = False
+    device = engine.run_beamlet_contraction(
+        EdgeGradientBeamletSource(_per_edge(segments, picks)), _weights(), seed=SEED, **kwargs
+    )
+    host = engine.run_beamlet_contraction(
+        _HostList(_per_edge(segments, picks)), _weights(), seed=SEED + 1, **kwargs
+    )
+    assert_chi2_consistent_batched(device.values, device.sigma, 8, host.values, host.sigma, 8)
+
+
+@pytest.mark.gpu
+def test_proposal_routes_give_the_same_tables(monkeypatch) -> None:
+    """Node densities split out (small sets on a GPU) or evaluated inline: same bits.
+
+    The split is a scheduling choice by edge count (``_SPLIT_EDGES_PER_SM``); the
+    proposal tables, and so every ray, must not depend on it.
+    """
+    from pyradmc.backends.warp import aperture
+
+    if not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    source = SegmentedEdgeSource(_segments())
+    tables = {}
+    for per_sm in (0, 1_000_000):  # never split, always split
+        monkeypatch.setattr(aperture, "_SPLIT_EDGES_PER_SM", per_sm)
+        es, _ = aperture.upload_edge_set(source, "cuda:0")
+        tables[per_sm] = (es.cdf.numpy(), es.cell.numpy())
+    np.testing.assert_array_equal(tables[0][0], tables[1_000_000][0])
+    np.testing.assert_array_equal(tables[0][1], tables[1_000_000][1])
+    assert np.all(np.diff(tables[0][0].reshape(-1, source.device_columns().n_table - 1)) >= 0.0)
