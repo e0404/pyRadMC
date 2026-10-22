@@ -30,10 +30,11 @@ both sides of an open pair, of a nearly closed pair (0.16 cm mid-plane gap), clo
 pairs (one in a PTV row, one the outermost pair), a tip at the field limit, one whose
 penumbra the field edge cuts, and edges of five segments.
 
-Findings recorded in docs/decisions.md ("DAO gradient consistency"). At the time of
-writing every ``neg``-side gradient comes out at 0.2-0.3 of the finite difference:
-negative-weight histories lose their electrons' continuous-loss deposits in transport
-(``tests/integration/test_signed_weights.py``). The positive side agrees.
+Findings recorded in docs/decisions.md ("DAO gradient consistency"). Both sides of
+every pair agree since the transport fix of 2026-10-23; before it, every ``neg``-side
+gradient came out at 0.2-0.3 of the finite difference, because negative-weight
+histories lost their electrons' continuous-loss deposits
+(``tests/integration/test_signed_weights.py``).
 
 Needs a CUDA device and the EPICS libraries (cached or downloadable)::
 
