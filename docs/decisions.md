@@ -919,3 +919,199 @@ multinomial, because `emit` never sees the history index. Stratified allocation 
 either a per-column history count in `run_dij` on both engines or an index-aware emit.
 
 **Review fix (integration):** the plan view's host batch (`SegmentedPlanSource.sample_batch`) is built from the segment source's `sample_beamlet_batch`, one batch per distinct segment, not from the bare fan. A segment subclass that reweights its primaries now reaches the Warp host route exactly as it reaches the reference engine through `emit` (reproduced before the fix: the reference halved, Warp did not). Voxel doses are not exactly proportional under reweighting because the photon roulette weight cap changes a few decisions; the test pins the emitted energy exactly and the total dose loosely.
+
+## DAO gradient consistency, 2026-10-22
+
+Branch `test/dao-gradient-consistency`; `tests/dij/test_dao_gradient_consistency.py`,
+`tests/integration/test_signed_weights.py`, `examples/aperture_gradient_consistency.py`.
+The question: the fan DAO computes its forward dose through `SegmentedFanSource`
+(`run_dij`, each primary weighted in-kernel by its segment's stack transmission) and its
+leaf gradient through `EdgeGradientBeamletSource` of `FanEdgeDerivativeSource` edges
+(in-kernel rays, `run_beamlet_contraction` with the adjoint `a = dL/dD`). The two share
+no code for the transmission derivative. Is the second the derivative of the first, at
+the demo's settings?
+
+**Answer: on the positive side of every pair, yes; on the negative side, no — by a
+factor of 0.17 to 0.31, and the cause is transport, not the estimator.** Every weight of a
+`neg`-side edge is negative (a closing edge lowers the dose), and both engines lose the
+continuous-loss deposits of negative-weight electrons: the deposit guard tests the
+*weighted* amount, `if amount <= 0.0: return` (`deposit_or_escape` in
+`transport/electron.py`, `_deposit_or_escape` in `backends/warp/kernels.py`), and the
+bremsstrahlung guard `photon_w > 0.0` drops their photons too. A 2 MeV beam of weight -0.5
+in water deposits 0.22 times what its +0.5 twin deposits on the reference engine, Warp cpu
+and Warp cuda alike; KERMA mode is exact (`tests/integration/test_signed_weights.py`, both
+pinned, the electron case as a strict xfail). Every earlier transport-level check of an edge
+estimator used `+` edges, or KERMA mode (the in-kernel route's tests), and so could not see
+it. **Not fixed here** (the fix touches the reference engine, AGENTS.md 2.2, and needs
+sign-off): the guard should test the unweighted energy (or `amount == 0`), the photon guard
+`photon_w != 0`; two smaller sign asymmetries sit next to it — `_deposit` rounds with
+`int64(x + 0.5)`, which truncates a negative deposit toward zero by up to one 1e-9 MeV
+quantum (`_escape` already uses `floor`), and the roulette cap `w < PHOTON_ROULETTE_WEIGHT_CAP`
+never stops a negative weight (unbiased, a variance matter: `abs(w)` was meant). The 400-edge
+DAO runs recorded above (loss 1.65 to 0.26) ran with half their gradient components
+under-estimated: signs right, magnitudes and therefore the gradient's direction wrong. The
+DijAssembler's `row_dose > 0.0` keep rule already drops negative Dij entries (documented:
+prefer the contraction).
+
+**Method.** The oracle is the common-random-number central difference of the forward model
+in the contracted quantity, `g_FD = a . (D(x + h) - D(x - h)) / 2h`, linear in dose, so
+noise-free in `a`. The displaced tips are columns of one `SegmentedFanSource` run with
+`run_dij(correlated=True, truncation=0, n_batches=1)`: the Warp segmented generator keys
+the stream on the within-column history index only (`key = r`), so every column replays the
+same ray and the same transport draws and differs only in its weight. Transport decisions
+are weight-independent while `w < 4` (the roulette cap); a forward weight is at most 1, so
+the only divergence is a ray with `T = 1` in one column and `T < 1` in the other reaching
+weight 4 after two soft-photon roulette survivals — fair in each column, so variance, not
+bias. Sigma from 40 independent replicate seeds (a column's batch sigma cannot see the
+covariance of the two columns). CRN pays: with `correlated=False` the per-history sigma of
+the difference is 10-13x larger at `h = 0.005` cm (variance x100-170). A closed pair, whose
+tips may not cross, takes the second-order one-sided stencil `(-3 f0 + 4 f1 - f2) / 2h` in
+the opening direction. Each edge's difference runs on the fan **narrowed** to its leaf strip
+(+0.5 mm) and blocked side and is scaled by the area ratio: under CRN every other ray gives
+bit-identical columns, so this is exact; checked against the full fan on two edges (0.5,
+1.0, 0.8 and 2.0 sigma apart for the two edges and adjoints, per-history sigma equal within
+the noise). The gradient is the shipped in-kernel contraction, independent columns
+(`correlated=False`), 40 batches.
+
+Settings: the demo geometry (`examples/aperture_gradient_fan_dao.py`: water 12 x 10 x 12
+cm on 2.5 x 2.5 x 5 mm, Varian 6 MV Ali-Rogers fan from 100 cm, tungsten MLC 50-56 cm with
+focused sides and 8 cm tips, 20 pairs, EPICS 2023 tabulated data, electrons on, GS MSC,
+shipped cutoffs). Plan: the demo's initial plan (`initial_tips`, `default_rng(7)`). Adjoints:
+`real`, the demo objective's `dL/dD` at that plan (forward `run_dij` 10 x 2e6 histories,
+seed 11, Rx = 1.1 x mean PTV dose, L = 1.589), and `a = 1` (integral dose: opening raises it,
+so `+` edges are positive and `-` edges negative). Edges: 4e6 histories each, seed 424242.
+Finite differences: 40 replicates x 4e6 histories per column, seeds `100000 (e + 1) + r`,
+`h` = 0.002, 0.005, 0.02 cm at the MLC mid-plane, the table at 0.005. RTX 4070 laptop at
+2535 MHz under load (throttle 0x1), GPU shared with another agent: about 5 minutes of
+transport for the finite differences, under a minute for every edge run. Values are
+`a . dD/dx` with `D` in MeV/g per fan history and `x` in cm at the mid-plane.
+
+| edge | g_FD (real) | g_edge (real) | z | ratio | z, a = 1 | ratio, a = 1 |
+|---|---|---|---|---|---|---|
+| open-neg (seg 0, pair 9) | -1.3257 ± 0.0028 e-7 | -3.6927 ± 0.0042 e-8 | +338 | 0.279 | +435 | 0.310 |
+| open-pos | +9.4135 ± 0.0921 e-10 | +9.4147 ± 0.0946 e-10 | +0.0 | 1.000 | -0.2 | 1.000 |
+| near-closed-neg (0.16 cm gap) | -1.3712 ± 0.0039 e-8 | -4.1253 ± 0.0190 e-9 | +223 | 0.301 | +569 | 0.303 |
+| near-closed-pos | +1.2662 ± 0.0027 e-8 | +1.2654 ± 0.0028 e-8 | -0.2 | 0.999 | +0.5 | 1.001 |
+| closed-pos (seg 0, pair 17) | +2.2193 ± 0.0345 e-9 | +2.1987 ± 0.0113 e-9 | -0.6 | 0.991 | -3.1 | 0.993 |
+| closed-outer-neg (seg 1, pair 0) | -2.9603 ± 0.1398 e-10 | -2.1854 ± 0.0510 e-10 | +5.2 | 0.738 | +222 | 0.314 |
+| closed-ptv-row-pos (seg 3, pair 6) | +1.2788 ± 0.0098 e-8 | +1.3009 ± 0.0050 e-8 | +2.0 | 1.017 | +0.2 | 1.001 |
+| limit-pos (tip at 2.65 cm) | +2.4255 ± 0.0266 e-10 | +2.3860 ± 0.0644 e-10 | -0.6 | 0.984 | +9.2 | 1.013 |
+| near-limit-neg (tip at -2.55 cm) | -2.2815 ± 0.0334 e-10 | -2.0876 ± 0.0675 e-10 | +2.6 | 0.915 | +1260 | 0.308 |
+| seg5-pos (pair 6) | +1.6419 ± 0.0161 e-9 | +1.6381 ± 0.0131 e-9 | -0.2 | 0.998 | -0.8 | 0.999 |
+| seg7-neg (pair 13) | +6.0840 ± 0.0226 e-9 | +1.0729 ± 0.0096 e-9 | -204 | 0.176 | +567 | 0.306 |
+| seg9-pos (pair 12) | +9.5822 ± 0.0941 e-10 | +9.4323 ± 0.1205 e-10 | -1.0 | 0.984 | +0.4 | 1.000 |
+| seg5-near-closed-pos (pair 3) | +7.7515 ± 0.2093 e-10 | +7.3682 ± 0.1572 e-10 | -1.5 | 0.951 | +0.9 | 1.002 |
+
+The negative-side ratio is not one factor: 0.31 for the integral dose, 0.17 to 0.92 for the
+demo adjoint, whose mixed signs weight the lost electron dose differently per edge, so the
+defect bends the gradient vector, not just its length.
+
+**The cause, isolated.** A probe-only copy of the edge generator that writes `-w` (every
+weight of a `-` edge is negative, so the run is all-positive) and negates the contraction
+afterwards — a sign fold, linear in exact arithmetic, never committed — brings every `-`
+edge into agreement: z = +0.5, +1.8, +0.1, +1.9, +0.0 (real) and +0.2, +1.9, +0.6, -0.8,
++1.8 (a = 1) for open, near-closed, closed-outer, near-limit and seg7. The copy without the
+fold is bit-identical to the shipped kernel on the same seed (both edge sets, both adjoints).
+The generator itself is sign-symmetric: mirroring a segment in u maps a `-` edge onto a
+`+` edge, and the device mean weights of the pairs agree to 0.02-0.04 % (within 1.3 sigma,
+2e7 rays each; the host route mirrors exactly). Over all 13 edges, `-` folded:
+chi2 = 15.2/13 (p = 0.30, real) and, with the field-limit edge Richardson-corrected
+(below), 19.6/13 (p = 0.10, a = 1).
+
+**Transport-free, every edge** (mean edge weight from the in-kernel generator, 2e7 rays,
+against the difference quotient of the mean forward transmission from the forward
+kernel's own `segment_transmission`, 4e7 rays, h = 0.005 / 0.01 / 0.02): the open, nearly
+closed and other-segment edges agree to 0.0-0.2 % (|z| <= 1.8), `open-neg` and `seg7-neg`
+at 0.3-0.4 % (z 2-3, falling with h for seg7); `limit-pos` shows the truncation discussed
+below (1.1 / 7 / 30 % at the three steps). **Closed pairs differ by 0.8-1.9 %** (z 3-8):
+the edge gives less. Not a defect, the forward model's micron structure: the tangent rays
+of two touching rounded tips cross the mid-plane short of the apex by `R alpha^2 / 2`
+(2.6e-5 cm near the axis), so the two leaves' penumbrae overlap in a 5e-5 cm band only
+while the pair is closed. 13 % of a tip's derivative mass lies within 1e-4 cm of its
+tangent (the `1 / sqrt(q - q0)` density), the opposing leaf transmits 0.954 of it there,
+and the exact derivative at closure is 1.7 % below the slope seen once the tip has moved
+more than about half a micron (`closed-pos`: edge 9.258e-3; the same weights without
+`T_rest` 9.432e-3; forward difference quotients 9.40-9.44e-3 on the device, 9.43e-3
+± 0.09 on the host in float64). The edge estimator returns the derivative, which is
+correct; any finite difference coarser than the overlap returns the secant. The
+transport-level closed rows (ratios 0.991-1.017, |z| <= 3.1) are consistent with this
+within their resolution. An optimizer stepping by tens of microns sees the secant: at a
+closed pair the exact gradient understates the first step by ~1-2 %, a property of the
+leaf model, not of the estimator.
+
+**The finite-difference step.** Paired over the replicates, `g_FD(0.02) / g_FD(0.005) - 1`
+is within 2 sigma of zero for every edge but one, at a = 1 to 0.1-0.4 % — except the tip at
+the field limit, -20.4 ± 0.04 %. There the tangent ray sits `R alpha^2 / 2` = 0.1 mm inside
+the field edge, `D(x)` has a nearby `(q_field - q0)^{3/2}` point, and the O(h^2) constant
+is ~460 /cm^2: -1.1 % at 0.005, which is the z = +9.2 above. Richardson from (0.005, 0.02),
+`(16 g(0.005) - g(0.02)) / 15`, gives 0.065553 ± 0.000041 against the edge's
+0.065534 ± 0.000084 (z = -0.2) at a = 1 and z = -1.1 for the real adjoint. At h = 0.002 the
+difference quotient moves by up to 1.1 % at a = 1 with 3-6 sigma significance on some edges
+(closed-pos -1.09 ± 0.19 %, closed-ptv-row-pos -0.73 ± 0.17 %, open-neg +0.25 ± 0.07 %),
+with no consistent sign and nothing at 0.02 — not truncation, but float32. The forward
+kernel's chord twin (`mlc_path_length`, float32, fast_math) keeps the near-tangent
+cancellation that the edge generator's closed form removes (`aperture._NEAR_TANGENT_S2`,
+below q - q0 = 2e-3 cm), so `D(x)` jitters on micron scales and a difference quotient
+divides that by 2h. Transport-free, on the same rays, the device's difference quotient of
+the mean transmission against the host's float64 one: `closed-pos` -1.0 % at h = 0.001 and
+0.002 (24 sigma), -0.06 % at 0.005, -0.07 % at 0.02; `open-pos` -0.08, -0.07, +0.05,
++0.02 %. It matters to the oracle, not to the gradient: h = 0.005 is the compromise
+(float32 below 0.1 %, truncation negligible), and the field-limit edge needs the
+extrapolation. Whether the optimizer's loss should see a forward model with that closed
+form too is open.
+
+**Power** (the comparison must fail when it should). Study scale, chi2 over the 8 `+` edges
+(and over all 13 with `-` folded), the real adjoint:
+
+| mutant | `+` edges | all, `-` folded |
+|---|---|---|
+| none (control) | 7.9/8, p = 0.45 | 15.2/13, p = 0.30 |
+| sign flipped | p = 0, max abs z 649 | p = 0 |
+| wrong segment (same pair, next segment's tips) | p = 0, max abs z 458 | p = 0 |
+| wrong pair (neighbouring pair) | p = 0, max abs z 594 | p = 0 |
+| support at the apex (the 2026-10-21 sliver bug) | p = 0, max abs z 84 | p = 0 |
+| mean energy in every mu | 76/8, p = 3e-13 | 90/13, p = 2e-13 |
+| float32 near-tangent chord restored | 27/8, p = 8e-4 | 183/13, p = 3e-32 |
+| T_rest dropped | 9.3/8, p = 0.32 (missed) | 16.8/13, p = 0.21 (missed) |
+| shipped `-` edges (the transport defect) | — | 2.1e5/13, p = 0 |
+
+Kernel mutants are probe-only copies of `generate_fan_edges` monkeypatched into the engine.
+With a = 1 the same mutants are caught by larger margins. The one miss is physics, not
+power: in an MLC-only stack the rest of the stack along a tip edge's rays is the opposing
+leaf, which those rays miss unless the pair is closed, and there only in the apex sliver —
+dropping `T_rest` moves `closed-pos` by 0.2 % and nothing else measurably. With a jaw in the
+stack it matters, and the fast test has one (below).
+
+**Variance and cost.** Per transported history, on the full fan at h = 0.005, the finite
+difference's variance (two columns per estimate) is 2.5e3 to 3.3e4 times the edge
+estimator's (median ~6e3, both adjoints); the edge estimator spends every history on the
+derivative, the difference on the 1/20 of the fan in one leaf strip and the few millimetres
+of it in the tip's penumbra, and its tangent-ray rays carry weights growing like h^{-1/2}.
+GPU cost per history is similar (edge runs ~1.2-2.2e-8 s, difference columns ~2e-8 s with
+read-back, shared GPU), so the efficiency ratio is of the same order. That is 30-300x more
+than the parallel-beam figure above (76-130x, where the oracle was already restricted to a
+slice).
+
+**Fast tier** (`tests/dij/test_dao_gradient_consistency.py`, 8 s on Warp cpu, 2 s on cuda):
+a 2 MeV +- 10 % fan, a focused dense-water jaw over a 2-pair dense-water MLC (the jaw's `+`
+edge cuts every `+` tip's penumbra, so `T_rest` is far from 1), two segments; edges: an open
+pair, a nearly closed pair (0.8 mm), a closed pair (one-sided), the jaw edge; electrons on;
+adjoints `a = 1` and a mixed-sign one. Per edge Welch's t with its Welch-Satterthwaite dof,
+mapped to a normal score, chi2 over the edges (calibrated at 8-16 replicates/batches, where
+the batched helper's normal approximation over 4-5 terms is not). `+` edges must pass; `-`
+edges are a strict xfail on the transport defect; the oracle must reject a sign flip, the
+wrong pair and the wrong segment (p < 1e-6). Calibration over 20 seed sets x 2 adjoints on
+cuda: 3/40 p-values below 0.05 and 1/40 below 0.01, KS p = 0.003 (a bulk skew; the folded
+`-` side, KS 0.28); 10 sets on cpu: 2/20 below 0.05, KS 0.19. Test-scale power (cuda / cpu):
+`T_rest` dropped p = 1e-58 / 7e-13; the transport defect p ~ 1e-110 / 1e-25; mean energy,
+near-tangent chord and apex support are not caught at this size (a 0.4 MeV wide spectrum,
+dense water instead of tungsten; apex p = 4e-3 on cuda only) — the example reproduces the
+study for those.
+
+Open: (1) the transport sign fix, then the `-` rows re-measured and the two xfails removed;
+(2) the float32 forward chord at small h (an oracle limitation, but the forward model is
+what the optimizer's loss sees: it may want the same closed form); (3) whether a DAO
+wants the exact derivative or the secant at closed pairs (1-2 % apart, above);
+(4) the fast-tier oracle's mild bulk skew on cuda (KS p = 0.003) is not explained by the
+measured float32 effect at h = 0.005 (< 0.1 %); (5) leaf-scatter (first-Compton)
+collimation is not covered by either path, as stated above.
