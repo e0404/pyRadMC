@@ -109,6 +109,7 @@ class EdgeSet:
     b_lo: wp.array(dtype=float)
     b_hi: wp.array(dtype=float)
     b_focused: wp.array(dtype=wp.int32)
+    tangent: wp.array(dtype=wp.int32)
     s: wp.array(dtype=float)
     cdf: wp.array(dtype=float)
     cell: wp.array(dtype=float)
@@ -172,7 +173,8 @@ def _log_mu_rows(columns: FanEdgeColumns) -> np.ndarray:
 
 
 _EDGE_INTS = (
-    "kind", "segment", "device", "q_axis", "table", "s_row", "b_focused", "seg_lo", "seg_hi",
+    "kind", "segment", "device", "q_axis", "table", "s_row", "b_focused", "tangent", "seg_lo",
+    "seg_hi",
 )  # fmt: skip
 _EDGE_FLOATS = (
     "sign", "x", "q0", "z_mid", "r_lo", "r_hi", "u_lo", "u_hi", "v_lo", "v_hi", "scale", "r_c",
@@ -312,18 +314,24 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
 
         g = s^2 (z + sign R (q + q0) / (A + A0)) / A,   A = sqrt(q^2 + z^2),
 
-    and the chord is the bare disc chord (half a millimetre long, inside a 6 cm
-    slab, a tip radius from the leaf body), so chord and rate are closed-form:
-    exact, not an expansion.
+    and the chord is the bare disc chord, so chord and rate are closed-form: exact,
+    not an expansion. That holds only where both premises do, so the branch is taken
+    only there and the twin answers everywhere else:
 
-    **Known defect, not yet fixed** (found 2026-10-22, pinned by a strict xfail in
-    ``tests/dij/test_segmented_edge_source_warp.py``): the branch is taken whenever
-    ``s^2 < _NEAR_TANGENT_S2``, but it is exact only where ``q0`` is the tangent ray
-    and the bare disc chord lies inside the slab. A support start found by
-    bisection (tangent point outside the slab) or a tangent point close to a slab
-    face breaks both; there the in-kernel weights are biased (15-30 % on a 2 cm slab
-    with ``R = 20`` cm, z up to 14 against the host route). The DAO example's
-    geometry (6 cm slab, ``R = 8`` cm, tips within 2.7 cm of the axis) is clear of it.
+    - ``q0`` is the tangent ray (``tangent[j]``, decided on the host in float64): a
+      support start found by bisection, where the tangent point leaves the slab, is
+      a ray clipping a slab corner, and the formula's gap means nothing there;
+    - the bare disc chord lies inside the slab, checked per ray: both chord ends
+      ``(t_c -+ half) cw`` within ``[z_top, z_bottom]``, with ``t_c`` the projection
+      of the tip centre on the ray in the ``(u, w)`` plane. Where a face cuts it, the
+      chord is clipped there in closed form too: a clipped end does not move with
+      the edge, an open one moves at ``dt_c/dx +- dhalf/dx`` (``dt_c/dx = cu``), so a
+      genuine tangent near a face keeps the cancellation-free form. The bare chord
+      and its rate were up to 1.9x and 2x too large there (measured).
+
+    Until 2026-10-22 the branch was taken on ``s^2`` alone, which biased those edges
+    by 15-30 % (z up to 14 against the host route; decisions.md, "Vectorized edge
+    sets"). Inside the slab the closed form is unchanged, bit for bit.
     """
     kind = es.kind[j]
     sign = es.sign[j]
@@ -342,7 +350,8 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
         # The stack's optical depth below holds the twin's chord of this very leaf:
         # subtracting the same float32 value keeps T_rest exact either way.
         l_rest = l_block
-        if s * s < _NEAR_TANGENT_S2:
+        closed = int(0)  # noqa: UP018, RUF046 -- Warp needs the constructor to declare a mutated var
+        if es.tangent[j] != 0 and s * s < _NEAR_TANGENT_S2:
             # The closed-form near-tangent chord (see the docstring).
             radius = es.b_radius[j]
             a_q = wp.sqrt(qq * qq + zm * zm)
@@ -351,11 +360,33 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
             gap = wp.max(gap, 0.0)
             half = wp.sqrt(gap * (2.0 * radius - gap))
             to_3d = 1.0 / wp.sqrt(du * du + dw * dw)
-            l_block = 2.0 * half * to_3d
-            rate = 0.0
-            if half > 0.0:
-                rate = to_3d * 2.0 * (radius - gap) / half * (-sign * zm / a_q)
-        else:
+            # Both ends of the bare disc chord inside the slab, along the (u, w) ray.
+            cw = dw * to_3d
+            t_c = (es.x[j] + sign * radius) * du * to_3d + zm * cw
+            closed = 1
+            if (t_c - half) * cw >= es.b_z_top[j] and (t_c + half) * cw <= es.b_z_bottom[j]:
+                l_block = 2.0 * half * to_3d
+                rate = 0.0
+                if half > 0.0:
+                    rate = to_3d * 2.0 * (radius - gap) / half * (-sign * zm / a_q)
+            else:
+                # A slab face cuts the chord: clip it there; a clipped end stays put
+                # when the edge moves, an open one moves at dt_c/dx +- dhalf/dx.
+                t_top = es.b_z_top[j] / cw
+                t_bottom = es.b_z_bottom[j] / cw
+                t_lo = wp.max(t_c - half, t_top)
+                t_hi = wp.min(t_c + half, t_bottom)
+                l_block = wp.max(t_hi - t_lo, 0.0) * to_3d
+                rate = 0.0
+                if half > 0.0 and t_hi > t_lo:
+                    d_half = (radius - gap) / half * (-sign * zm / a_q)
+                    d_c = du * to_3d
+                    if t_c + half <= t_bottom:
+                        rate += d_c + d_half
+                    if t_c - half >= t_top:
+                        rate -= d_c - d_half
+                    rate = rate * to_3d
+        if closed == 0:
             rate = mlc_tip_edge_derivative(
                 0.0, 0.0, 0.0, du, dv, dw, es.b_z_top[j], es.b_z_bottom[j], es.b_radius[j],
                 es.b_lo[j], es.b_hi[j], es.x[j], 1, above,

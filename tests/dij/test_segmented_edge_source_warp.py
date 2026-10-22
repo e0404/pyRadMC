@@ -43,6 +43,8 @@ from tests.unit.test_segmented_edge_source import (
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
+from pyradmc.backends.warp import aperture  # noqa: E402  (needs warp)
+
 pytestmark = pytest.mark.warp
 
 DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)]
@@ -273,21 +275,12 @@ def test_reference_engine_agrees_statistically() -> None:
     assert_chi2_consistent_batched(ref.values, ref.sigma, 8, device.values, device.sigma, 8)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known defect of the in-kernel edge route (both edge-set types): the closed-form "
-        "near-tangent chord of _block_terms is applied whenever s^2 < 2e-3, also where q0 "
-        "came from the bisection (not a tangent ray) or the bare disc chord leaves a thin "
-        "slab; decisions.md, 'Vectorized edge sets'"
-    ),
-)
 def test_in_kernel_route_is_unbiased_where_the_support_start_is_bisected() -> None:
     """Device against host route on two fixture edges: a bisected start, a thin-slab tangent.
 
-    Measured on the fixture at 16k histories per edge: z = +14 and -7.4, and every
-    one of 37 resolved edges within |z| < 3 once the near-tangent branch is disabled.
+    The regression test of the near-tangent fix (decisions.md, "Vectorized edge
+    sets"): before it, the closed-form near-tangent chord was taken on both edges
+    and they came out at z = +14 and -7.4 at these statistics.
     """
     engine = _engine("cpu")
     segments = _segments()
@@ -326,3 +319,84 @@ def test_proposal_routes_give_the_same_tables(monkeypatch) -> None:
     np.testing.assert_array_equal(tables[0][0], tables[1_000_000][0])
     np.testing.assert_array_equal(tables[0][1], tables[1_000_000][1])
     assert np.all(np.diff(tables[0][0].reshape(-1, source.device_columns().n_table - 1)) >= 0.0)
+
+
+# -- the near-tangent chord, ray by ray -------------------------------------------------
+
+# The float32 chord tolerances of tests/physics/test_warp_compiled_stack.py (a chord
+# enters the weight only through exp(-mu l); its edge rate enters linearly).
+CHORD_RTOL = 2.0e-3
+CHORD_ATOL = 2.0e-3  # cm
+# The twin's rate on a ray clipping a slab corner near a circle: its float32 ray-circle
+# quadratic has a discriminant D = 4 h^2 (h the bare-disc half chord) with an absolute
+# rounding error ~ eps b^2 ~ 4 eps t_c^2 (t_c the distance to the tip centre), so h,
+# n.d = h / R and the Hadamard rate n_u / (n.d) carry ~ eps t_c^2 / (2 h^2) relative
+# error. Measured on the bisected edge at up to 2.7x that (cpu and cuda); bound at 4x.
+TWIN_ROUNDINGS = 4.0
+
+
+@wp.kernel
+def _block_terms_probe(
+    es: aperture.EdgeSet, s_in: wp.array(dtype=float), out: wp.array2d(dtype=float)
+):
+    """Edge 0's ray at proposal node ``s`` built as the generator builds it: q, chord, rate."""
+    i = wp.tid()
+    s = s_in[i]
+    qq = es.q0[0] + es.sign[0] * s * s
+    zm = es.z_mid[0]
+    inv = 1.0 / wp.sqrt(qq * qq + es.r_c[0] * es.r_c[0] + zm * zm)
+    l_block, rate, _l_rest = aperture._block_terms(
+        es, 0, qq, s, qq * inv, es.r_c[0] * inv, zm * inv
+    )
+    out[i, 0] = qq
+    out[i, 1] = l_block
+    out[i, 2] = rate
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "pick",
+    [
+        (2, EdgeParameter(2, "pos", 1)),  # x = 3.3: support start by bisection
+        (1, EdgeParameter(2, "neg", 1)),  # x = 2.5: tangent point 2.5 mm inside a face
+        (0, EdgeParameter(2, "neg", 0)),  # x = 1.5: tangent chord well inside the slab
+    ],
+    ids=["bisected", "near-face", "clear"],
+)
+def test_block_terms_follow_the_host_chord_ray_by_ray(device: str, pick, request) -> None:
+    """Chord and edge rate of each near-tangent ray against the float64 host geometry.
+
+    The band ``s^2`` in [1e-4, 2e-3) is where the closed-form near-tangent chord may
+    be taken; below it the float32 ``qq`` itself no longer resolves ``q - q0`` to a
+    percent on any edge, which is a statement about the ray, not the chord. The host
+    is evaluated at ``q = qq``, the ray the kernel's closed form describes.
+    """
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    edge = _per_edge(_segments(), [pick])[0]
+    es, _ = aperture.upload_edge_set(EdgeGradientBeamletSource([edge]), device)
+    s = np.sqrt(np.geomspace(1.0e-4, 1.9e-3, 25)).astype(np.float32)
+    out = wp.zeros((len(s), 3), dtype=float, device=device)
+    wp.launch(
+        _block_terms_probe, dim=len(s), inputs=[es, wp.array(s, dtype=float, device=device), out],
+        device=device,
+    )  # fmt: skip
+    q, chord, rate = out.numpy().astype(np.float64).T
+    r = np.full(len(q), edge._r_c)
+    local, _ = edge._directions(q, r)
+    np.testing.assert_allclose(chord, edge._block_chords(q, r), rtol=CHORD_RTOL, atol=CHORD_ATOL)
+    host_rate = edge._chord_rates(local)
+    if "bisected" in request.node.callspec.id:
+        # No tangent ray, so the twin answers: bound its float32 rate per ray.
+        z, radius = edge._z_mid, edge._block.tip_radius
+        c = edge._x + edge._sign * radius
+        cu, cw = q / np.hypot(q, z), z / np.hypot(q, z)
+        t_c = c * cu + z * cw
+        half = np.sqrt(radius**2 - (c * cw - z * cu) ** 2)
+        bound = TWIN_ROUNDINGS * 2.0**-24 * t_c**2 / (2.0 * half**2)
+        assert np.all(np.abs(rate / host_rate - 1.0) <= bound), (
+            np.abs(rate / host_rate - 1.0) / bound
+        )
+    else:
+        # A genuine tangent ray: the cancellation-free closed form, whole or clipped.
+        np.testing.assert_allclose(rate, host_rate, rtol=CHORD_RTOL)

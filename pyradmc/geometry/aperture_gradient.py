@@ -1121,8 +1121,11 @@ class FanEdgeRecord:
     the block's. The proposal itself is built by the consumer — the derivative
     density along the edge's central ray ``r_c`` at ``e_ref`` on ``n_table`` nodes, with
     a ``defensive`` uniform share — so a device can tabulate it in parallel; any
-    consistent proposal is unbiased. The remaining fields are those of
-    :class:`FanEdgeDerivativeSource`, whose ``_rays`` the generator mirrors.
+    consistent proposal is unbiased. ``tangent`` is True when ``q0`` is a rounded
+    tip's tangent ray in closed form (False for a bisected start and for jaws): a
+    generator may then use a tangent-ray closed form near ``q0``, nowhere else. The
+    remaining fields are those of :class:`FanEdgeDerivativeSource`, whose ``_rays``
+    the generator mirrors.
     """
 
     stack: BeamLimitingStack
@@ -1145,6 +1148,7 @@ class FanEdgeRecord:
     spectrum: Spectrum
     cross_sections: CrossSectionSource
     e_max: float
+    tangent: bool = False
 
 
 _I32 = NDArray[np.int32]
@@ -1160,7 +1164,8 @@ class FanEdgeColumns:
     ``q_axis``/``scale``/``r_c``/``e_ref``/``defensive`` as named, ``r_lo``/``r_hi``
     the edge's extent along itself, ``u_lo``..``v_hi`` the field at its mid-plane,
     ``b_*`` its isolated block (slab, tip radius, the strip edges of a tip or the
-    retracted-and-moving edges of a jaw, a jaw's focusing). ``segment`` indexes the
+    retracted-and-moving edges of a jaw, a jaw's focusing); ``tangent`` is 1 where
+    ``q0`` is a rounded tip's closed-form tangent ray. ``segment`` indexes the
     distinct stacks, whose devices are concatenated in ``stack`` (rows
     ``seg_lo[s]:seg_hi[s]``, frames in ``seg_origin``/``seg_rot``), and ``device`` is
     the edge's row there. ``table`` is the edge's proposal row (``-1`` for a jump
@@ -1200,6 +1205,7 @@ class FanEdgeColumns:
     b_lo: _F64
     b_hi: _F64
     b_focused: _I32
+    tangent: _I32
     n_table: int
     s: _F64
     seg_origin: _F64
@@ -1334,6 +1340,7 @@ def fan_edge_columns(records: Sequence[FanEdgeRecord]) -> FanEdgeColumns:
         b_focused=ints(
             [0 if isinstance(rec.block, MLC) else int(rec.block.focused) for rec in records]
         ),
+        tangent=ints([int(rec.tangent) for rec in records]),
         n_table=int(n_table),
         s=np.concatenate(s_rows) if s_rows else np.zeros(1),
         seg_origin=np.concatenate([c.origin for c in compiled]),
@@ -1431,9 +1438,11 @@ class FanEdgeDerivativeSource(Source):
         self._defensive = defensive
         self._q0 = self._x
         self._tables: tuple[_F64, _F64, _F64] | None = None
+        self._tangent = False
         if self._jump:
             return
         q0 = _support_start(self._block, self._x, self._sign, self._z_mid)
+        self._tangent = isinstance(self._block, MLC) and q0 is not None
         if q0 is None:
             # Support start by bisection on the chord: the first crossing, coming
             # from outside the block, with a chord.
@@ -1506,6 +1515,7 @@ class FanEdgeDerivativeSource(Source):
             spectrum=self._beam.spectrum,
             cross_sections=self._cross_sections,
             e_max=self._beam.max_energy,
+            tangent=self._tangent,
         )
 
     def _directions(self, q: _F64, r: _F64) -> tuple[_F64, _F64]:

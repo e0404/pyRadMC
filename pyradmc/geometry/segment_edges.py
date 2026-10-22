@@ -507,6 +507,7 @@ class SegmentedEdgeSource(BeamletSource):
         # Support starts: a focused jaw is crossed end-on at x; a straight face from
         # its far corner; a rounded tip from the tangent ray, else by bisection.
         q0 = x.copy()
+        tangent = np.zeros(x.shape[0], dtype=np.int32)
         k = layout.straight
         if k.size:
             w_far = np.where(sign[k] * x[k] >= 0.0, z_bottom[k], z_top[k])
@@ -517,6 +518,7 @@ class SegmentedEdgeSource(BeamletSource):
                 x[k], sign[k], z_mid[k], radius[k], z_top[k], z_bottom[k]
             )
             q0[k] = start
+            tangent[k] = closed
             b = k[~closed]
             if b.size:
                 q0[b] = tip_support_bisection(
@@ -542,5 +544,6 @@ class SegmentedEdgeSource(BeamletSource):
             defensive=np.full(x.shape[0], self._defensive, dtype=np.float64),
             b_lo=np.asarray(b_lo, dtype=np.float64),
             b_hi=np.asarray(b_hi, dtype=np.float64),
+            tangent=tangent,
             stack=CompiledStack(**stack),
         )
