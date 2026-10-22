@@ -62,8 +62,16 @@ from numpy.typing import NDArray
 from pyradmc.data.interface import CrossSectionSource
 from pyradmc.geometry.collimation import (
     MLC,
+    BeamFrame,
     BeamLimitingStack,
+    CompiledStack,
     JawPair,
+    _disc_interval,
+    _focused_halfspace_interval,
+    _halfspace_interval,
+    _intersect,
+    _length,
+    _slab_interval,
     _StackTransmission,
     jaw_edge_derivative,
     mlc_tip_edge_derivative,
@@ -83,6 +91,7 @@ __all__ = [
     "EdgeDerivativeSource",
     "EdgeGradientBeamletSource",
     "EdgeParameter",
+    "FanEdgeColumns",
     "FanEdgeDerivativeSource",
     "FanEdgeRecord",
     "PathwiseDerivativeSource",
@@ -90,9 +99,12 @@ __all__ = [
     "RayFiniteDifferenceSource",
     "clear_caches",
     "edge_value",
+    "fan_edge_columns",
     "fan_support_start",
     "isolated_block",
     "isolated_parameter",
+    "tip_support_bisection",
+    "tip_support_starts",
     "with_edge",
 ]
 
@@ -825,6 +837,28 @@ class PathwiseDerivativeSource(Source):
         return out
 
 
+def _tip_support_start(
+    x: float, sign: float, z: float, radius: float, z_top: float, z_bottom: float
+) -> float | None:
+    """Evaluate the rounded-tip branch of :func:`_support_start` on plain floats.
+
+    The single scalar definition: :func:`_support_start` calls it, and the
+    vectorized :func:`tip_support_starts` defers to it wherever its own slab
+    decision could differ in the last bit (``np.hypot`` and ``math.hypot`` are
+    not bit-identical) or its arithmetic is not finite.
+    """
+    c = x + sign * radius
+    root = math.sqrt(z * z + c * c - radius * radius)
+    q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
+    # The tangent point: the foot of the perpendicular from the centre.
+    norm = math.hypot(q0, z)
+    foot = (c * q0 + z * z) / norm
+    w_tangent = foot * z / norm
+    if not z_top <= w_tangent <= z_bottom:
+        return None
+    return q0
+
+
 def _support_start(block: JawPair | MLC, x: float, sign: float, z_mid: float) -> float | None:
     """Mid-plane coordinate of the first focal ray with a chord through ``block``.
 
@@ -842,21 +876,145 @@ def _support_start(block: JawPair | MLC, x: float, sign: float, z_mid: float) ->
     """
     z = z_mid
     if isinstance(block, MLC):
-        radius = block.tip_radius
-        c = x + sign * radius
-        root = math.sqrt(z * z + c * c - radius * radius)
-        q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
-        # The tangent point: the foot of the perpendicular from the centre.
-        norm = math.hypot(q0, z)
-        foot = (c * q0 + z * z) / norm
-        w_tangent = foot * z / norm
-        if not block.z_top <= w_tangent <= block.z_bottom:
-            return None
-        return q0
+        return _tip_support_start(x, sign, z, block.tip_radius, block.z_top, block.z_bottom)
     if block.focused:
         return x
     w_far = block.z_bottom if sign * x >= 0.0 else block.z_top
     return x * z / w_far
+
+
+# A vectorized slab decision closer than this (relative) to a slab face is re-decided
+# by the scalar definition: np.hypot and math.hypot differ by an ulp on ~18 % of
+# inputs (measured), which moves the tangent point by a few ulps, far below this.
+_SLAB_DECISION_MARGIN = 1.0e-12
+
+
+def tip_support_starts(
+    x: _F64,
+    sign: _F64,
+    z: _F64,
+    radius: _F64,
+    z_top: _F64,
+    z_bottom: _F64,
+) -> tuple[_F64, NDArray[np.bool_]]:
+    """Vectorized :func:`_tip_support_start`: ``(q0, closed_form)`` per rounded tip.
+
+    The same float64 operations in the same order (``np.sqrt`` is correctly
+    rounded, as ``math.sqrt`` is), so ``q0`` is bit-identical wherever the closed
+    form applies. Only the tangent-point slab test goes through ``np.hypot``; an
+    element whose decision falls within ``_SLAB_DECISION_MARGIN`` of a slab face, or
+    whose arithmetic is not finite, is re-decided (or made to raise) by the scalar
+    definition itself. ``closed_form`` is False where the tangent point leaves the
+    slab: those starts need :func:`tip_support_bisection`, and their ``q0`` entry
+    is meaningless.
+    """
+    with np.errstate(all="ignore"):
+        c = x + sign * radius
+        root = np.sqrt(z * z + c * c - radius * radius)
+        q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
+        norm = np.hypot(q0, z)
+        foot = (c * q0 + z * z) / norm
+        w_tangent = foot * z / norm
+        closed = (z_top <= w_tangent) & (w_tangent <= z_bottom)
+        margin = _SLAB_DECISION_MARGIN * np.maximum(np.abs(z_top), np.abs(z_bottom))
+        doubtful = (
+            ~np.isfinite(w_tangent)
+            | (np.abs(w_tangent - z_top) <= margin)
+            | (np.abs(w_tangent - z_bottom) <= margin)
+        )
+    for k in np.flatnonzero(doubtful):
+        start = _tip_support_start(
+            float(x[k]), float(sign[k]), float(z[k]), float(radius[k]),
+            float(z_top[k]), float(z_bottom[k]),
+        )  # fmt: skip
+        closed[k] = start is not None
+        if start is not None:
+            q0[k] = start
+    return q0, closed
+
+
+def _isolated_tip_chords(
+    local: _F64,
+    z_top: _F64,
+    z_bottom: _F64,
+    radius: _F64,
+    edge_lo: _F64,
+    edge_hi: _F64,
+    tip_pos: _F64,
+    tip_neg: _F64,
+) -> _F64:
+    """:meth:`MLC.path_lengths` of one focused-side leaf pair per ray, parameters per ray.
+
+    Ray ``k`` starts at the focal spot along ``local[k]`` and meets its own
+    one-pair block (strip ``[edge_lo, edge_hi]``, tips ``tip_pos``/``tip_neg``).
+    The interval primitives and the expressions are :meth:`MLC.path_lengths`'s, in
+    its order (the ``+u`` leaf first), so each chord is that method's float64 value
+    for the same block.
+    """
+    p = np.zeros_like(local)
+    p_u, p_v, p_w = p[:, 0], p[:, 1], p[:, 2]
+    d_u, d_v, d_w = local[:, 0], local[:, 1], local[:, 2]
+    z_mid = (z_top + z_bottom) / 2.0
+    slab = _slab_interval(p_w, d_w, z_top, z_bottom)
+    total = np.zeros(local.shape[0], dtype=np.float64)
+    strip = _intersect(
+        _focused_halfspace_interval(
+            z_mid * p_v - edge_lo * p_w, z_mid * d_v - edge_lo * d_w, above=True
+        ),
+        _focused_halfspace_interval(
+            z_mid * p_v - edge_hi * p_w, z_mid * d_v - edge_hi * d_w, above=False
+        ),
+    )
+    in_strip = _intersect(slab, strip)
+    for tip, sign in ((tip_pos, 1.0), (tip_neg, -1.0)):
+        center_u = tip + sign * radius
+        body = _halfspace_interval(p_u, d_u, center_u, above=sign > 0.0)
+        disc = _disc_interval(p_u, d_u, p_w, d_w, center_u, z_mid, radius)
+        total += (
+            _length(_intersect(in_strip, body))
+            + _length(_intersect(in_strip, disc))
+            - _length(_intersect(_intersect(in_strip, body), disc))
+        )
+    return total
+
+
+def tip_support_bisection(
+    x: _F64,
+    sign: _F64,
+    span: _F64,
+    r_c: _F64,
+    z_top: _F64,
+    z_bottom: _F64,
+    radius: _F64,
+    edge_lo: _F64,
+    edge_hi: _F64,
+) -> _F64:
+    """Vectorized bisection fallback of :class:`FanEdgeDerivativeSource` for rounded tips.
+
+    Per tip: the first mid-plane crossing ``q``, coming from outside the block, whose
+    focal ray through ``(q, r_c)`` has a chord in the isolated block (the opposing
+    leaf retracted to ``-+_RETRACT_CM``), by ``_BISECTION_STEPS`` halvings of
+    ``[x - sign, x + sign span]``. The midpoints, the ray directions (``(q, r_c,
+    z_mid)`` normalized as ``_directions`` does) and the chord test are the
+    per-edge loop's, element by element, so every halving takes the same branch.
+    """
+    pos = sign > 0.0
+    tip_pos = np.where(pos, x, _RETRACT_CM)
+    tip_neg = np.where(pos, -_RETRACT_CM, x)
+    z_mid = 0.5 * (z_top + z_bottom)
+    lo = x - sign * 1.0
+    hi = x + sign * span
+    for _ in range(_BISECTION_STEPS):
+        mid = 0.5 * (lo + hi)
+        local = np.stack([mid, r_c, z_mid], axis=1)
+        local /= np.linalg.norm(local, axis=1, keepdims=True)
+        chord = _isolated_tip_chords(
+            local, z_top, z_bottom, radius, edge_lo, edge_hi, tip_pos, tip_neg
+        )
+        inside = chord > 0.0
+        hi = np.where(inside, mid, hi)
+        lo = np.where(inside, lo, mid)
+    return np.asarray(hi, dtype=np.float64)
 
 
 def fan_support_start(record: FanEdgeRecord) -> float:
@@ -865,6 +1023,90 @@ def fan_support_start(record: FanEdgeRecord) -> float:
     if q0 is None:
         raise ValueError("the tangent point lies outside the slab; no closed-form start")
     return q0
+
+
+def _require_fan_frame(beam: Source, frame: BeamFrame, defensive: float) -> None:
+    """Refuse a beam, frame or defensive share the fan edge estimator cannot use."""
+    if not isinstance(beam, SpectralBeamSource):
+        raise ValueError("the fan estimator needs a SpectralBeamSource beam")
+    if not np.allclose(frame.origin, beam.focal_point, atol=1.0e-9):
+        raise ValueError("the beam's focal point must be the stack frame's origin")
+    if not (
+        np.allclose(beam.u_axis, frame.u_axis, atol=_AXIS_TOLERANCE)
+        and np.allclose(beam.v_axis, frame.v_axis, atol=_AXIS_TOLERANCE)
+    ):
+        raise ValueError("the beam's aperture axes must be the frame's u and v axes")
+    if not 0.0 <= defensive < 1.0:
+        raise ValueError(f"the defensive share must be in [0, 1), got {defensive}")
+
+
+def _require_fan_device(device: JawPair | MLC) -> None:
+    """Refuse a parameter device the fan edge estimator cannot differentiate."""
+    if isinstance(device, MLC) and not device.focused_sides:
+        raise ValueError(
+            "under a fan the MLC needs focused_sides=True (a focal ray stays in its strip)"
+        )
+
+
+@dataclass(frozen=True)
+class _FanEdgeGeometry:
+    """What a fan edge's sampling geometry takes from its device, but its position."""
+
+    z_mid: float
+    q_axis: int
+    field: tuple[tuple[float, float], tuple[float, float]]
+    r_range: tuple[float, float]
+    scale: float
+    span: float
+    r_c: float
+
+
+def _fan_edge_geometry(
+    beam: SpectralBeamSource,
+    origin: _F64,
+    axes: _F64,
+    device: JawPair | MLC,
+    pair: int | None,
+) -> _FanEdgeGeometry:
+    """Mid-plane field, edge extent and measure scale of one edge of ``device``.
+
+    The one definition behind :class:`FanEdgeDerivativeSource` and the vectorized
+    :class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource`: the beam's
+    aperture projected to the device mid-plane, the edge's extent ``r_range`` in it
+    (the leaf strip for a tip), ``L_r / A`` and the proposal span. None of it
+    depends on the edge's position.
+    """
+    z_mid = 0.5 * (device.z_top + device.z_bottom)
+    q_axis = 0 if isinstance(device, MLC) or device.axis == "u" else 1
+    centre = (np.asarray(beam.center, dtype=np.float64) - origin) @ axes.T
+    if centre[2] <= 0.0:
+        raise ValueError("the aperture must lie downstream of the focal spot")
+    scale = z_mid / centre[2]
+    half = (0.5 * beam.width_u * scale, 0.5 * beam.width_v * scale)
+    field = (
+        (centre[0] * scale - half[0], centre[0] * scale + half[0]),
+        (centre[1] * scale - half[1], centre[1] * scale + half[1]),
+    )
+    r_field = field[1 - q_axis]
+    if isinstance(device, MLC):
+        assert pair is not None
+        strip = (device.leaf_edges_v[pair], device.leaf_edges_v[pair + 1])
+        r_range = (max(strip[0], r_field[0]), min(strip[1], r_field[1]))
+    else:
+        r_range = r_field
+    r_length = r_range[1] - r_range[0]
+    if r_length <= 0.0:
+        raise ValueError("the parameter's edge lies outside the beam's field")
+    tip = device.tip_radius if isinstance(device, MLC) else 0.0
+    return _FanEdgeGeometry(
+        z_mid=z_mid,
+        q_axis=q_axis,
+        field=field,
+        r_range=r_range,
+        scale=r_length / (4.0 * half[0] * half[1]),
+        span=tip + (device.z_bottom - device.z_top) + 1.0,
+        r_c=0.5 * (r_range[0] + r_range[1]),
+    )
 
 
 @dataclass(frozen=True)
@@ -903,6 +1145,206 @@ class FanEdgeRecord:
     spectrum: Spectrum
     cross_sections: CrossSectionSource
     e_max: float
+
+
+_I32 = NDArray[np.int32]
+
+
+@dataclass(frozen=True)
+class FanEdgeColumns:
+    """A whole fan edge set as host columns: what an in-kernel generator uploads.
+
+    One entry per edge, in beamlet order, at float64 (int32 for indices); a device
+    backend casts on upload (float32 for Warp). The fields are those of
+    :class:`FanEdgeRecord` flattened: ``kind``/``sign``/``x``/``q0``/``z_mid``/
+    ``q_axis``/``scale``/``r_c``/``e_ref``/``defensive`` as named, ``r_lo``/``r_hi``
+    the edge's extent along itself, ``u_lo``..``v_hi`` the field at its mid-plane,
+    ``b_*`` its isolated block (slab, tip radius, the strip edges of a tip or the
+    retracted-and-moving edges of a jaw, a jaw's focusing). ``segment`` indexes the
+    distinct stacks, whose devices are concatenated in ``stack`` (rows
+    ``seg_lo[s]:seg_hi[s]``, frames in ``seg_origin``/``seg_rot``), and ``device`` is
+    the edge's row there. ``table`` is the edge's proposal row (``-1`` for a jump
+    edge, which has none; the cumulative proposal on it is the consumer's to build)
+    and ``s_row`` the row of ``s`` holding its ``s`` grid, ``n_table`` nodes. Edges
+    whose grids are equal may share a row: the per-edge route gives every smooth
+    edge its own (``s_row == table``), the segmented route one per edge slot.
+
+    Built from per-edge records by :func:`fan_edge_columns` and, without per-edge
+    objects, by :meth:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource.device_columns`
+    (pinned equal, column by column).
+    """
+
+    kind: _I32
+    segment: _I32
+    device: _I32
+    q_axis: _I32
+    table: _I32
+    s_row: _I32
+    sign: _F64
+    x: _F64
+    q0: _F64
+    z_mid: _F64
+    r_lo: _F64
+    r_hi: _F64
+    u_lo: _F64
+    u_hi: _F64
+    v_lo: _F64
+    v_hi: _F64
+    scale: _F64
+    r_c: _F64
+    e_ref: _F64
+    defensive: _F64
+    b_z_top: _F64
+    b_z_bottom: _F64
+    b_radius: _F64
+    b_lo: _F64
+    b_hi: _F64
+    b_focused: _I32
+    n_table: int
+    s: _F64
+    seg_origin: _F64
+    seg_rot: _F64
+    seg_lo: _I32
+    seg_hi: _I32
+    stack: CompiledStack
+    spectrum: Spectrum
+    cross_sections: CrossSectionSource
+    e_max: float
+
+    @property
+    def n_edges(self) -> int:
+        """Number of edges (beamlets)."""
+        return int(self.kind.shape[0])
+
+
+_PER_DEVICE_STACK_FIELDS = (
+    "kind", "z_top", "z_bottom", "material", "density", "jaw_axis", "jaw_edge_neg",
+    "jaw_edge_pos", "jaw_focused", "mlc_tip_radius", "mlc_focused_sides", "mlc_n_pairs",
+)  # fmt: skip
+
+
+def _concatenate_stacks(stacks: Sequence[CompiledStack]) -> tuple[CompiledStack, list[int]]:
+    """One CompiledStack holding every segment's devices; per-segment first device.
+
+    The MLC leaf arrays are offset-addressed already, so shifting each segment's
+    offsets keeps every per-device chord dispatcher valid on the combined table.
+    """
+    firsts = []
+    total = 0
+    edges_shift = 0
+    tips_shift = 0
+    parts: dict[str, list[NDArray[Any]]] = {}
+    for c in stacks:
+        firsts.append(total)
+        total += c.n_devices
+        for name in _PER_DEVICE_STACK_FIELDS:
+            parts.setdefault(name, []).append(np.asarray(getattr(c, name)))
+        parts.setdefault("mlc_edges_off", []).append(np.asarray(c.mlc_edges_off) + edges_shift)
+        parts.setdefault("mlc_tips_off", []).append(np.asarray(c.mlc_tips_off) + tips_shift)
+        parts.setdefault("leaf_edges_v", []).append(np.asarray(c.leaf_edges_v))
+        parts.setdefault("tips_neg", []).append(np.asarray(c.tips_neg))
+        parts.setdefault("tips_pos", []).append(np.asarray(c.tips_pos))
+        edges_shift += len(c.leaf_edges_v)
+        tips_shift += len(c.tips_pos)
+    combined = CompiledStack(
+        n_devices=total,
+        origin=stacks[0].origin,
+        rotation=stacks[0].rotation,
+        **{name: np.concatenate(values) for name, values in parts.items()},
+    )
+    return combined, firsts
+
+
+def fan_edge_columns(records: Sequence[FanEdgeRecord]) -> FanEdgeColumns:
+    """Flatten per-edge records into the columns of one edge set.
+
+    All edges must share one spectrum and one cross-section source and ``e_max`` (one
+    beam quality per run) and the smooth edges one ``n_table``; segments are told
+    apart by their stack *objects*, numbered in order of first appearance.
+    """
+    if not records:
+        raise ValueError("an edge set needs at least one edge")
+    first = records[0]
+    for rec in records:
+        if not np.array_equal(rec.spectrum.edges, first.spectrum.edges) or not np.array_equal(
+            rec.spectrum.cdf, first.spectrum.cdf
+        ):
+            raise ValueError("an in-kernel edge set needs one shared spectrum")
+        if rec.cross_sections is not first.cross_sections or rec.e_max != first.e_max:
+            raise ValueError("an in-kernel edge set needs one cross-section source and e_max")
+
+    stack_ids: dict[int, int] = {}
+    compiled: list[CompiledStack] = []
+    for rec in records:
+        if id(rec.stack) not in stack_ids:
+            stack_ids[id(rec.stack)] = len(compiled)
+            compiled.append(rec.stack.flatten())
+    combined, firsts = _concatenate_stacks(compiled)
+
+    n_edges = len(records)
+    smooth = [k for k, rec in enumerate(records) if rec.kind != 2]
+    n_table = records[smooth[0]].n_table if smooth else 2
+    if any(records[k].n_table != n_table for k in smooth):
+        raise ValueError("every smooth edge of a set needs the same n_table")
+    table_index = np.full(n_edges, -1, dtype=np.int32)
+    table_index[smooth] = np.arange(len(smooth), dtype=np.int32)
+    s_rows = [np.linspace(0.0, math.sqrt(records[k].span), n_table) for k in smooth]
+
+    def column(get: Any) -> _F64:
+        return np.array([get(rec) for rec in records], dtype=np.float64)
+
+    def ints(values: Any) -> _I32:
+        return np.asarray(values, dtype=np.int32)
+
+    def block_lo(rec: FanEdgeRecord) -> float:
+        b = rec.block
+        return b.leaf_edges_v[0] if isinstance(b, MLC) else b.edge_neg
+
+    def block_hi(rec: FanEdgeRecord) -> float:
+        b = rec.block
+        return b.leaf_edges_v[1] if isinstance(b, MLC) else b.edge_pos
+
+    seg_of = [stack_ids[id(rec.stack)] for rec in records]
+    return FanEdgeColumns(
+        kind=ints([rec.kind for rec in records]),
+        segment=ints(seg_of),
+        device=ints([firsts[seg] + rec.device for seg, rec in zip(seg_of, records, strict=True)]),
+        q_axis=ints([rec.q_axis for rec in records]),
+        table=table_index,
+        s_row=table_index.copy(),
+        sign=column(lambda r: r.sign),
+        x=column(lambda r: r.x),
+        q0=column(lambda r: r.q0),
+        z_mid=column(lambda r: r.z_mid),
+        r_lo=column(lambda r: r.r_range[0]),
+        r_hi=column(lambda r: r.r_range[1]),
+        u_lo=column(lambda r: r.field[0][0]),
+        u_hi=column(lambda r: r.field[0][1]),
+        v_lo=column(lambda r: r.field[1][0]),
+        v_hi=column(lambda r: r.field[1][1]),
+        scale=column(lambda r: r.scale),
+        r_c=column(lambda r: r.r_c),
+        e_ref=column(lambda r: r.e_ref),
+        defensive=column(lambda r: r.defensive),
+        b_z_top=column(lambda r: r.block.z_top),
+        b_z_bottom=column(lambda r: r.block.z_bottom),
+        b_radius=column(lambda r: r.block.tip_radius if isinstance(r.block, MLC) else 0.0),
+        b_lo=column(block_lo),
+        b_hi=column(block_hi),
+        b_focused=ints(
+            [0 if isinstance(rec.block, MLC) else int(rec.block.focused) for rec in records]
+        ),
+        n_table=int(n_table),
+        s=np.concatenate(s_rows) if s_rows else np.zeros(1),
+        seg_origin=np.concatenate([c.origin for c in compiled]),
+        seg_rot=np.concatenate([c.rotation for c in compiled]),
+        seg_lo=ints(firsts),
+        seg_hi=ints([f + c.n_devices for f, c in zip(firsts, compiled, strict=True)]),
+        stack=combined,
+        spectrum=first.spectrum,
+        cross_sections=first.cross_sections,
+        e_max=first.e_max,
+    )
 
 
 class FanEdgeDerivativeSource(Source):
@@ -956,23 +1398,10 @@ class FanEdgeDerivativeSource(Source):
         defensive: float = 0.05,
     ) -> None:
         """Validate the fan geometry and tabulate the proposal along the edge."""
-        if not isinstance(beam, SpectralBeamSource):
-            raise ValueError("the fan estimator needs a SpectralBeamSource beam")
         frame = stack.frame
-        if not np.allclose(frame.origin, beam.focal_point, atol=1.0e-9):
-            raise ValueError("the beam's focal point must be the stack frame's origin")
-        if not (
-            np.allclose(beam.u_axis, frame.u_axis, atol=_AXIS_TOLERANCE)
-            and np.allclose(beam.v_axis, frame.v_axis, atol=_AXIS_TOLERANCE)
-        ):
-            raise ValueError("the beam's aperture axes must be the frame's u and v axes")
-        if not 0.0 <= defensive < 1.0:
-            raise ValueError(f"the defensive share must be in [0, 1), got {defensive}")
+        _require_fan_frame(beam, frame, defensive)
         device = _resolve(stack, parameter)
-        if isinstance(device, MLC) and not device.focused_sides:
-            raise ValueError(
-                "under a fan the MLC needs focused_sides=True (a focal ray stays in its strip)"
-            )
+        _require_fan_device(device)
         self._beam = beam
         self._stack = stack
         self._device_index = parameter.device
@@ -981,29 +1410,12 @@ class FanEdgeDerivativeSource(Source):
         self._origin = np.asarray(frame.origin, dtype=np.float64)
         self._x = edge_value(stack, parameter)
         self._sign = 1.0 if parameter.side == "pos" else -1.0
-        self._z_mid = 0.5 * (device.z_top + device.z_bottom)
-        self._q_axis = 0 if isinstance(device, MLC) or device.axis == "u" else 1
-
-        centre = (np.asarray(beam.center, dtype=np.float64) - self._origin) @ self._axes.T
-        if centre[2] <= 0.0:
-            raise ValueError("the aperture must lie downstream of the focal spot")
-        scale = self._z_mid / centre[2]
-        half = (0.5 * beam.width_u * scale, 0.5 * beam.width_v * scale)
-        self._field = (
-            (centre[0] * scale - half[0], centre[0] * scale + half[0]),
-            (centre[1] * scale - half[1], centre[1] * scale + half[1]),
-        )
-        r_field = self._field[1 - self._q_axis]
-        if isinstance(device, MLC):
-            assert parameter.pair is not None
-            strip = (device.leaf_edges_v[parameter.pair], device.leaf_edges_v[parameter.pair + 1])
-            self._r_range = (max(strip[0], r_field[0]), min(strip[1], r_field[1]))
-        else:
-            self._r_range = r_field
-        r_length = self._r_range[1] - self._r_range[0]
-        if r_length <= 0.0:
-            raise ValueError("the parameter's edge lies outside the beam's field")
-        self._scale = r_length / (4.0 * half[0] * half[1])
+        geometry = _fan_edge_geometry(beam, self._origin, self._axes, device, parameter.pair)
+        self._z_mid = geometry.z_mid
+        self._q_axis = geometry.q_axis
+        self._field = geometry.field
+        self._r_range = geometry.r_range
+        self._scale = geometry.scale
 
         isolated = isolated_block(stack, parameter)
         self._block = isolated.devices[0]
@@ -1013,9 +1425,8 @@ class FanEdgeDerivativeSource(Source):
             rest = _strip_restricted(rest, parameter)
         self._other = _transmission_for(rest, cross_sections, beam.max_energy)
         self._jump = isinstance(device, JawPair) and device.focused
-        tip = device.tip_radius if isinstance(device, MLC) else 0.0
-        self._span = tip + (device.z_bottom - device.z_top) + 1.0
-        self._r_c = 0.5 * (self._r_range[0] + self._r_range[1])
+        self._span = geometry.span
+        self._r_c = geometry.r_c
         self._n_table = n_table
         self._defensive = defensive
         self._q0 = self._x
