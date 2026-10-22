@@ -256,3 +256,26 @@ def test_device_rays_are_unbiased_at_the_source(j: int) -> None:
             host_values.mean(),
             sem,
         )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_batch_lanes_are_bit_inert_on_the_edge_route(lanes: int) -> None:
+    """Concurrent batch lanes drain with their own pooled workspace and change nothing.
+
+    The sequential lane resources carry no pinned staging element, so a drain that is
+    handed one in place of the workspace falls back to a throwaway workspace and
+    passes unnoticed; a lane's staging element is a real array, which that drain
+    cannot use. Pinning bit-identity with lanes exercises the lane route end to end.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    from pyradmc.backends.warp.engine import WarpEngine
+
+    engine = WarpEngine(grid=_grid(), cross_sections=_xs(), device="cuda:0")
+    kwargs = dict(n_histories_per_beamlet=2_000, seed=SEED, **KWARGS)
+    source = EdgeGradientBeamletSource(_edges())
+    want = engine.run_beamlet_contraction(source, _weights(), **kwargs)
+    got = engine.run_beamlet_contraction(source, _weights(), concurrent_batches=lanes, **kwargs)
+    np.testing.assert_array_equal(got.values, want.values)
+    np.testing.assert_array_equal(got.sigma, want.sigma)
