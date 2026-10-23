@@ -837,6 +837,22 @@ class PathwiseDerivativeSource(Source):
         return out
 
 
+def _tip_tangent_ray(x: float, sign: float, z: float, radius: float) -> tuple[float, float]:
+    """Mid-plane crossing ``q_t`` and depth ``w`` of a rounded tip's tangent focal ray.
+
+    The tip's circle (radius ``R``, centre ``c = x + sign R`` on the mid-plane ``z``)
+    seen from the focal spot: the root of ``z^2 (c - q)^2 = R^2 (q^2 + z^2)`` on the
+    open side, and the depth of the tangent point (the foot of the perpendicular from
+    the centre). Defined whether or not that point lies inside the slab.
+    """
+    c = x + sign * radius
+    root = math.sqrt(z * z + c * c - radius * radius)
+    q_t = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
+    norm = math.hypot(q_t, z)
+    foot = (c * q_t + z * z) / norm
+    return q_t, foot * z / norm
+
+
 def _tip_support_start(
     x: float, sign: float, z: float, radius: float, z_top: float, z_bottom: float
 ) -> float | None:
@@ -847,16 +863,10 @@ def _tip_support_start(
     decision could differ in the last bit (``np.hypot`` and ``math.hypot`` are
     not bit-identical) or its arithmetic is not finite.
     """
-    c = x + sign * radius
-    root = math.sqrt(z * z + c * c - radius * radius)
-    q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
-    # The tangent point: the foot of the perpendicular from the centre.
-    norm = math.hypot(q0, z)
-    foot = (c * q0 + z * z) / norm
-    w_tangent = foot * z / norm
+    q_t, w_tangent = _tip_tangent_ray(x, sign, z, radius)
     if not z_top <= w_tangent <= z_bottom:
         return None
-    return q0
+    return q_t
 
 
 def _support_start(block: JawPair | MLC, x: float, sign: float, z_mid: float) -> float | None:
@@ -904,9 +914,10 @@ def tip_support_starts(
     form applies. Only the tangent-point slab test goes through ``np.hypot``; an
     element whose decision falls within ``_SLAB_DECISION_MARGIN`` of a slab face, or
     whose arithmetic is not finite, is re-decided (or made to raise) by the scalar
-    definition itself. ``closed_form`` is False where the tangent point leaves the
-    slab: those starts need :func:`tip_support_bisection`, and their ``q0`` entry
-    is meaningless.
+    definition itself. The first array is the tangent ray's crossing ``q_t`` for
+    every tip (:func:`_tip_tangent_ray`'s, bit for bit); ``closed_form`` is False
+    where the tangent point leaves the slab, and there the support start is not
+    ``q_t`` but needs :func:`tip_support_bisection`.
     """
     with np.errstate(all="ignore"):
         c = x + sign * radius
@@ -1121,11 +1132,11 @@ class FanEdgeRecord:
     the block's. The proposal itself is built by the consumer — the derivative
     density along the edge's central ray ``r_c`` at ``e_ref`` on ``n_table`` nodes, with
     a ``defensive`` uniform share — so a device can tabulate it in parallel; any
-    consistent proposal is unbiased. ``tangent`` is True when ``q0`` is a rounded
-    tip's tangent ray in closed form (False for a bisected start and for jaws): a
-    generator may then use a tangent-ray closed form near ``q0``, nowhere else. The
-    remaining fields are those of :class:`FanEdgeDerivativeSource`, whose ``_rays``
-    the generator mirrors.
+    consistent proposal is unbiased. ``q_tangent`` is a rounded tip's tangent focal
+    ray (``_tip_tangent_ray``; ``None`` for a jaw): ``q0`` itself when the tangent
+    point lies in the slab, short of a bisected ``q0`` otherwise. A generator may use
+    a tangent-ray closed form near it. The remaining fields are those of
+    :class:`FanEdgeDerivativeSource`, whose ``_rays`` the generator mirrors.
     """
 
     stack: BeamLimitingStack
@@ -1148,7 +1159,7 @@ class FanEdgeRecord:
     spectrum: Spectrum
     cross_sections: CrossSectionSource
     e_max: float
-    tangent: bool = False
+    q_tangent: float | None = None
 
 
 _I32 = NDArray[np.int32]
@@ -1164,8 +1175,10 @@ class FanEdgeColumns:
     ``q_axis``/``scale``/``r_c``/``e_ref``/``defensive`` as named, ``r_lo``/``r_hi``
     the edge's extent along itself, ``u_lo``..``v_hi`` the field at its mid-plane,
     ``b_*`` its isolated block (slab, tip radius, the strip edges of a tip or the
-    retracted-and-moving edges of a jaw, a jaw's focusing); ``tangent`` is 1 where
-    ``q0`` is a rounded tip's closed-form tangent ray. ``segment`` indexes the
+    retracted-and-moving edges of a jaw, a jaw's focusing); ``q_t`` is a rounded
+    tip's tangent ray (``q0`` for a jaw) and ``t_off = sign (q0 - q_t)`` (float64,
+    zero when ``q0`` is the tangent ray, the bisected start's lead otherwise), so
+    ``s^2 + t_off`` is a ray's distance from the tangent ray. ``segment`` indexes the
     distinct stacks, whose devices are concatenated in ``stack`` (rows
     ``seg_lo[s]:seg_hi[s]``, frames in ``seg_origin``/``seg_rot``), and ``device`` is
     the edge's row there. ``table`` is the edge's proposal row (``-1`` for a jump
@@ -1205,7 +1218,8 @@ class FanEdgeColumns:
     b_lo: _F64
     b_hi: _F64
     b_focused: _I32
-    tangent: _I32
+    q_t: _F64
+    t_off: _F64
     n_table: int
     s: _F64
     seg_origin: _F64
@@ -1340,7 +1354,8 @@ def fan_edge_columns(records: Sequence[FanEdgeRecord]) -> FanEdgeColumns:
         b_focused=ints(
             [0 if isinstance(rec.block, MLC) else int(rec.block.focused) for rec in records]
         ),
-        tangent=ints([int(rec.tangent) for rec in records]),
+        q_t=column(lambda r: r.q0 if r.q_tangent is None else r.q_tangent),
+        t_off=column(lambda r: 0.0 if r.q_tangent is None else r.sign * (r.q0 - r.q_tangent)),
         n_table=int(n_table),
         s=np.concatenate(s_rows) if s_rows else np.zeros(1),
         seg_origin=np.concatenate([c.origin for c in compiled]),
@@ -1438,11 +1453,14 @@ class FanEdgeDerivativeSource(Source):
         self._defensive = defensive
         self._q0 = self._x
         self._tables: tuple[_F64, _F64, _F64] | None = None
-        self._tangent = False
+        self._q_tangent: float | None = None
         if self._jump:
             return
         q0 = _support_start(self._block, self._x, self._sign, self._z_mid)
-        self._tangent = isinstance(self._block, MLC) and q0 is not None
+        if isinstance(self._block, MLC):
+            self._q_tangent = _tip_tangent_ray(
+                self._x, self._sign, self._z_mid, self._block.tip_radius
+            )[0]
         if q0 is None:
             # Support start by bisection on the chord: the first crossing, coming
             # from outside the block, with a chord.
@@ -1515,7 +1533,7 @@ class FanEdgeDerivativeSource(Source):
             spectrum=self._beam.spectrum,
             cross_sections=self._cross_sections,
             e_max=self._beam.max_energy,
-            tangent=self._tangent,
+            q_tangent=self._q_tangent,
         )
 
     def _directions(self, q: _F64, r: _F64) -> tuple[_F64, _F64]:

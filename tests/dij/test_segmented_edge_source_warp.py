@@ -15,6 +15,8 @@ and that the reference engine agrees statistically.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -275,14 +277,15 @@ def test_reference_engine_agrees_statistically() -> None:
     assert_chi2_consistent_batched(ref.values, ref.sigma, 8, device.values, device.sigma, 8)
 
 
-def test_in_kernel_route_is_unbiased_where_the_support_start_is_bisected() -> None:
+@pytest.mark.parametrize("device", DEVICES)
+def test_in_kernel_route_is_unbiased_where_the_support_start_is_bisected(device: str) -> None:
     """Device against host route on two fixture edges: a bisected start, a thin-slab tangent.
 
     The regression test of the near-tangent fix (decisions.md, "Vectorized edge
     sets"): before it, the closed-form near-tangent chord was taken on both edges
-    and they came out at z = +14 and -7.4 at these statistics.
+    and they came out at z = +14 and -7.4 at these statistics (cpu).
     """
-    engine = _engine("cpu")
+    engine = _engine(device)
     segments = _segments()
     picks = [
         (2, EdgeParameter(2, "pos", 1)),  # x = 3.3: support start by bisection
@@ -327,12 +330,16 @@ def test_proposal_routes_give_the_same_tables(monkeypatch) -> None:
 # enters the weight only through exp(-mu l); its edge rate enters linearly).
 CHORD_RTOL = 2.0e-3
 CHORD_ATOL = 2.0e-3  # cm
-# The twin's rate on a ray clipping a slab corner near a circle: its float32 ray-circle
-# quadratic has a discriminant D = 4 h^2 (h the bare-disc half chord) with an absolute
-# rounding error ~ eps b^2 ~ 4 eps t_c^2 (t_c the distance to the tip centre), so h,
-# n.d = h / R and the Hadamard rate n_u / (n.d) carry ~ eps t_c^2 / (2 h^2) relative
-# error. Measured on the bisected edge at up to 2.7x that (cpu and cuda); bound at 4x.
-TWIN_ROUNDINGS = 4.0
+# The twin's rate on a ray through a tip's circle away from the tangent band: its
+# float32 ray-circle quadratic has a discriminant D = b^2 - 4ac = 4 h^2 (h the bare-disc
+# half chord, b ~ 2 t_c with t_c the distance to the tip centre), so h, n.d = h / R and
+# the Hadamard rate n_u / (n.d) carry a relative error k eps t_c^2 / (2 h^2), with k the
+# discriminant's absolute error in units of eps b^2. To first order in the worst case:
+# 2 eps |b|^2 from b's own rounding (three products, two sums) squared, eps b^2 from the
+# square, about 2 eps b^2 from 4ac (|c|^2 ~ b^2 / 4 rounded over its products and sums,
+# then the R^2 subtraction) and eps b^2 from the final subtraction: k ~ 6. Fixed at 8.
+# Measured up to 2.7 (cpu and cuda); the pre-fix error was >= 840x this bound.
+TWIN_ROUNDINGS = 8.0
 
 
 @wp.kernel
@@ -357,19 +364,23 @@ def _block_terms_probe(
 @pytest.mark.parametrize(
     "pick",
     [
-        (2, EdgeParameter(2, "pos", 1)),  # x = 3.3: support start by bisection
+        (2, EdgeParameter(2, "pos", 1)),  # x = 3.3: bisected, start 1.9e-3 past tangent
+        (3, EdgeParameter(2, "neg", 2)),  # x = 2.6: bisected, tangent just outside a face
+        (1, EdgeParameter(2, "pos", 2)),  # x = 4.9: bisected far from tangent: the twin
         (1, EdgeParameter(2, "neg", 1)),  # x = 2.5: tangent point 2.5 mm inside a face
         (0, EdgeParameter(2, "neg", 0)),  # x = 1.5: tangent chord well inside the slab
     ],
-    ids=["bisected", "near-face", "clear"],
+    ids=["bisected", "bisected-at-face", "bisected-far", "near-face", "clear"],
 )
-def test_block_terms_follow_the_host_chord_ray_by_ray(device: str, pick, request) -> None:
+def test_block_terms_follow_the_host_chord_ray_by_ray(device: str, pick) -> None:
     """Chord and edge rate of each near-tangent ray against the float64 host geometry.
 
-    The band ``s^2`` in [1e-4, 2e-3) is where the closed-form near-tangent chord may
-    be taken; below it the float32 ``qq`` itself no longer resolves ``q - q0`` to a
-    percent on any edge, which is a statement about the ray, not the chord. The host
-    is evaluated at ``q = qq``, the ray the kernel's closed form describes.
+    Nodes ``s^2`` in [1e-4, 2e-3); below that the float32 ``qq`` itself no longer
+    resolves ``q - q0`` to a percent on any edge, a statement about the ray, not the
+    chord. The host is evaluated at ``q = qq``. Each ray is classified as the kernel
+    classifies it: within ``s^2 + t_off < 2e-3`` of the tangent ray the closed form
+    answers (whole or clipped at a face) and is held to the float32 chord tolerance;
+    beyond it the twin answers, held to its derived rounding bound.
     """
     if device.startswith("cuda") and not wp.is_cuda_available():
         pytest.skip("no CUDA device")
@@ -386,17 +397,134 @@ def test_block_terms_follow_the_host_chord_ray_by_ray(device: str, pick, request
     local, _ = edge._directions(q, r)
     np.testing.assert_allclose(chord, edge._block_chords(q, r), rtol=CHORD_RTOL, atol=CHORD_ATOL)
     host_rate = edge._chord_rates(local)
-    if "bisected" in request.node.callspec.id:
-        # No tangent ray, so the twin answers: bound its float32 rate per ray.
-        z, radius = edge._z_mid, edge._block.tip_radius
-        c = edge._x + edge._sign * radius
-        cu, cw = q / np.hypot(q, z), z / np.hypot(q, z)
-        t_c = c * cu + z * cw
-        half = np.sqrt(radius**2 - (c * cw - z * cu) ** 2)
-        bound = TWIN_ROUNDINGS * 2.0**-24 * t_c**2 / (2.0 * half**2)
-        assert np.all(np.abs(rate / host_rate - 1.0) <= bound), (
-            np.abs(rate / host_rate - 1.0) / bound
-        )
-    else:
-        # A genuine tangent ray: the cancellation-free closed form, whole or clipped.
-        np.testing.assert_allclose(rate, host_rate, rtol=CHORD_RTOL)
+    closed = s.astype(np.float64) ** 2 + edge._sign * (edge._q0 - edge._q_tangent) < 2.0e-3
+    np.testing.assert_allclose(rate[closed], host_rate[closed], rtol=CHORD_RTOL)
+    z, radius = edge._z_mid, edge._block.tip_radius
+    c = edge._x + edge._sign * radius
+    cu, cw = q / np.hypot(q, z), z / np.hypot(q, z)
+    t_c = c * cu + z * cw
+    half = np.sqrt(radius**2 - (c * cw - z * cu) ** 2)
+    bound = TWIN_ROUNDINGS * 2.0**-24 * t_c**2 / (2.0 * half**2)
+    error = np.abs(rate / host_rate - 1.0)
+    assert np.all(error[~closed] <= bound[~closed]), (error / bound)[~closed]
+
+
+# -- integrated derivative mass, kernel against float64 host (deterministic) -------------
+
+MU_PROBE = 0.5  # 1/cm: one fixed attenuation, so the integrand tests chord and rate only
+MASS_RTOL = 1.0e-3  # see test_derivative_mass_matches_the_host_quadrature
+N_NODES = 3_000
+
+
+@wp.kernel
+def _block_terms_sweep(
+    es: aperture.EdgeSet, s_in: wp.array2d(dtype=float), out: wp.array3d(dtype=float)
+):
+    """Edge ``j``'s ray at its node ``s_in[j, i]``, built as the generator builds it."""
+    j, i = wp.tid()
+    s = s_in[j, i]
+    qq = es.q0[j] + es.sign[j] * s * s
+    lu = qq
+    lv = es.r_c[j]
+    if es.q_axis[j] == 1:
+        lu = es.r_c[j]
+        lv = qq
+    zm = es.z_mid[j]
+    inv = 1.0 / wp.sqrt(lu * lu + lv * lv + zm * zm)
+    l_block, rate, _l_rest = aperture._block_terms(es, j, qq, s, lu * inv, lv * inv, zm * inv)
+    out[j, i, 0] = l_block
+    out[j, i, 1] = rate
+
+
+def _mass_ratios(edges, device: str) -> np.ndarray:
+    """``int mu exp(-mu l) |dl/dx| 2s ds`` over the proposal's s range, kernel / host.
+
+    The same float32 nodes on both sides (dense toward the support start), the host
+    in float64 at ``q = q0 + sign s^2``: quadrature error is common to both, so the
+    ratio measures the kernel's chord and rate alone.
+    """
+    es, _ = aperture.upload_edge_set(EdgeGradientBeamletSource(list(edges)), device)
+    s32 = np.array(
+        [np.concatenate([[0.0], np.geomspace(1e-7, np.sqrt(e._span), N_NODES)]) for e in edges],
+        dtype=np.float32,
+    )
+    out = wp.zeros((len(edges), N_NODES + 1, 2), dtype=float, device=device)
+    wp.launch(
+        _block_terms_sweep, dim=s32.shape,
+        inputs=[es, wp.array(s32, dtype=float, device=device), out], device=device,
+    )  # fmt: skip
+    device_terms = out.numpy().astype(np.float64)
+    ratios = []
+    for j, edge in enumerate(edges):
+        s = s32[j].astype(np.float64)
+        q = edge._q0 + edge._sign * s**2
+        r = np.full(len(q), edge._r_c)
+        local, _ = edge._directions(q, r)
+
+        def mass(l, rate, s=s):
+            return np.trapezoid(MU_PROBE * np.exp(-MU_PROBE * l) * np.abs(rate) * 2.0 * s, s)
+
+        host = mass(edge._block_chords(q, r), edge._chord_rates(local))
+        ratios.append(mass(device_terms[j, :, 0], device_terms[j, :, 1]) / host)
+    return np.array(ratios)
+
+
+def _tangent_w(x: float, sign: float, z: float, radius: float) -> float:
+    """Depth of a rounded tip's tangent point on the focal ray (the closed form)."""
+    c = x + sign * radius
+    root = math.sqrt(z * z + c * c - radius * radius)
+    q0 = (c * z * z - sign * z * radius * root) / (z * z - radius * radius)
+    norm = math.hypot(q0, z)
+    return (c * q0 + z * z) / norm * z / norm
+
+
+def _face_edge(side: str, outside: float) -> FanEdgeDerivativeSource:
+    """A 20 cm tip whose tangent point sits ``outside`` cm above the slab's top face."""
+    radius, z_bottom = 20.0, 52.0
+    x = 2.0 if side == "neg" else -2.0
+    sign = 1.0 if side == "pos" else -1.0
+    lo, hi = z_bottom - 5.0, z_bottom - 0.01
+    for _ in range(200):  # z_top with the tangent point at z_top - outside
+        mid = 0.5 * (lo + hi)
+        if _tangent_w(x, sign, 0.5 * (mid + z_bottom), radius) > mid - outside:
+            lo = mid
+        else:
+            hi = mid
+    focal = (0.0, 0.0, -100.0)
+    fan = SpectralBeamSource(
+        Spectrum(edges=[1.0, 2.2], weights=[1.0]), focal_point=focal, center=(x, 0.0, 0.0),
+        width_u=8.0, width_v=4.0,
+    )  # fmt: skip
+    mlc = MLC(
+        z_top=0.5 * (lo + hi), z_bottom=z_bottom, leaf_edges_v=(-1.0, 1.0),
+        tips_neg=(x if side == "neg" else -50.0,), tips_pos=(50.0 if side == "neg" else x,),
+        tip_radius=radius, material=WATER, density=5.0, focused_sides=True,
+    )  # fmt: skip
+    stack = BeamLimitingStack(frame=BeamFrame(origin=focal), devices=(mlc,))
+    return FanEdgeDerivativeSource(fan, stack, XS, EdgeParameter(0, side, 0))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_derivative_mass_matches_the_host_quadrature(device: str) -> None:
+    """Every smooth fixture edge, and a tangent point swept across a slab face.
+
+    Deterministic: one quadrature, kernel chord and rate against float64 on the same
+    nodes. With the fix every ratio is within 2.5e-4 of 1 on cpu and cuda (measured
+    2026-10-23). A near-tangent ray handed to the twin drops or skews the sliver that
+    carries a quarter of the mass: the tangent-flag gate (the 2026-10-23 review
+    finding, tangent point 1e-5..1e-2 cm outside a face) left the ratio 0.2-3.1 %
+    off, the original ``s^2``-only gate 21-35 %. MASS_RTOL sits between, 4x above
+    the fixed route and 2x below the smallest defect.
+    """
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    edges = [e for e in _per_edge(_segments(), _expected_parameters(4)) if not e._jump]
+    sweep = [
+        _face_edge(side, outside)
+        for side in ("neg", "pos")
+        for outside in (-1e-3, 0.0, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
+    ]
+    for label, group in (("fixture", edges), ("face sweep", sweep)):
+        ratios = _mass_ratios(group, device)
+        bad = np.flatnonzero(np.abs(ratios - 1.0) > MASS_RTOL)
+        assert bad.size == 0, (label, bad.tolist(), ratios[bad].tolist())

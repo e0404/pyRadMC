@@ -335,3 +335,24 @@ def test_vectorized_support_starts_equal_the_scalar_definition() -> None:
     assert closed.tolist() == [w is not None for w in want]
     assert 0 < closed.sum() < n
     np.testing.assert_array_equal(got[closed], np.array([w for w in want if w is not None]))
+
+
+def test_layout_cache_keeps_each_sources_cross_sections() -> None:
+    """Two segmented fans sharing fan, template and segment count, different data.
+
+    The position-free layout is memoised by fan and template; the cross-section
+    source is not part of it and must come from each source's own segments.
+    """
+    first = _segments()
+    other = AnalyticCrossSections()
+    second = SegmentedFanSource(
+        first.fan,
+        first.template,
+        other,
+        jaw_neg=JAW_NEG,
+        jaw_pos=JAW_POS,
+        tips_neg=TIPS_NEG,
+        tips_pos=TIPS_POS,
+    )
+    assert SegmentedEdgeSource(first).device_columns().cross_sections is XS
+    assert SegmentedEdgeSource(second).device_columns().cross_sections is other

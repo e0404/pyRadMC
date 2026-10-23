@@ -72,9 +72,11 @@ mlc_tip_edge_derivative = _p.mlc_tip_edge_derivative
 # aperture-gradient sources): same nodes, same interpolation.
 _E_MIN = 0.010
 _N_MU = 512
-# Below this s^2 (cm) a rounded tip's chord takes the closed-form near-tangent path:
-# the bare disc chord, whose half-length (< 0.2 cm here) keeps it inside the slab
-# and clear of the leaf body; above it the twins' float32 error is below 3e-4.
+# Below this distance from a rounded tip's tangent ray (s_t^2 = |q - q_t|, cm) the
+# chord takes the closed-form near-tangent path (_block_terms: the disc chord, clipped
+# where a slab face cuts it). Above it the twin answers: just past 2e-3 in the DAO
+# regime its float32 error is 3-7e-3 relative in the rate and up to 2.5e-3 cm in the
+# chord, unbiased (derivative-mass ratio 0.9998, measured 2026-10-23).
 _NEAR_TANGENT_S2 = wp.constant(2.0e-3)
 
 
@@ -109,7 +111,8 @@ class EdgeSet:
     b_lo: wp.array(dtype=float)
     b_hi: wp.array(dtype=float)
     b_focused: wp.array(dtype=wp.int32)
-    tangent: wp.array(dtype=wp.int32)
+    q_t: wp.array(dtype=float)
+    t_off: wp.array(dtype=float)
     s: wp.array(dtype=float)
     cdf: wp.array(dtype=float)
     cell: wp.array(dtype=float)
@@ -173,12 +176,11 @@ def _log_mu_rows(columns: FanEdgeColumns) -> np.ndarray:
 
 
 _EDGE_INTS = (
-    "kind", "segment", "device", "q_axis", "table", "s_row", "b_focused", "tangent", "seg_lo",
-    "seg_hi",
+    "kind", "segment", "device", "q_axis", "table", "s_row", "b_focused", "seg_lo", "seg_hi",
 )  # fmt: skip
 _EDGE_FLOATS = (
     "sign", "x", "q0", "z_mid", "r_lo", "r_hi", "u_lo", "u_hi", "v_lo", "v_hi", "scale", "r_c",
-    "e_ref", "defensive", "b_z_top", "b_z_bottom", "b_radius", "b_lo", "b_hi", "s",
+    "e_ref", "defensive", "b_z_top", "b_z_bottom", "b_radius", "b_lo", "b_hi", "q_t", "t_off", "s",
     "seg_origin", "seg_rot",
 )  # fmt: skip
 _STACK_INTS = (
@@ -307,20 +309,23 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
     ``l_block``/``rate`` are the chord and its edge derivative that the weight uses;
     ``l_rest`` is the twin's chord, which the stack's optical depth also contains,
     so ``tau_stack - mu l_rest`` is the rest of the stack exactly. Near a rounded
-    tip's tangent ray (``s^2 < _NEAR_TANGENT_S2``) the twin's float32 circle test
-    cancels (``|p - c|^2 - R^2 ~ 1e-5`` against an ulp of 8e-6 at ``R = 8`` cm) and
-    loses the rays carrying the largest weights; there the gap between ray and
-    circle factorizes without cancellation,
+    tip's tangent ray ``q_t`` the twin's float32 circle test cancels
+    (``|p - c|^2 - R^2 ~ 1e-5`` against an ulp of 8e-6 at ``R = 8`` cm) and loses
+    the rays carrying the largest weights. There the gap between ray and circle
+    factorizes without cancellation, in the ray's distance from the tangent ray
+    ``s_t^2 = |q - q_t| = s^2 + t_off`` (``t_off = sign (q0 - q_t)``, float64 on the
+    host: zero when ``q0`` is the tangent ray, the lead of a bisected start whose
+    tangent point lies outside the slab),
 
-        g = s^2 (z + sign R (q + q0) / (A + A0)) / A,   A = sqrt(q^2 + z^2),
+        g = s_t^2 (z + sign R (q + q_t) / (A + A_t)) / A,   A = sqrt(q^2 + z^2),
 
-    and the chord is the bare disc chord, so chord and rate are closed-form: exact,
-    not an expansion. That holds only where both premises do, so the branch is taken
-    only there and the twin answers everywhere else:
+    and the chord is the disc chord, so chord and rate are closed-form: exact, not an
+    expansion. The branch is taken for ``s_t^2 < _NEAR_TANGENT_S2`` on every rounded
+    tip, whether its support start is the tangent ray or a bisected one: a tangent
+    point just outside a face makes the corner ray nearly tangent, and the twin would
+    cancel there exactly as at a tangent start (0.4-3 % of the derivative mass,
+    measured, 2026-10-23 review). Then:
 
-    - ``q0`` is the tangent ray (``tangent[j]``, decided on the host in float64): a
-      support start found by bisection, where the tangent point leaves the slab, is
-      a ray clipping a slab corner, and the formula's gap means nothing there;
     - the bare disc chord lies inside the slab, checked per ray: both chord ends
       ``(t_c -+ half) cw`` within ``[z_top, z_bottom]``, with ``t_c`` the projection
       of the tip centre on the ray in the ``(u, w)`` plane. Where a face cuts it, the
@@ -329,9 +334,11 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
       genuine tangent near a face keeps the cancellation-free form. The bare chord
       and its rate were up to 1.9x and 2x too large there (measured).
 
-    Until 2026-10-22 the branch was taken on ``s^2`` alone, which biased those edges
-    by 15-30 % (z up to 14 against the host route; decisions.md, "Vectorized edge
-    sets"). Inside the slab the closed form is unchanged, bit for bit.
+    Until 2026-10-22 the branch was taken on ``s^2`` alone with ``q0`` as the tangent
+    ray, which biased bisected starts and face-cut chords by 15-30 % (z up to 14
+    against the host route; decisions.md, "Vectorized edge sets"). Where ``q0`` is
+    the tangent ray and the chord lies in the slab, the closed form is unchanged, bit
+    for bit (``t_off`` is zero and ``q_t`` is ``q0``).
     """
     kind = es.kind[j]
     sign = es.sign[j]
@@ -351,12 +358,14 @@ def _block_terms(es: EdgeSet, j: int, qq: float, s: float, du: float, dv: float,
         # subtracting the same float32 value keeps T_rest exact either way.
         l_rest = l_block
         closed = int(0)  # noqa: UP018, RUF046 -- Warp needs the constructor to declare a mutated var
-        if es.tangent[j] != 0 and s * s < _NEAR_TANGENT_S2:
+        s_t2 = s * s + es.t_off[j]  # the ray's distance from the tangent ray, squared s
+        if s_t2 < _NEAR_TANGENT_S2:
             # The closed-form near-tangent chord (see the docstring).
             radius = es.b_radius[j]
+            q_t = es.q_t[j]
             a_q = wp.sqrt(qq * qq + zm * zm)
-            a_0 = wp.sqrt(es.q0[j] * es.q0[j] + zm * zm)
-            gap = s * s * (zm + sign * radius * (qq + es.q0[j]) / (a_q + a_0)) / a_q
+            a_0 = wp.sqrt(q_t * q_t + zm * zm)
+            gap = s_t2 * (zm + sign * radius * (qq + q_t) / (a_q + a_0)) / a_q
             gap = wp.max(gap, 0.0)
             half = wp.sqrt(gap * (2.0 * radius - gap))
             to_3d = 1.0 / wp.sqrt(du * du + dw * dw)

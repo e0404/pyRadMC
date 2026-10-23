@@ -275,7 +275,6 @@ def _layout(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int
         seg_lo=seg_lo,
         seg_hi=(seg_lo + np.int32(n_devices)).astype(np.int32),
         spectrum=spectrum,
-        cross_sections=segments.cross_sections,
         e_max=segments.fan.max_energy,
     )
     step = np.arange(n_segments, dtype=np.int32)[:, None]
@@ -507,7 +506,7 @@ class SegmentedEdgeSource(BeamletSource):
         # Support starts: a focused jaw is crossed end-on at x; a straight face from
         # its far corner; a rounded tip from the tangent ray, else by bisection.
         q0 = x.copy()
-        tangent = np.zeros(x.shape[0], dtype=np.int32)
+        tangent_q = None
         k = layout.straight
         if k.size:
             w_far = np.where(sign[k] * x[k] >= 0.0, z_bottom[k], z_top[k])
@@ -518,13 +517,18 @@ class SegmentedEdgeSource(BeamletSource):
                 x[k], sign[k], z_mid[k], radius[k], z_top[k], z_bottom[k]
             )
             q0[k] = start
-            tangent[k] = closed
+            tangent_q = start.copy()
             b = k[~closed]
             if b.size:
                 q0[b] = tip_support_bisection(
                     x[b], sign[b], layout.span[b], static["r_c"][b], z_top[b], z_bottom[b],
                     radius[b], layout.strip_lo[b], layout.strip_hi[b],
                 )  # fmt: skip
+
+        # The tangent ray of every rounded tip (q0 itself unless the start was bisected).
+        q_t = q0.copy()
+        if tangent_q is not None:
+            q_t[layout.tips] = tangent_q
 
         # The isolated block: a tip's strip; a jaw's moving edge and the retracted one.
         tip = static["kind"] == 0
@@ -544,6 +548,8 @@ class SegmentedEdgeSource(BeamletSource):
             defensive=np.full(x.shape[0], self._defensive, dtype=np.float64),
             b_lo=np.asarray(b_lo, dtype=np.float64),
             b_hi=np.asarray(b_hi, dtype=np.float64),
-            tangent=tangent,
+            q_t=q_t,
+            t_off=sign * (q0 - q_t),
+            cross_sections=segments.cross_sections,
             stack=CompiledStack(**stack),
         )
