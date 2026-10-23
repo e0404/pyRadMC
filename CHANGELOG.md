@@ -90,12 +90,11 @@ without a field, so results are not byte-identical to the previous release.
   segmented, plan, edge-gradient, electron-primary, 1.5 T, dose-to-water, KERMA,
   tabulated and batch-lane routes compared exactly before and after). Measured in
   docs/decisions.md ("DAO gradient consistency").
-- **Warp rounds negative deposits to nearest.** The fixed-point deposit truncated a
-  negative amount toward zero (up to one 1e-9 MeV quantum per deposit); it now rounds
-  to nearest, as the escaped ledger already did. This one moves positive-weight results
-  with electrons by at most 4e-9 relative: positive-weight electron transport also files
-  a few negative float32 residues, which now round differently. KERMA runs and the
-  reference engine are unchanged.
+  Not changed, considered and rejected: the Warp fixed-point deposit still truncates a
+  negative amount toward zero (a bias under one 1e-9 MeV quantum per negative deposit).
+  Rounding it to nearest moved positive-weight results with electrons (1-85 of 2304
+  voxels per dose map, by at most 4e-9 relative, because positive-weight transport files
+  small negative float32 residues) and so broke the bit-identity the fix is held to.
 - Magnetic field samples are copied into read-only storage, preventing caller-array
   mutations from changing validated fields or invalidating device-map provenance.
   Infinite sample spacing is rejected, and uniform-field provenance retains the full
