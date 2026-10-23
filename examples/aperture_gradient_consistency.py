@@ -19,7 +19,7 @@ tips are columns of one correlated ``run_dij``, so rays and transport draws coin
 and only the transmission weights differ. Each edge's finite difference runs on the
 fan narrowed to the edge's leaf strip and blocked side and is scaled by the area
 ratio: every other ray gives bit-identical columns under common random numbers, so
-this is exact and only saves histories. Two adjoints: the demo objective's
+this is exact in expectation and only saves histories. Two adjoints: the demo objective's
 ``dL/dD`` at its initial plan (``real``) and ``a = 1`` (integral dose: opening a leaf
 raises it, so the sign is obvious).
 
@@ -38,10 +38,11 @@ histories lost their electrons' continuous-loss deposits
 
 Needs a CUDA device and the EPICS libraries (cached or downloadable)::
 
-    python examples/aperture_gradient_consistency.py [--quick]
+    python examples/aperture_gradient_consistency.py [--study]
 
-About 7 minutes on an RTX 4070 laptop GPU at the defaults (the table of the decision
-record); ``--quick`` about a minute at a quarter of the precision. Renders
+About a minute on an RTX 4070 laptop GPU at the defaults (12 replicate seeds x 1e6
+histories per finite-difference column, 1e6 per edge); ``--study`` reproduces the table
+of the decision record (40 x 4e6 and 4e6 per edge, about 7 minutes). Renders
 ``aperture_gradient_consistency.png`` beside this script.
 """
 
@@ -170,14 +171,16 @@ def adjoints(engine, xs, spectrum, grid, tips, weights) -> dict[str, np.ndarray]
 def main() -> None:
     """Measure, print the table and the h study, render the figure."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--replicates", type=int, default=40, help="FD replicate seeds")
-    parser.add_argument("--fd-histories", type=int, default=4_000_000, help="per column")
-    parser.add_argument("--edge-histories", type=int, default=4_000_000, help="per edge")
+    parser.add_argument("--replicates", type=int, default=12, help="FD replicate seeds")
+    parser.add_argument("--fd-histories", type=int, default=1_000_000, help="per column")
+    parser.add_argument("--edge-histories", type=int, default=1_000_000, help="per edge")
     parser.add_argument("--edge-batches", type=int, default=40)
-    parser.add_argument("--quick", action="store_true", help="12 x 1e6 FD, 1e6 per edge")
+    parser.add_argument(
+        "--study", action="store_true", help="the decision record's 40 x 4e6 FD, 4e6 per edge"
+    )
     args = parser.parse_args()
-    if args.quick:
-        args.replicates, args.fd_histories, args.edge_histories = 12, 1_000_000, 1_000_000
+    if args.study:
+        args.replicates, args.fd_histories, args.edge_histories = 40, 4_000_000, 4_000_000
 
     from pyradmc.backends.warp.engine import WarpEngine
     from pyradmc.data.tabulated.build import download_library
