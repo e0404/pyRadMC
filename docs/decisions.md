@@ -995,47 +995,82 @@ The fix brings the device route back to its host oracle without giving up the
 branch's purpose, which is to avoid the float32 cancellation of the twin's circle test
 at a genuine tangent:
 
-- **A host flag.** A new `tangent` column, decided on the host in float64, marks
-  edges whose `q0` is a closed-form tangent ray (`FanEdgeRecord.tangent`, from both
-  builders).
-- **The branch condition.** The closed form is taken only on such edges.
+- **The tangent ray, always.** Every rounded tip carries its closed-form tangent ray
+  `q_t` (defined whether or not the tangent point lies in the slab) and
+  `t_off = sign (q0 - q_t)`, both from the host in float64. `t_off` is zero when `q0`
+  is the tangent ray and is a bisected start's lead otherwise (`FanEdgeRecord.q_tangent`,
+  from both builders).
+- **The branch condition.** The closed form is taken on a ray's distance from the
+  tangent ray, `s_t^2 = s^2 + t_off < 2e-3`, with `q_t` in the gap formula. For a
+  tangent start this is the old `s^2 < 2e-3` and the old arithmetic, bit for bit.
 - **Inside the slab.** Where the bare disc chord lies inside the slab, checked per ray
   from the tip centre's projection `t_c` on the ray, the closed form is unchanged.
 - **Cut by a face.** Where a face cuts the chord, it is clipped there in closed form.
   A clipped end does not move with the edge; an open one moves at `cu +- dhalf/dx`.
-- **Otherwise the twin.** A bisected edge goes to the twin, which is
-  cancellation-free there.
+  Both faces may cut it, and a chord wholly outside the slab gives zero.
+- **The twin only away from the tangent ray.** Bisected starts far from it
+  (`t_off >= 2e-3`) and every ray beyond the band take the twin.
+
+A first version gated on a host flag ("`q0` is the tangent ray") and sent every
+bisected start to the twin. An independent review found the gap in it (2026-10-23):
+a tangent point just *outside* a face makes the bisected corner ray almost tangent,
+and the twin cancels exactly as at a tangent start. Integrated derivative mass,
+device against host: 0.986 (cpu) / 1.031 (cuda) at 1e-4 cm outside, about 22 000 of
+40 000 rays dropped on cpu, and a gradient jump as the flag flipped over ~0.08 mm of
+leaf travel. Gating on the distance from `q_t` closes it: across a sweep from 1e-3 cm
+inside to 1e-1 cm outside a face, and on every fixture edge, the mass ratio is within
+2.5e-4 on both devices.
 
 After the fix all 36 resolved edges agree with the host route: max |z| 2.69, on a
-straight-jaw edge the fix does not touch (2.69 before too), and mean z^2 1.50. The
-edges that were biased, before -> after:
+straight-jaw edge the fix does not touch (2.69 before too), and mean z^2 1.49. The
+edges that were biased, before -> after (16 000 histories per edge, which cannot
+resolve the review finding's 0.2-3 % mass effects; the quadrature test below does):
 
 | edge | z before | z after |
 |---|---|---|
 | bisected, x = 3.3 | +13.97 | +0.95 |
-| bisected, x = 3.0 (closed pair) | -7.92 / +8.74 | -0.68 / -1.43 |
+| bisected, x = 3.0 (closed pair) | -7.92 / +8.74 | -0.69 / -1.42 |
 | bisected, x = 3.1 / 3.9 | -8.68 / +9.67 | +0.67 / -2.42 |
-| bisected, x = 2.7 (closed pair) | -6.24 / +7.45 | +1.12 / +0.60 |
+| bisected, x = 2.7 (closed pair) | -6.24 / +7.45 | +1.09 / +0.62 |
 | near-face tangent, x = 2.5 (closed pair) | -7.38 / +3.00 | -0.62 / -1.03 |
 
-The former xfail now passes. The per-ray tests run on cpu and cuda against the
-float64 host chord and rate in the band `s^2` in [1e-4, 2e-3):
+The former xfail now passes, on cpu and cuda. The per-ray tests run on cpu and cuda
+against the float64 host chord and rate in the band `s^2` in [1e-4, 2e-3), each ray
+classified as the kernel classifies it:
 
-- **Near-face and clear tangent edges** (the closed form, whole or clipped): within
-  the repo's float32 chord tolerance of 2e-3. Measured: rate at most 4.9e-4 and
-  1.2e-4.
-- **The bisected edge** (the twin): within a bound derived from the twin's arithmetic.
-  Its ray-circle discriminant `D = 4 h^2` carries a rounding error of about
-  `eps b^2 ~ 4 eps t_c^2`, so the rate carries about `eps t_c^2 / (2 h^2)`. The test
-  allows 4x that; measured at most 2.7x (about 2e-3).
+- **Closed-form rays** (whole or clipped): within the repo's float32 chord tolerance of
+  2e-3. Measured up to ~1e-3 in rate across the reviewer's geometries (4.9e-4 on the
+  near-face fixture edge).
+- **Twin rays:** within a bound derived from the twin's arithmetic. Its ray-circle
+  discriminant `D = 4 h^2` carries a rounding error of `k eps b^2` (`b ~ 2 t_c`), so
+  the rate carries `k eps t_c^2 / (2 h^2)`. A first-order worst-case count of the
+  roundings in `b^2 - 4ac` gives `k ~ 6`; the test uses 8. Measured at most 2.7; the
+  pre-fix error is at least 840x the bound.
 
 The same model predicts up to 1.9e-2 for the twin on the near-face tangent. That is
 the cancellation the closed form avoids.
 
+A deterministic quadrature test integrates `mu exp(-mu l) |dl/dx|` over the proposal
+range, kernel against float64 host on the same nodes. It runs on every smooth fixture
+edge and the face sweep, on cpu and cuda, and accepts a ratio within 1e-3 of 1:
+
+| gate | worst mass ratio | verdict |
+|---|---|---|
+| fixed | within 2.5e-4 of 1 | passes |
+| tangent-flag gate | 0.9964 (fixture), 0.986-1.031 (sweep) | fails |
+| original `s^2`-only gate | up to 1.34 | fails |
+
 Every snapshot stayed bit-identical, so no edge where the closed form held moved.
 That covers the 256-array snapshot (proposal tables and contractions, cpu and cuda)
 and the DAO example's own geometry (tungsten, 400 edges, proposal tables and
-contractions, both sampling modes, cpu and cuda) before and after the fix.
+contractions, both sampling modes, cpu and cuda), against both the pre-fix code and
+the tangent-flag gate.
+
+The same review found a cache bug, fixed with a test. The layout memo of
+`SegmentedEdgeSource` is keyed on fan, template, selection and segment count, but it
+also stored the cross-section source. A second segmented fan sharing those but with
+other cross sections would have uploaded the first one's mu rows. The cross sections
+now come from each source's own segments.
 
 **The reference check and its power.** The reference engine was run against the
 in-kernel route in the DAO regime: two segments of a focused jaw over a 6 cm two-pair
