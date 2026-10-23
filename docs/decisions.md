@@ -1608,6 +1608,49 @@ edge contraction per angle.
 - Not modelled: leaf-speed and MU-rate constraints between control points, couch and
   collimator rotation, more than one aperture per angle.
 
+## Arc edge sets, 2026-10-23
+
+**The edge-gradient source takes the arc too.** After the arc source landed on develop
+(next section), `SegmentedEdgeSource` lists the edges of a `SegmentedFanSource` whose
+segments carry their own fan and frame. The field-dependent columns (edge extent,
+mid-plane field, `L_r / A`, central ray) are evaluated once per distinct (fan, frame)
+pair and laid out per segment; each segment's origin and rotation come from its own
+frame; the layout cache is keyed on every fan and frame. The in-kernel generator was
+unchanged: it already read a per-segment origin and rotation, previously filled by
+tiling the template frame.
+
+- **Exact against the per-edge route** on an arc with a turned collimator, a
+  non-coplanar beam and per-fan off-axis fields: every host column equal in float64,
+  every uploaded device array and the contraction (values, sigma, energy books)
+  bit-identical on cpu and cuda, correlated and independent. The single-fan path is
+  unchanged (its existing pins pass).
+- **Statistical oracle: the host sampler, not the reference engine.** Device against
+  the reference engine at 800 histories per edge failed an unmutated run on 2 of 3
+  seeds while 0.25 and 0.5 degree frame tilts passed: edge-derivative weights are
+  heavy-tailed, and 100 histories per batch give skewed batch means. The test instead
+  compares the in-kernel rays with a subclass's Warp host route (each edge's
+  `FanEdgeDerivativeSource` sampling, which the reference engine also emits; same
+  transport), 8000 histories per edge on each side, cpu, about 1 s. Calibration 3/3
+  seed pairs pass on cpu and cuda (chi2/k 0.96-1.76); every frame mutant fails:
+
+  | mutant (in-kernel columns only) | chi2/k, cpu 8k | chi2/k, cuda 40k |
+  |---|---|---|
+  | none (3 seed pairs) | 0.96-1.76, pass | 1.16-1.69, pass |
+  | segment 0's frame everywhere (the pre-port behaviour) | 74.8 | 426 |
+  | frames of segments 1 and 2 swapped | 113 | 613 |
+  | segment 2 tilted 0.5 deg | 10.6 | 51.8 |
+  | segment 2 tilted 0.25 deg | 3.59 | 13.6 |
+  | segment 1 tilted 0.5 deg | 21.0 | 62.7 |
+  | segment 1 focal spot moved 2 mm in y | 6.76 | 12.2 |
+
+- **The VMAT demonstrator now runs one arc source:** forward one `run_dij` (the angles
+  as columns), gradient one edge contraction, so two launches per iteration instead of
+  72. At the defaults, GPU at 2535 MHz without throttle: 0.10 s per iteration (forward
+  0.08 s, gradient 0.02 s) against 0.29 s; re-scored loss 0.0370 -> 0.0066 (2e6
+  histories per angle), as with per-angle sources (0.037 -> 0.0067). The forward is
+  now correlated across angles (same uniforms through each angle's fan), which is
+  unbiased; the evaluation doses are too.
+
 ## Arcs in one launch, 2026-10-23
 
 **A VMAT arc's control points are the segments of one source.** The arc demonstrator

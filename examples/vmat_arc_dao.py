@@ -6,13 +6,15 @@ gantry angle is one control point: a 6 MV fan through a tungsten MLC with a sing
 aperture and an MU weight. Every iteration computes, entirely by Monte Carlo on the
 GPU,
 
-- **forward** — each angle's dose per fan history, one
-  :class:`~pyradmc.geometry.segments.SegmentedFanSource` plan run per angle (the MLC
-  transmission evaluated in-kernel), summed with the MU weights;
-- **gradient** — the objective's derivative with respect to every leaf tip, one
-  :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_beamlet_contraction` over a
-  :class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource` per angle; the MU
-  weights' gradient is the adjoint's dot product with each angle's dose;
+- **forward** — each angle's dose per fan history as the columns of one
+  :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_dij` over a single
+  :class:`~pyradmc.geometry.segments.SegmentedFanSource` whose segments are the
+  angles, each with its own fan and beam frame (the MLC transmission evaluated
+  in-kernel), summed with the MU weights;
+- **gradient** — the objective's derivative with respect to every leaf tip of the
+  arc, one :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_beamlet_contraction`
+  over a :class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource` of that source;
+  the MU weights' gradient is the adjoint's dot product with each angle's dose;
 
 then one projected Adam step on all tips and weights. The apertures start from the
 beam's-eye-view projection of the target. By default the OAR's projection is cut out
@@ -33,10 +35,10 @@ around a cylindrical OAR in the transverse (x, z) plane, 4 cm long in y (after t
 TG-119 C-shape); electrons transported. Leaves travel in the rotation plane, 5 mm wide
 at the isocentre along the gantry axis.
 
-The arc costs two engine launches per angle, since one segmented source holds one fan:
-at the default 36 angles that is 72 launches and about 0.29 s per iteration on an RTX
-4070 laptop GPU (forward ~0.16 s, gradient ~0.13 s), i.e. about 4 ms per launch, so
-per-launch overhead rather than transport sets the time; the example reports it.
+The whole arc costs two engine launches per iteration, whatever the number of angles:
+at the default 36 angles about 0.10 s on an RTX 4070 laptop GPU (forward ~0.08 s,
+gradient ~0.02 s), against 0.29 s with one source and two launches per angle; the
+example reports it.
 Renders ``vmat_arc_dao.png`` and ``vmat_arc_dao.gif`` beside this script.
 Needs a CUDA device and the EPICS libraries (cached or downloadable)::
 
@@ -225,35 +227,38 @@ class ArcPlan:
         self.structures = structures
         self.prescription = 1.0
         self.seed = 1
-        self.sources = [
-            SegmentedFanSource(
-                make_fan(spectrum, angle), make_stack(angle, tips[a]), xs,
-                tips_neg=tips[a, None, :, 0], tips_pos=tips[a, None, :, 1],
-            )
-            for a, angle in enumerate(angles)
-        ]  # fmt: skip
+        # One source for the whole arc: segment a is angle a, with its own fan and frame.
+        self.source = SegmentedFanSource(
+            [make_fan(spectrum, angle) for angle in angles],
+            make_stack(angles[0], tips[0]),
+            xs,
+            frames=[make_stack(angle, tips[a]).frame for a, angle in enumerate(angles)],
+            tips_neg=tips[..., 0],
+            tips_pos=tips[..., 1],
+        )
 
     def _seed(self) -> int:
         self.seed += 1
         return self.seed
 
     def set_tips(self, tips: np.ndarray) -> None:
-        """Re-target every angle's source to new tips (arrays only, no MLC objects)."""
-        self.sources = [
-            source.with_settings(tips_neg=tips[a, None, :, 0], tips_pos=tips[a, None, :, 1])
-            for a, source in enumerate(self.sources)
-        ]
+        """Re-target the arc to new tips (arrays only, no MLC objects)."""
+        self.source = self.source.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1])
 
     def angle_doses(self, n_per_angle: int) -> np.ndarray:
-        """Dose per fan history of every angle, ``(n_angles, *grid)``: one run each."""
-        return np.stack(
-            [
-                self.engine.run(
-                    source.plan([1.0]), n_histories=n_per_angle, n_batches=2, seed=self._seed()
-                ).dose
-                for source in self.sources
-            ]
+        """Dose per fan history of every angle, ``(n_angles, *grid)``: one segmented Dij.
+
+        Correlated sampling (the default) drives every angle's fan with the same
+        uniforms; no truncation, since every column enters the plan dose.
+        """
+        dij = self.engine.run_dij(
+            self.source,
+            n_histories_per_beamlet=n_per_angle,
+            n_batches=2,
+            seed=self._seed(),
+            truncation=0.0,
         )
+        return np.stack([dij.column_dense(a) for a in range(len(self.angles))])
 
     def objective(self, dose: np.ndarray) -> tuple[float, np.ndarray]:
         """Loss and dL/dD: PTV to prescription, one-sided OAR and normal-tissue limits."""
@@ -270,18 +275,19 @@ class ArcPlan:
         return float(loss) / rx**2, grad
 
     def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int) -> np.ndarray:
-        """dL/d(tip), ``(n_angles, N_PAIRS, 2)``: one edge contraction per angle."""
-        out = np.empty((len(self.angles), N_PAIRS, 2))
-        for a, source in enumerate(self.sources):
-            result = self.engine.run_beamlet_contraction(
-                SegmentedEdgeSource(source),
-                grad_dose,
-                n_histories_per_beamlet=n_per_edge,
-                n_batches=2,
-                seed=self._seed(),
-            )
-            out[a] = weights[a] * result.values.reshape(N_PAIRS, 2)
-        return out
+        """dL/d(tip), ``(n_angles, N_PAIRS, 2)``: one edge contraction for the whole arc.
+
+        The edges are angle-major, then leaf pair, then side (neg, pos): the layout of
+        ``tips``.
+        """
+        result = self.engine.run_beamlet_contraction(
+            SegmentedEdgeSource(self.source),
+            grad_dose,
+            n_histories_per_beamlet=n_per_edge,
+            n_batches=2,
+            seed=self._seed(),
+        )
+        return weights[:, None, None] * result.values.reshape(len(self.angles), N_PAIRS, 2)
 
 
 def optimize(plan: ArcPlan, tips, weights, iterations: int, n_fwd: int, n_edge: int, lr: float):
@@ -512,7 +518,7 @@ def main() -> None:
     print(
         f"median per iteration: forward {np.median(timing[:, 0]):.2f} s, "
         f"gradient {np.median(timing[:, 1]):.2f} s "
-        f"({2 * len(angles)} engine launches)"
+        "(two engine launches)"
     )
     final_tips, final_weights = history[-1][0], history[-1][1]
     plan.set_tips(final_tips)
