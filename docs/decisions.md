@@ -1651,6 +1651,84 @@ tiling the template frame.
   now correlated across angles (same uniforms through each angle's fan), which is
   unbiased; the evaluation doses are too.
 
+## Stochastic optimization of the arc: history schedules and ipax, 2026-10-24
+
+The VMAT demonstrator (36 angles, one arc source, 0.06 s + 0.38 s per million forward
+histories per angle per iteration on the RTX 4070 laptop) optimized at equal optimizer
+wall time, evaluations excluded; every plan scored at one common evaluation seed with
+2e6 histories per angle (an upper bound with a noise floor, comparable across rows);
+three base seeds each. Scripts and data: session scratchpad `stoch/`.
+
+**The step decay, not the history count, held Adam back; with a constant step the
+history count should grow.** True loss, mean (sd):
+
+| projected Adam | 15 s | 30 s | 60 s |
+|---|---|---|---|
+| step 1/sqrt(k), 100k histories (the example) | 0.00719 | 0.00672 | 0.00657 (0.00009) |
+| step 1/sqrt(k), 1M | 0.00727 | 0.00662 | 0.00590 |
+| step 1/sqrt(k), geometric 100k -> 2M (x1.03 per iteration) | 0.00667 | 0.00642 | 0.00604 |
+| step 1/sqrt(k), adaptive norm test (Byrd et al. 2012, theta 0.5) | 0.00731 | 0.00703 | 0.00652 |
+| constant step, 100k | 0.00616 | 0.00597 | 0.00581 |
+| constant step, 1M | 0.00523 | 0.00404 | 0.00370 |
+| constant step, N ~ 100k sqrt(k) (Smith et al. 2018) | 0.00414 | 0.00376 | 0.00347 |
+| **constant step, geometric 100k -> 2M** | **0.00398** | **0.00364** | **0.00346 (0.00008)** |
+
+- With the decaying step every history schedule plateaus at 0.0058-0.0066: the step
+  shrinks before the noise matters. The norm test grows the sample to its 2M cap
+  within ~40 iterations (the forward noise is large against the gradient), so it
+  spends its time on few, expensive iterations.
+- With a constant step, a constant 100k sample stalls in its noise ball (0.0058,
+  no better at 60 s than at 30 s); growing the sample shrinks the ball. Geometric
+  growth leads at every time; the spread over seeds is small (sd 1e-5 at 30 s).
+- Against the example's default this is -47 % true loss at equal time.
+
+**ipax (interior point, L-BFGS, Breedveld line search and mu) on a fixed sample is
+second.** 1M histories per angle: 0.00470 (0.00006) in 31 s; run to convergence
+(about 62 iterations) 0.00452 (0.00012) in 44 s; 2M: 0.00461 (0.00017) in 67 s. More
+histories do not help, because the limit is not the sample. On ipax's own 1M sample,
+Adam's 60 s plan scores 0.00443 against ipax's converged 0.00492, and ipax restarted
+from Adam's plan lowers the sample loss to 0.00399 while the true loss rises from
+0.00336 to 0.00375. ipax converges to the nearest local minimum of a non-convex
+problem; Adam's noisy, momentum-carried steps find a better one; and fitting one
+sample costs ~0.0004 of true loss.
+
+**Retrospective approximation with ipax (Pasupathy 2010) is negative as built.**
+Stages of 15 iterations at 250k, 500k, 1M, 2M, each on a new fixed sample, warm-started
+from the previous stage: 0.00817 (0.00078); x-only warm start 0.00830; initial barrier
+1e-3 or 1e-5 on restart 0.0085-0.0091 (one seed 0.0061); longer stages 0.00585 at
+151 s. Every restart costs the solver its L-BFGS curvature and recentres the barrier:
+the first iterates of a stage jump (true loss 0.0084 -> 0.12 at the 2M switch). A
+warm-startable quasi-Newton memory, or switching samples inside one solve, would be
+needed; not pursued.
+
+**Leaf-speed limits as linear inequalities work in ipax, given a feasible start and a
+small initial barrier.** |tip(a+1) - tip(a)| <= delta per pair and side between
+neighbouring control points (no wrap), 700 rows besides the 360 non-crossing rows:
+
+| limit per 10 deg, at the isocentre | none | 2.0 cm | 1.0 cm | 0.5 cm |
+|---|---|---|---|---|
+| true loss, mean (sd) | 0.00504 (0.00025) | 0.00504 (0.00022) | 0.00521 (0.00004) | 0.00581 (0.00020) |
+
+- Feasible to 0 cm in every run, at the same ~30 s.
+- The example's OAR-avoiding start alternates the open side between neighbouring
+  angles; no leaf-speed limit allows that. Its nearest feasible point (a QP solved by
+  ipax in 0.4-0.7 s, no Monte Carlo) straddles the OAR from every angle (true loss
+  4.6 at 2 cm, OAR mean 2 Rx), and the optimizer then stays in that minimum (0.12).
+  Started infeasibly, the restoration phase ends in the same place (0.13). A start
+  that keeps one side for every angle is as good unconstrained (0.0374: the opposed
+  beams cover the other side) and nearly feasible (0.0367 projected even at 0.5 cm);
+  the rows above start from it.
+- With the default initial barrier (0.1, against an objective scaled to 1 at the
+  start) the projected start, on many constraint faces, was pushed inward and the
+  line search stalled (0.071, 527 forward runs in 27 iterations). mu_init = 1e-3 fixes
+  it; so does projecting onto 0.9 delta (strictly interior), at 1.5x the forward runs.
+- Realistic limits are looser: 2.5 cm/s leaves at 6 deg/s gantry allow ~4 cm per 10
+  degrees. The tight rows stand in for finer control-point spacing.
+
+Adam cannot take these constraints without a projection onto them per iteration (the
+QP above, 0.4-0.7 s, more than an iteration). Untested combination: Adam with a
+growing sample to explore, ipax with the constraints to finish.
+
 ## Arcs in one launch, 2026-10-23
 
 **A VMAT arc's control points are the segments of one source.** The arc demonstrator
