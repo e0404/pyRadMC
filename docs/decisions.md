@@ -1578,3 +1578,32 @@ equal statistics compare fairly across configurations, as in the table above, bu
 absolute terms they are upper bounds. An unbiased estimate needs two independent
 forward runs multiplied term by term, (D1 - Rx)(D2 - Rx), which is exact for the PTV
 term though not for the one-sided terms; not built.
+
+## VMAT arc demonstrator, 2026-10-23
+
+`examples/vmat_arc_dao.py` optimizes a coplanar arc with one aperture per gantry angle
+(default 36 angles at 10 degrees, 10 leaf pairs, 720 edges) on a TG-119-like C-shaped
+PTV around a cylindrical OAR, with the same projected Adam as the fan example. It uses
+only public API: each angle is its own `SegmentedFanSource` (one segment) whose fan and
+beam frame are rotated about the gantry axis, so an iteration is one plan `run` and one
+edge contraction per angle.
+
+- **Cost:** 72 launches per iteration, 0.29 s on a laptop RTX 4070 (forward 0.16 s,
+  gradient 0.13 s), about 4 ms per launch at 100k forward histories per angle and 500
+  per edge. Per-launch overhead, not transport, sets it. One launch for all control
+  points (a source holding several fans, each with its own frame; the edge kernel
+  already takes per-segment frames) is the engine lever that would remove it; not
+  built.
+- **Initialization decides the result (DAO is non-convex).** The plain conformal
+  projection covers the OAR from every angle around a C, and it is a local minimum for
+  the tips: closing a leaf towards the OAR first underdoses the PTV. Gradient descent
+  from it only scaled every MU down (re-scored loss 0.50 -> 0.16, PTV and OAR on the
+  same DVH). Cutting the OAR's projection out of each row and alternating sides between
+  neighbouring angles where the OAR splits a row gives 0.037 -> 0.0067 (2e6 histories
+  per angle), with the OAR traded up from ~0.1 to 0.2-0.5 Rx (unpenalized below 0.5)
+  for PTV homogeneity.
+- One full run showed a sudden 4x slowdown of both forward and gradient from iteration
+  97 on; two later runs with a GPU clock logger did not reproduce it (steady 2.0-2.2
+  GHz, no throttle flag). Treated as an external clock event, not a code effect.
+- Not modelled: leaf-speed and MU-rate constraints between control points, couch and
+  collimator rotation, more than one aperture per angle.
