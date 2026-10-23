@@ -609,31 +609,18 @@ def _deposit(
     books physical quanta, so the energy balance is scoring-mode invariant.
     Under dose-to-medium the host derives deposited energy from ``edep``
     directly and the counter is skipped.
-
-    Rounding is ``floor(x + 0.5)``, round-to-nearest for either sign as in
-    :func:`_escape`, so a negative-weight deposit is not truncated toward zero.
-    For every ``x > -0.5`` quantum it is bit-identical to the former
-    ``int64(x + 0.5)``; positive-weight electron transport also files a few
-    negative float32 residues of tens of quanta, which now round to nearest
-    instead of toward zero (measured: at most 4e-9 relative in any dose or book).
     """
     index = _scoring_index(si, x, y, z)
     if index >= 0:
         quanta = wp.int64(
-            wp.floor(
-                wp.float64(energy) * wp.float64(factor) * wp.float64(_INV_QUANTUM) + wp.float64(0.5)
-            )
+            wp.float64(energy) * wp.float64(factor) * wp.float64(_INV_QUANTUM) + wp.float64(0.5)
         )
         wp.atomic_add(edep, base + index, quanta)
         if dose_to_water != 0:
-            physical = wp.int64(
-                wp.floor(wp.float64(energy) * wp.float64(_INV_QUANTUM) + wp.float64(0.5))
-            )
+            physical = wp.int64(wp.float64(energy) * wp.float64(_INV_QUANTUM) + wp.float64(0.5))
             wp.atomic_add(deposited, 0, physical)
     else:
-        physical = wp.int64(
-            wp.floor(wp.float64(energy) * wp.float64(_INV_QUANTUM) + wp.float64(0.5))
-        )
+        physical = wp.int64(wp.float64(energy) * wp.float64(_INV_QUANTUM) + wp.float64(0.5))
         wp.atomic_add(unscored, 0, physical)
 
 
