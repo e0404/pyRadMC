@@ -1540,3 +1540,32 @@ superseded.
 Next engine levers, deferred (not needed for the target): the dense per-group map in the
 contraction route (5.3 ms) and the launch count per call (69); the forward pass is now the
 larger share.
+
+**History budget (measured 2026-10-23).** 100 iterations from the same initial plan, 4
+forward x 4 per-edge history levels x 3 MC seeds; each final plan re-scored with 4e6
+histories per segment, because the in-loop loss carries the forward noise (its quadratic
+terms add the voxel variance, so the demo's printed 0.24 is a true 0.13). Initial true
+loss 1.528.
+
+| forward / segment | per edge 500 | 1000 | 2000 | 4000 | ms per iteration |
+|---|---|---|---|---|---|
+| 50k | 0.1886 | 0.1870 | 0.1851 | 0.1860 | 35-51 |
+| 100k | 0.1651 | 0.1652 | 0.1637 | 0.1629 | 43-53 |
+| 200k | 0.1448 | 0.1452 | 0.1432 | 0.1424 | 56-61 |
+| 400k | 0.1309 | 0.1268 | 0.1260 | 0.1276 | 67-77 |
+
+Seed-to-seed sd 0.0004-0.0041. Three readings:
+
+- The edge-gradient histories do not limit the plan: 500 per edge is as good as 4000 at
+  every forward level, and the contraction's cost barely depends on them (it is mostly
+  fixed per call).
+- The forward histories do, and the gain has not saturated at 400k: the true loss keeps
+  falling with forward statistics. The likely mechanism (not isolated) is the one-sided
+  OAR and normal-tissue terms: max(0, D + noise - limit) is biased upward by noise, so the
+  optimizer converges to the optimum of a noise-inflated objective. A schedule that grows
+  the forward histories as the optimizer converges, or a forward estimate averaged over
+  iterations, are the natural next experiments.
+- About 30 ms per iteration is fixed (two launches, drains, dense Dij columns), so cutting
+  histories cannot reach far below that; at the quality end, forward cost is the trade.
+
+The demo keeps 400k forward and 2000 per edge.
