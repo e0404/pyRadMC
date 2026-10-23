@@ -91,7 +91,8 @@ without a field, so results are not byte-identical to the previous release.
   tabulated and batch-lane routes compared exactly before and after). Measured in
   docs/decisions.md ("DAO gradient consistency").
   Not changed, considered and rejected: the Warp fixed-point deposit still truncates a
-  negative amount toward zero (a bias under one 1e-9 MeV quantum per negative deposit).
+  negative amount toward zero (a bias of about one 1e-9 MeV quantum per negative deposit,
+  between 0.5 and 1.5).
   Rounding it to nearest moved positive-weight results with electrons (1-85 of 2304
   voxels per dose map, by at most 4e-9 relative, because positive-weight transport files
   small negative float32 residues) and so broke the bit-identity the fix is held to.

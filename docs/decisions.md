@@ -941,14 +941,14 @@ continuous-loss deposits of negative-weight electrons: the deposit guard tests t
 bremsstrahlung guard `photon_w > 0.0` drops their photons too. A 2 MeV beam of weight -0.5
 in water deposits 0.22 times what its +0.5 twin deposits on the reference engine, Warp cpu
 and Warp cuda alike; KERMA mode is exact (`tests/integration/test_signed_weights.py`, both
-pinned, the electron case as a strict xfail). Every earlier transport-level check of an edge
+pinned; the electron case was a strict xfail until the fix). Every earlier transport-level check of an edge
 estimator used `+` edges, or KERMA mode (the in-kernel route's tests), and so could not see
 it. Fixed on 2026-10-23 with the maintainer's sign-off, reference engine included
 (AGENTS.md 2.2; see "The fix" below): the guard decides on the unweighted energy, the
 photon guard on `photon_w != 0`, and the roulette cap `w < PHOTON_ROULETTE_WEIGHT_CAP`,
 which never stopped a negative weight (unbiased, a variance matter), compares `abs(w)`. A
 fourth asymmetry, `_deposit` rounding with `int64(x + 0.5)` (a negative deposit truncated
-toward zero by under one 1e-9 MeV quantum), was considered and rejected (below). The 400-edge
+toward zero, about one 1e-9 MeV quantum on average), was considered and rejected (below). The 400-edge
 DAO runs recorded above (loss 1.65 to 0.26) ran with half their gradient components
 under-estimated: signs right, magnitudes and therefore the gradient's direction wrong. The
 DijAssembler's `row_dose > 0.0` keep rule already drops negative Dij entries (documented:
@@ -959,17 +959,21 @@ in the contracted quantity, `g_FD = a . (D(x + h) - D(x - h)) / 2h`, linear in d
 noise-free in `a`. The displaced tips are columns of one `SegmentedFanSource` run with
 `run_dij(correlated=True, truncation=0, n_batches=1)`: the Warp segmented generator keys
 the stream on the within-column history index only (`key = r`), so every column replays the
-same ray and the same transport draws and differs only in its weight. Transport decisions
-are weight-independent while `w < 4` (the roulette cap); a forward weight is at most 1, so
-the only divergence is a ray with `T = 1` in one column and `T < 1` in the other reaching
-weight 4 after two soft-photon roulette survivals — fair in each column, so variance, not
-bias. Sigma from 40 independent replicate seeds (a column's batch sigma cannot see the
+same ray and the same transport draws and differs only in its weight. The one
+weight-dependent decision is the roulette cap: after `k` soft-photon survivals a weight
+`T` has become `2^k T`, and the game is played only while that is below 4, so the two
+columns of a ray diverge whenever `T(x - h)` and `T(x + h)` straddle a threshold
+`4 * 2^-k` (for `k = 2`, `T = 1` against `T < 1`; for larger `k` any pair of
+transmissions across `1/2`, `1/4`, ...). Each column's game is fair, so this costs
+variance, not bias. Sigma from 40 independent replicate seeds (a column's batch sigma cannot see the
 covariance of the two columns). CRN pays: with `correlated=False` the per-history sigma of
 the difference is 10-13x larger at `h = 0.005` cm (variance x100-170). A closed pair, whose
 tips may not cross, takes the second-order one-sided stencil `(-3 f0 + 4 f1 - f2) / 2h` in
 the opening direction. Each edge's difference runs on the fan **narrowed** to its leaf strip
 (+0.5 mm) and blocked side and is scaled by the area ratio: under CRN every other ray gives
-bit-identical columns, so this is exact; checked against the full fan on two edges (0.5,
+bit-identical columns, so this is exact in expectation (the 0.3 cm margin against the
+tip's ~0.01 cm reach past the apex, focused sides, uniform area sampling of the fan);
+checked against the full fan on two edges (0.5,
 1.0, 0.8 and 2.0 sigma apart for the two edges and adjoints, per-history sigma equal within
 the noise). The gradient is the shipped in-kernel contraction, independent columns
 (`correlated=False`), 40 batches.
@@ -1005,7 +1009,7 @@ Before the fix (the shipped estimator on the shipped transport):
 | seg9-pos (pair 12) | +9.5822 ± 0.0941 e-10 | +9.4323 ± 0.1205 e-10 | -1.0 | 0.984 | +0.4 | 1.000 |
 | seg5-near-closed-pos (pair 3) | +7.7515 ± 0.2093 e-10 | +7.3682 ± 0.1572 e-10 | -1.5 | 0.951 | +0.9 | 1.002 |
 
-After the fix (2026-10-23, `examples/aperture_gradient_consistency.py` at its defaults,
+After the fix (2026-10-23, `examples/aperture_gradient_consistency.py --study`,
 the same seeds and settings; all 13 edges are one contraction there, so the `+` rows are
 a fresh, independent sample of the same estimator; the finite differences are the
 forward model's and did not move):
@@ -1026,8 +1030,9 @@ forward model's and did not move):
 | seg9-pos | +9.5822 ± 0.0941 e-10 | +9.6364 ± 0.0970 e-10 | +0.4 | 1.006 | -0.5 | 0.999 |
 | seg5-near-closed-pos | +7.7515 ± 0.2093 e-10 | +7.3978 ± 0.1800 e-10 | -1.3 | 0.954 | +1.2 | 1.002 |
 
-\* The finite difference's truncation at the field limit (below); Richardson from
-(0.005, 0.02) gives 0.065554 against the edge's 0.065479 ± 0.000095, z = -0.7. Over the
+\* The finite difference's truncation at the field limit (below); a heuristic Richardson
+extrapolation from (0.005, 0.02) gives 0.065554 against the edge's 0.065479 ± 0.000095,
+z = -0.7. Over the
 13 edges chi2 = 10.4/13 (p = 0.66, real; the five `-` edges alone 1.0/5) and, with the
 field-limit edge extrapolated, 20.2/13 (p = 0.09, a = 1; `-` alone 6.3/5, p = 0.28). The
 `closed-pos` row at a = 1 (-3.0) is the closure property below: the edge returns the
@@ -1052,8 +1057,10 @@ result staying bit-identical; reference engine and Warp kernels in one commit, A
 
 **Considered and rejected: symmetric deposit rounding.** The Warp fixed-point deposit
 quantizes with `int64(x + 0.5)`, which truncates a negative amount toward zero, so a
-negative-weight deposit keeps a bias of under one 1e-9 MeV quantum each (`_escape`
-already rounds with `floor`; the reference engine scores in float64). `floor(x + 0.5)`
+negative-weight deposit keeps a bias of about +1 quantum (1e-9 MeV) on average, between
+0.5 and 1.5 quanta per deposit (review measurement: mean 1.0005; `_escape` already rounds
+with `floor`; the reference engine scores in float64). Correction: the commit message of
+853515d says "below one quantum"; the mean is one. `floor(x + 0.5)`
 removes it and agrees with the cast for every x above -0.5 quanta, but it is not
 bit-identical for positive weights: positive-weight electron transport files a few
 negative float32 residues of its energy bookkeeping (tens of quanta; the reference
@@ -1061,7 +1068,11 @@ engine's float64 loop files them too, at about 1e-16 MeV), which then round diff
 On the golden arrays below: KERMA routes and the reference engine unchanged; with
 electrons, 1 to 85 of 2304 voxels per dose map moved, by at most 4e-9 relative, the
 energy books by at most 2e-7 MeV over 2e5 histories. Committed (417fb5d) and reverted
-(853515d): the sign-off's bit-identity condition outranks a sub-quantum bias.
+(853515d): the sign-off's bit-identity condition outranks a one-quantum bias (about
+5e-8 of the dose here: the Warp mirror residual). Also considered and **not** taken (review): rounding
+conditioned on the weight's sign, `-int64(-x + 0.5)` for a negative weight, would keep
+positive-weight bit-identity and make Warp's mirror exact, at the cost of threading the
+weight into `_deposit` at every call site; the effect it removes is ~5e-8 relative.
 
 Other weight-sign tests found and left alone, because they are not this defect: the
 roulette game's `new_w == 0.0` kill tests (sign-symmetric); the head pre-solve's
@@ -1084,32 +1095,55 @@ plan view, a `+`-edge gradient contraction, a tabulated water/lung/bone/tungsten
 compares exactly equal on all three targets (re-checked after the rounding revert:
 0 of 147 arrays differ).
 
-**Tests after the fix.** The strict xfails are gone. `test_signed_weights` pins the
-in-engine mirror (`-D(-w)` against `D(w)`, two seeds) on all three targets with electrons
-on and in KERMA mode, the reference engine's mirror exactly on one stream (no decision
-reads the weight's sign any more, and float64 negation is exact), and a negative-weight
-broad beam on Warp cpu against the reference engine, scored as a depth-dose curve (16 x
-16 cm by 5 mm slabs, 16 batches: tens of deposits per bin per batch). That last oracle is
-calibrated (20 seed pairs per sign: 1/20 p below 0.05, 0/20 below 0.01, KS p = 0.12) and
-powered: the old guard restored in Warp alone gives chi2 960 against a null of 23, in the
-reference engine alone 6746 against 22. A first version on 2 x 2 cm x 2 mm voxels had
-no power (the Warp mutant passed with mean z^2 1.09: a few deposits per voxel per batch,
-the trap recorded under "Segmented fans") and is not what shipped. Restoring the old guard in Warp alone also
-fails the Warp mirror tests and all four `-`-side DAO tests; in the reference engine alone,
-both reference mirror tests. The `-`-side DAO gradient tests pass on cpu and cuda.
+**Tests after the fix.** The strict xfails are gone. `test_signed_weights` pins:
 
-**Open, found on the way (not this defect, not investigated):** Warp cpu and the
-reference engine disagree for a *positive*-weight beam that starts exactly on the phantom
-surface. Reproduction: water `VoxelGrid.uniform_water(shape=(8, 8, 16), spacing=(0.5,
-0.5, 0.5))`, analytic cross sections, a 2 MeV parallel beam along +z over x, y in
-[1, 3] cm starting at `z = 0` (the grid's lower face; the `_SignedBeam` of
-`tests/integration/test_signed_weights.py` at weight +0.5), electrons on, 8 batches,
-reference 1600 histories against Warp cpu 16,000, batched chi-squared over voxels above
-10 % of the pooled maximum: chi2 773 against a null mean of 369 (285 voxels, seed
-20260711) and 487 against 354 (273 voxels, seed 20260722); the negative weight gives the
-identical statistic, the mirror being exact. The established comparisons with the beam
-entering from vacuum (`test_warp_backend`, and the depth-slab signed-weight check above)
-agree. A candidate is the start-on-the-boundary convention.
+- the in-engine mirror (`-D(-w)` against `D(w)`, two seeds) on all three targets, with
+  electrons on and in KERMA mode;
+- the mirror on one stream at `|w|` = 0.5 and at `|w|` = 4 = `PHOTON_ROULETTE_WEIGHT_CAP`
+  (where every roulette site meets the cap; at 0.5 almost no lineage reaches it): exact
+  on the reference engine (2000 histories, so the bremsstrahlung roulette fires), and
+  on Warp cpu and cuda up to the rounding, `int64(x + 0.5) + int64(-x + 0.5)` being 0 or
+  1 quantum per deposit pair, the summed absolute residual bounded by 1000 deposits per
+  history (measured 8.2);
+- closed energy books for signed runs (emitted = deposited + escaped + unscored at the
+  project's 1e-4 balance tolerance; measured 1e-8) on all three targets;
+- a negative-weight broad beam on Warp cpu against the reference engine, scored as a
+  depth-dose curve (16 x 16 cm by 5 mm slabs, 16 batches) at **equal history counts**
+  (3200 each; see the oracle note below). Calibrated over 30 seed pairs (2 p below 0.05,
+  none below 0.01, KS p = 0.19); the old guard in Warp alone gives chi2 894 against a
+  null of 23, in the reference engine alone 995 against 23. The first version compared
+  3200 reference against 32,000 Warp histories; it was calibrated at its bin occupancy
+  (20 seed pairs: 1/20 below 0.05, KS p = 0.12), but equal counts remove the question.
+  An earlier version on 2 x 2 cm x 2 mm voxels had no power (the Warp mutant passed with
+  mean z^2 1.09: a few deposits per voxel per batch, the trap recorded under "Segmented
+  fans").
+
+Mutants (each alone, all other fixes kept): the deposit guard in Warp fails the Warp
+mirror tests and all four `-`-side DAO tests, in the reference engine both reference
+mirror tests and the ref-vs-Warp check; the Warp bremsstrahlung guard (`photon_w > 0`,
+which an independent review found passing every earlier test) fails the Warp one-stream
+mirror (4 cases) and the Warp book closure (4 cases); the roulette cap reverted to `w <
+CAP` fails, at `|w|` = 4, the reference mirror (Compton site and bremsstrahlung site) and
+the Warp mirror (scattered-photon site at both weights, bremsstrahlung site at 4). The
+Warp split-path cap site is compile-time dead code while `PHOTON_SPLIT_N = 1`. The
+`-`-side DAO gradient tests pass on cpu and cuda.
+
+**An oracle artifact, not an engine difference.** A positive-weight comparison seen on
+the way first looked like a Warp/reference disagreement: water `VoxelGrid.uniform_water(
+shape=(8, 8, 16), spacing=(0.5, 0.5, 0.5))`, analytic cross sections, a 2 MeV parallel
+beam over x, y in [1, 3] cm starting at `z = 0` (the `_SignedBeam` of
+`tests/integration/test_signed_weights.py`), electrons on, 8 batches, reference 1600
+histories against Warp cpu 16,000: chi2 773 against a null mean of 369 (seed 20260711)
+and 487 against 354 (seed 20260722). The review traced it to the oracle: the beam
+entering from vacuum at `z0 = -1` fails the same way (770.8 against 368.6); the reference
+engine at 1600 against itself at 16,000 fails on 3 of 3 seeds (737, 526, 680 against
+~360; reproduced here: 692 against 358); Warp cpu 1600 against 16,000 fails on 6 of 7;
+and the reference engine against Warp at **equal** counts (1600 / 1600 and 16,000 /
+16,000) passes on both seeds (reproduced). `assert_chi2_consistent_batched` is
+miscalibrated with ~200 histories per batch on sparse voxels set against ten times as
+many on the other side: the sparse side's batch sigma misrepresents its own voxel
+distribution. **Any test comparing unequal history counts on sparse voxels is suspect**;
+equalize the counts, or calibrate over seed pairs at the test's own bin occupancy.
 
 The negative-side ratio is not one factor: 0.31 for the integral dose, 0.17 to 0.92 for the
 demo adjoint, whose mixed signs weight the lost electron dose differently per edge, so the
@@ -1154,7 +1188,12 @@ the field limit, -20.4 ± 0.04 %. There the tangent ray sits `R alpha^2 / 2` = 0
 the field edge, `D(x)` has a nearby `(q_field - q0)^{3/2}` point, and the O(h^2) constant
 is ~460 /cm^2: -1.1 % at 0.005, which is the z = +9.2 above. Richardson from (0.005, 0.02),
 `(16 g(0.005) - g(0.02)) / 15`, gives 0.065553 ± 0.000041 against the edge's
-0.065534 ± 0.000084 (z = -0.2) at a = 1 and z = -1.1 for the real adjoint. At h = 0.002 the
+0.065534 ± 0.000084 (z = -0.2) at a = 1 and z = -1.1 for the real adjoint. The
+extrapolation is heuristic: it assumes an `h^2` law fitted from the same two steps, near
+a `(q_field - q0)^{3/2}` point that the h = 0.02 stencil straddles. An independent
+three-step check (review, 2026-10-23) predicts `g(0.002) / g(0.005) - 1` = +1.15 % from
+that law and measures +0.99 ± 0.09 % (1.8 sigma), with the h = 0.002 point itself
+contaminated by the float32 jitter below. At h = 0.002 the
 difference quotient moves by up to 1.1 % at a = 1 with 3-6 sigma significance on some edges
 (closed-pos -1.09 ± 0.19 %, closed-ptv-row-pos -0.73 ± 0.17 %, open-neg +0.25 ± 0.07 %),
 with no consistent sign and nothing at 0.02 — not truncation, but float32. The forward
@@ -1211,7 +1250,11 @@ the batched helper's normal approximation over 4-5 terms is not). Both sides mus
 (the `-` side was a strict xfail until the fix); the oracle must reject a sign flip, the
 wrong pair and the wrong segment (p < 1e-6). Calibration over 20 seed sets x 2 adjoints on
 cuda: 3/40 p-values below 0.05 and 1/40 below 0.01, KS p = 0.003 (a bulk skew; the folded
-`-` side, KS 0.28); 10 sets on cpu: 2/20 below 0.05, KS 0.19. Test-scale power (cuda / cpu):
+`-` side, KS 0.28); 10 sets on cpu: 2/20 below 0.05, KS 0.19. An independent 12-seed cuda
+calibration after the fix (review) finds no edge biased (per-edge mean z within ±0.42;
+all z against N(0, 1): KS p = 0.63 and 0.85 for the two adjoints) but per-edge z
+variances of 0.26 to 1.7: the bulk skew comes from per-edge sigmas that are
+conservative for some edges, not from a bias. Test-scale power (cuda / cpu):
 `T_rest` dropped p = 1e-58 / 7e-13; the transport defect p ~ 1e-110 / 1e-25; mean energy,
 near-tangent chord and apex support are not caught at this size (a 0.4 MeV wide spectrum,
 dense water instead of tungsten; apex p = 4e-3 on cuda only) — the example reproduces the
@@ -1222,9 +1265,12 @@ float32 forward chord at small h: not now — the edge kernel's own closed-form 
 branch is being corrected first for bisection-fallback edges, separately; the forward
 kernel keeps the twin. (3) At touching leaves the estimator keeps the exact derivative;
 the 1.7 % gap to the secant a finite step sees is a property of the rounded-tip leaf
-model, recorded above, not a defect. (4) Open: the fast-tier oracle's mild bulk skew on
-cuda (KS p = 0.003) is not explained by the measured float32 effect at h = 0.005
-(< 0.1 %); seeds are deliberately not tuned for it. (5) Leaf-scatter (first-Compton)
-collimation is not covered by either path, as stated above. (6) Open: the ref/Warp
-disagreement for a beam starting on the phantom surface (above). (7) Rejected: symmetric
-deposit rounding (above).
+model, recorded above, not a defect. (4) The fast-tier oracle's mild bulk skew on cuda
+(KS p = 0.003): diagnosed as conservative per-edge sigmas, not bias (above); seeds are
+deliberately not tuned for it. (5) Open: leaf-scatter (first-Compton) collimation is not
+covered by either path, as stated above. (6) Resolved: the apparent ref/Warp
+disagreement for a beam starting on the phantom surface is the batched oracle at
+unequal history counts (above). (7) Rejected: symmetric deposit rounding, and its
+weight-conditioned variant (above). (8) Open: `run_dij` and `DijAssembler` drop
+negative-weight Dij entries silently (the `row_dose > 0` keep rule); a warning when a
+beamlet column holds negative dose would make that visible. Not now.
