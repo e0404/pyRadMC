@@ -7,22 +7,23 @@ edge, and building those objects (validation, isolated and retracted stacks, the
 transmission models) cost 0.13 ms each: 51 ms for the 400 edges of a 10-segment,
 20-pair plan, and seconds for an arc's ~15 000. :class:`SegmentedEdgeSource` lists
 the same edges over a :class:`~pyradmc.geometry.segments.SegmentedFanSource` —
-segments share the fan, the frame and the stack structure and differ only in their
-settings arrays — and builds the plain-data columns an in-kernel generator reads
+segments share the stack structure and differ in their settings arrays and, for the
+control points of an arc, in their fan and beam frame — and builds the plain-data
+columns an in-kernel generator reads
 (:class:`~pyradmc.geometry.aperture_gradient.FanEdgeColumns`) with array arithmetic:
 
 - everything that does not depend on an edge's position (mid-plane field, the
   edge's extent, ``L_r / A``, the proposal span and ``s`` grid, the isolated block's
-  slab) is evaluated once per device and leaf pair by the per-edge source's own
-  helper and tiled over segments;
+  slab) is evaluated per device and leaf pair by the per-edge source's own helper,
+  once per distinct (fan, frame) pair, and laid out over the segments;
 - the positions come straight from the settings arrays, and the support start
   ``q0`` from the vectorized closed forms
   (:func:`~pyradmc.geometry.aperture_gradient.tip_support_starts`, with the
   bisection fallback :func:`~pyradmc.geometry.aperture_gradient.tip_support_bisection`
   where a rounded tip's tangent point leaves the slab);
 - the segments' stacks are concatenated by tiling the template's flattened layout
-  and inserting each segment's settings, as the per-edge route concatenates
-  ``flatten()`` of each segment's stack.
+  and inserting each segment's settings and frame, as the per-edge route
+  concatenates ``flatten()`` of each segment's stack.
 
 The columns are pinned **equal**, element for element in float64, to
 :func:`~pyradmc.geometry.aperture_gradient.fan_edge_columns` of the per-edge records
@@ -107,18 +108,25 @@ class _Slots:
     s_rows: _F64  # (n_slots, n_table): the s grid of each slot (unused for a jump)
 
 
-def _slot_table(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int) -> _Slots:
+def _slot_table(
+    segments: SegmentedFanSource,
+    devices: tuple[int, ...],
+    n_table: int,
+    segment: int,
+    compiled: CompiledStack,
+    prefix: str,
+) -> _Slots:
     """Evaluate the position-free part of every edge of one segment, per edge slot.
 
     ``_fan_edge_geometry`` is the per-edge source's own helper, so every value here
-    is the one :class:`FanEdgeDerivativeSource` computes for that edge.
+    is the one :class:`FanEdgeDerivativeSource` computes for that edge on segment
+    ``segment``'s fan and frame. ``compiled`` is the template's ``flatten()``.
     """
-    fan = segments.fan
+    fan = segments.fans[segment]
     template = segments.template
-    frame = template.frame
+    frame = segments.frames[segment]
     origin = np.asarray(frame.origin, dtype=np.float64)
     axes = np.array([frame.u_axis, frame.v_axis, frame.w_axis])
-    compiled = template.flatten()
     n_tips = int(segments.tips_neg.shape[1])
     n_devices = len(template.devices)
     rows: list[tuple[Any, ...]] = []
@@ -131,7 +139,7 @@ def _slot_table(segments: SegmentedFanSource, devices: tuple[int, ...], n_table:
                 geometry = _fan_edge_geometry(fan, origin, axes, device, pair)
             except ValueError as error:
                 where = f"device {j}" if pair is None else f"device {j}, pair {pair}"
-                raise ValueError(f"{where}: {error}") from None
+                raise ValueError(f"{prefix}{where}: {error}") from None
             for side, sign in (("neg", -1.0), ("pos", 1.0)):
                 if isinstance(device, MLC):
                     assert pair is not None
@@ -214,22 +222,42 @@ class _Layout:
 
 
 def _layout(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int) -> _Layout:
-    """Tile the slot table and the template's flattened stack over the segments.
+    """Lay the segments' slot tables and the template's flattened stack end to end.
 
-    The stack follows ``_concatenate_stacks`` over each segment's ``flatten()``: the
-    template's per-device rows tiled, the leaf-array offsets shifted by one
-    segment's leaf-array lengths; the settings are filled in per edge set.
+    One slot table per distinct (fan, frame) pair, so a shared fan costs one; the
+    field-dependent columns follow each segment's own. The stack follows
+    ``_concatenate_stacks`` over each segment's ``flatten()``: the template's
+    per-device rows tiled, the leaf-array offsets shifted by one segment's
+    leaf-array lengths, each segment's frame from its own; the settings are filled
+    in per edge set.
     """
-    slots = _slot_table(segments, devices, n_table)
+    template = segments.template.flatten()
+    fans, frames = segments.fans, segments.frames
+    distinct: dict[tuple[int, int], int] = {}
+    which = [
+        distinct.setdefault((id(f), id(b)), len(distinct))
+        for f, b in zip(fans, frames, strict=True)
+    ]
+    first = {w: s for s, w in reversed(list(enumerate(which)))}
+    tables = [
+        _slot_table(
+            segments, devices, n_table, first[w], template,
+            f"segment {first[w]}, " if len(distinct) > 1 else "",
+        )
+        for w in range(len(distinct))
+    ]  # fmt: skip
+    slots = tables[0]  # what is not field-dependent: the same in every table
     n_segments = segments.n_segments
     n_slots = int(slots.kind.shape[0])
     n_devices = len(segments.template.devices)
-    template = segments.template.flatten()
 
     def tile(values: NDArray[Any]) -> NDArray[Any]:
         return np.tile(np.asarray(values), n_segments)
 
-    kind = tile(slots.kind)
+    def per_segment(name: str) -> NDArray[Any]:
+        return np.concatenate([getattr(tables[w], name) for w in which])
+
+    kind = per_segment("kind")
     segment = np.repeat(np.arange(n_segments, dtype=np.int32), n_slots)
     smooth = kind != 2
     table = np.full(kind.shape[0], -1, dtype=np.int32)
@@ -245,37 +273,42 @@ def _layout(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int
         n_table_set = 2
         s = np.zeros(1)
     seg_lo = (np.arange(n_segments, dtype=np.int32) * np.int32(n_devices)).astype(np.int32)
-    spectrum = segments.fan.spectrum
+    spectrum = segments.spectrum
+    # Each segment's frame as its stack's ``flatten()`` gives it.
+    origins = [np.asarray(f.origin, dtype=np.float64) for f in frames]
+    rotations = [
+        np.array([f.u_axis, f.v_axis, f.w_axis], dtype=np.float64).reshape(-1) for f in frames
+    ]
     static: dict[str, Any] = dict(
         kind=kind,
         segment=segment,
         device=(segment * np.int32(n_devices) + tile(slots.device)).astype(np.int32),
-        q_axis=tile(slots.q_axis),
+        q_axis=per_segment("q_axis"),
         table=table,
         s_row=tile(slot_row),
-        sign=tile(slots.sign),
-        z_mid=tile(slots.z_mid),
-        r_lo=tile(slots.r_lo),
-        r_hi=tile(slots.r_hi),
-        u_lo=tile(slots.u_lo),
-        u_hi=tile(slots.u_hi),
-        v_lo=tile(slots.v_lo),
-        v_hi=tile(slots.v_hi),
-        scale=tile(slots.scale),
-        r_c=tile(slots.r_c),
+        sign=per_segment("sign"),
+        z_mid=per_segment("z_mid"),
+        r_lo=per_segment("r_lo"),
+        r_hi=per_segment("r_hi"),
+        u_lo=per_segment("u_lo"),
+        u_hi=per_segment("u_hi"),
+        v_lo=per_segment("v_lo"),
+        v_hi=per_segment("v_hi"),
+        scale=per_segment("scale"),
+        r_c=per_segment("r_c"),
         e_ref=np.full(kind.shape[0], spectrum.mean_energy, dtype=np.float64),
-        b_z_top=tile(slots.z_top),
-        b_z_bottom=tile(slots.z_bottom),
-        b_radius=tile(slots.radius),
-        b_focused=tile(slots.focused),
+        b_z_top=per_segment("z_top"),
+        b_z_bottom=per_segment("z_bottom"),
+        b_radius=per_segment("radius"),
+        b_focused=per_segment("focused"),
         n_table=n_table_set,
         s=np.asarray(s, dtype=np.float64),
-        seg_origin=np.tile(template.origin, n_segments),
-        seg_rot=np.tile(template.rotation, n_segments),
+        seg_origin=np.concatenate(origins),
+        seg_rot=np.concatenate(rotations),
         seg_lo=seg_lo,
         seg_hi=(seg_lo + np.int32(n_devices)).astype(np.int32),
         spectrum=spectrum,
-        e_max=segments.fan.max_energy,
+        e_max=segments.max_energy,
     )
     step = np.arange(n_segments, dtype=np.int32)[:, None]
 
@@ -284,8 +317,8 @@ def _layout(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int
 
     stack: dict[str, Any] = dict(
         n_devices=n_segments * template.n_devices,
-        origin=template.origin,
-        rotation=template.rotation,
+        origin=origins[0],
+        rotation=rotations[0],
         kind=tile(template.kind),
         z_top=tile(template.z_top),
         z_bottom=tile(template.z_bottom),
@@ -313,31 +346,32 @@ def _layout(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int
         straight=np.flatnonzero(kind == 1),
         tips=np.flatnonzero(kind == 0),
         pos=static["sign"] > 0.0,
-        span=tile(slots.span),
-        strip_lo=tile(slots.strip_lo),
-        strip_hi=tile(slots.strip_hi),
+        span=per_segment("span"),
+        strip_lo=per_segment("strip_lo"),
+        strip_hi=per_segment("strip_hi"),
     )
 
 
-# The layout depends only on the fan, the template, the selection and the segment
-# count, which ``with_settings`` keeps between an optimizer's iterates: memoised by
-# identity, holding the objects so a recycled id cannot alias a dead one.
-_LAYOUT_CACHE: dict[tuple[Any, ...], tuple[Any, Any, _Layout]] = {}
+# The layout depends only on the fans, the frames, the template, the selection and
+# the segment count, which ``with_settings`` keeps between an optimizer's iterates:
+# memoised by identity, holding the objects so a recycled id cannot alias a dead one.
+_LAYOUT_CACHE: dict[tuple[Any, ...], tuple[tuple[Any, ...], _Layout]] = {}
 _LAYOUT_CACHE_SIZE = 16
 _layout_lock = threading.Lock()
 
 
 def _layout_for(segments: SegmentedFanSource, devices: tuple[int, ...], n_table: int) -> _Layout:
-    key = (id(segments.fan), id(segments.template), devices, n_table, segments.n_segments)
+    held = (segments.template, *segments.fans, *segments.frames)
+    key = (tuple(id(obj) for obj in held), devices, n_table)
     with _layout_lock:
         entry = _LAYOUT_CACHE.get(key)
-    if entry is not None and entry[0] is segments.fan and entry[1] is segments.template:
-        return entry[2]
+    if entry is not None and all(a is b for a, b in zip(entry[0], held, strict=True)):
+        return entry[1]
     layout = _layout(segments, devices, n_table)
     with _layout_lock:
         if len(_LAYOUT_CACHE) >= _LAYOUT_CACHE_SIZE:
             del _LAYOUT_CACHE[next(iter(_LAYOUT_CACHE))]
-        _LAYOUT_CACHE[key] = (segments.fan, segments.template, layout)
+        _LAYOUT_CACHE[key] = (held, layout)
     return layout
 
 
@@ -363,9 +397,10 @@ class SegmentedEdgeSource(BeamletSource):
         The per-edge proposal's table size and defensive uniform share, as in
         :class:`FanEdgeDerivativeSource` (whose defaults these are).
 
-    Refused, as the per-edge source refuses them: a beam frame that does not sit on
-    the fan's focal point with the fan's aperture axes, parallel-sided leaves, a
-    leaf pair with no extent in the field, a defensive share outside ``[0, 1)``. The
+    Refused, as the per-edge source refuses them (naming the segment on an arc): a
+    beam frame that does not sit on its fan's focal point with that fan's aperture
+    axes, parallel-sided leaves, a leaf pair with no extent in a segment's field, a
+    defensive share outside ``[0, 1)``. The
     Warp engine generates this exact type (over an exact ``SegmentedFanSource``)
     in-kernel from :meth:`device_columns`; a subclass keeps the host route.
     """
@@ -382,7 +417,19 @@ class SegmentedEdgeSource(BeamletSource):
         if not isinstance(segments, SegmentedFanSource):
             raise ValueError("a segmented edge source needs a SegmentedFanSource")
         template = segments.template
-        _require_fan_frame(segments.fan, template.frame, defensive)
+        fans, frames = segments.fans, segments.frames
+        # Each distinct (fan, frame) pair once, at its first segment.
+        pairs = {
+            (id(f), id(b)): s
+            for s, (f, b) in reversed(list(enumerate(zip(fans, frames, strict=True))))
+        }
+        for s in sorted(pairs.values()):
+            try:
+                _require_fan_frame(fans[s], frames[s], defensive)
+            except ValueError as error:
+                if len(pairs) == 1:
+                    raise
+                raise ValueError(f"segment {s}: {error}") from None
         n_devices = len(template.devices)
         selected = tuple(range(n_devices)) if devices is None else tuple(int(j) for j in devices)
         if not selected:
@@ -472,7 +519,7 @@ class SegmentedEdgeSource(BeamletSource):
             segment, parameter = self.parameters[beamlet]
             segments = self._segments
             edge = FanEdgeDerivativeSource(
-                segments.fan,
+                segments.fans[segment],
                 segments.segment_stack(segment),
                 segments.cross_sections,
                 parameter,

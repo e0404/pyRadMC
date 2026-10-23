@@ -38,6 +38,8 @@ from pyradmc.rng.host import HostRNG
 from tests.conftest import SEED, assert_chi2_consistent_batched
 from tests.unit.test_segmented_edge_source import (
     XS,
+    _arc_parameters,
+    _arc_segments,
     _expected_parameters,
     _per_edge,
     _segments,
@@ -135,6 +137,101 @@ def test_contraction_is_bit_identical_to_the_per_edge_route(device: str, correla
     assert got.energy_emitted == want.energy_emitted
     assert got.energy_deposited == want.energy_deposited
     assert got.energy_escaped == want.energy_escaped
+
+
+# -- an arc: each segment's edges on its own fan and frame ---------------------------------
+
+
+def _arc_grid() -> VoxelGrid:
+    """Water around the arc's isocentre (8, 8, 8)."""
+    return VoxelGrid.uniform_water(shape=(8, 4, 8), spacing=(2.0, 2.0, 2.0), origin=(0.0, 4.0, 0.0))
+
+
+def _arc_weights() -> np.ndarray:
+    x, y, z = np.meshgrid(*(np.arange(n) for n in _arc_grid().shape), indexing="ij")
+    return np.exp(-(((x - 3.5) / 2.5) ** 2) - ((z - 3.0) / 3.0) ** 2) * (1.0 + 0.3 * y) - 0.05
+
+
+def _arc_pair() -> tuple[SegmentedEdgeSource, EdgeGradientBeamletSource]:
+    segments = _arc_segments()
+    return (
+        SegmentedEdgeSource(segments),
+        EdgeGradientBeamletSource(_per_edge(segments, _arc_parameters())),
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_arc_uploaded_edge_set_equals_the_per_edge_upload(device: str) -> None:
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    vectorized, per_edge = _arc_pair()
+    got = _device_arrays(aperture.upload_edge_set(vectorized, device))
+    want = _device_arrays(aperture.upload_edge_set(per_edge, device))
+    assert got.keys() == want.keys()
+    for name in want:
+        np.testing.assert_array_equal(got[name], want[name], err_msg=name)
+
+
+@pytest.mark.parametrize("correlated", [True, False], ids=["correlated", "independent"])
+@pytest.mark.parametrize("device", DEVICES)
+def test_arc_contraction_is_bit_identical_to_the_per_edge_route(
+    device: str, correlated: bool
+) -> None:
+    from pyradmc.backends.warp.engine import WarpEngine
+
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("no CUDA device")
+    engine = WarpEngine(grid=_arc_grid(), cross_sections=XS, device=device)
+    vectorized, per_edge = _arc_pair()
+    kwargs = dict(
+        n_histories_per_beamlet=400 if device == "cpu" else 4_000,
+        n_batches=2,
+        seed=SEED,
+        correlated=correlated,
+    )
+    got = engine.run_beamlet_contraction(vectorized, _arc_weights(), **kwargs)
+    want = engine.run_beamlet_contraction(per_edge, _arc_weights(), **kwargs)
+    assert np.count_nonzero(want.values) > 15
+    np.testing.assert_array_equal(got.values, want.values)
+    np.testing.assert_array_equal(got.sigma, want.sigma)
+    assert got.energy_emitted == want.energy_emitted
+    assert got.energy_deposited == want.energy_deposited
+
+
+def test_arc_in_kernel_route_agrees_with_the_host_sampler() -> None:
+    """Every arc edge's contraction: the in-kernel rays against the per-edge host sampler.
+
+    The host side is the Warp host route of a subclass, i.e. each edge's
+    :class:`FanEdgeDerivativeSource` sampling the rays the reference engine emits,
+    then the same transport; so this isolates the in-kernel ray generation in each
+    segment's frame, at statistics the reference engine cannot reach here (at 800
+    histories per edge its heavy-tailed batch means made the batched chi-squared
+    fail an unmutated device run on 2 of 3 seeds). Independent sampling, KERMA mode,
+    8 batches; edges that see none of the phantom (closed pairs, a jaw outside the
+    field) are exactly zero on both sides and left out. Power, measured: a 0.25 deg
+    tilt of one segment's frame, a 2 mm focal-spot shift, segment 0's frame in every
+    segment and two segments' frames swapped all fail (decisions.md, "Arc edge sets").
+    """
+    from pyradmc.backends.warp.engine import WarpEngine
+
+    engine = WarpEngine(grid=_arc_grid(), cross_sections=XS, device="cpu")
+    kwargs = dict(n_batches=8, transport_electrons=False, correlated=False)
+    device = engine.run_beamlet_contraction(
+        SegmentedEdgeSource(_arc_segments()), _arc_weights(), n_histories_per_beamlet=8_000,
+        seed=SEED, **kwargs,
+    )  # fmt: skip
+    host = engine.run_beamlet_contraction(
+        _HostEdges(_arc_segments()), _arc_weights(), n_histories_per_beamlet=8_000,
+        seed=SEED + 1, **kwargs,
+    )  # fmt: skip
+    seen = (device.sigma > 0.0) | (host.sigma > 0.0)
+    np.testing.assert_array_equal(device.values[~seen], 0.0)
+    np.testing.assert_array_equal(host.values[~seen], 0.0)
+    assert np.all(np.abs(device.values[seen]) > 3.0 * device.sigma[seen])  # every edge resolved
+    assert seen.sum() >= 15, seen.sum()
+    assert_chi2_consistent_batched(
+        host.values, host.sigma, 8, device.values, device.sigma, 8, mask=seen
+    )
 
 
 def test_the_in_kernel_route_is_taken(monkeypatch) -> None:

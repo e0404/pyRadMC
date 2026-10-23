@@ -123,12 +123,50 @@ def _expected_parameters(n_segments: int, devices=(0, 1, 2)) -> list[tuple[int, 
 
 
 def _per_edge(segments: SegmentedFanSource, parameters, **kwargs) -> list[FanEdgeDerivativeSource]:
-    """The oracle: one per-edge source per edge, on the segment's own stack."""
+    """The oracle: one per-edge source per edge, on the segment's own fan and stack."""
     return [
         FanEdgeDerivativeSource(
-            segments.fan, segments.segment_stack(s), segments.cross_sections, p, **kwargs
+            segments.fans[s], segments.segment_stack(s), segments.cross_sections, p, **kwargs
         )
         for s, p in parameters
+    ]
+
+
+# -- an arc: one fan and one frame per segment ---------------------------------------------
+
+# (gantry, collimator, couch, field width_u, width_v, field offset along u, v): a plain
+# beam, a turned collimator with its own off-axis field, a non-coplanar beam with
+# another, so every field-dependent column differs between segments.
+ARC = (
+    (0.0, 0.0, 0.0, 8.0, 8.0, (0.0, 0.0)),
+    (90.0, 30.0, 0.0, 7.0, 9.0, (0.5, -0.3)),
+    (225.0, 0.0, 25.0, 9.0, 7.0, (-0.4, 0.4)),
+)
+
+
+def _arc_segments(xs=XS) -> SegmentedFanSource:
+    """Three control points of an arc through a straight u-jaw and a 3-pair MLC."""
+    from tests.unit.test_segmented_arc_source import _arrays, arc_fan, arc_frame, arc_stack
+
+    fans = [
+        arc_fan(g, SPECTRUM, collimator=c, couch=k, width_u=wu, width_v=wv, offset=o)
+        for g, c, k, wu, wv, o in ARC
+    ]
+    frames = [arc_frame(g, c, k) for g, c, k, *_ in ARC]
+    template = arc_stack(0.0, -2.0, 2.0, (-1.5,) * 3, (1.5,) * 3)
+    return SegmentedFanSource(fans, template, xs, frames=frames, **_arrays())
+
+
+def _arc_parameters() -> list[tuple[int, EdgeParameter]]:
+    """Segment-major: the u-jaw's two edges, then the MLC pair by pair, neg then pos."""
+    return [
+        (s, p)
+        for s in range(len(ARC))
+        for p in (
+            EdgeParameter(0, "neg"),
+            EdgeParameter(0, "pos"),
+            *(EdgeParameter(1, side, i) for i in range(3) for side in ("neg", "pos")),
+        )
     ]
 
 
@@ -356,3 +394,93 @@ def test_layout_cache_keeps_each_sources_cross_sections() -> None:
     )
     assert SegmentedEdgeSource(first).device_columns().cross_sections is XS
     assert SegmentedEdgeSource(second).device_columns().cross_sections is other
+
+
+def test_the_arc_fields_differ_per_segment() -> None:
+    """Guard on the fixture: each segment's edges see their own field and frame."""
+    records = [e.device_record() for e in _per_edge(_arc_segments(), _arc_parameters())]
+    per_segment = len(records) // len(ARC)
+    for name in ("field", "r_range", "scale", "r_c"):
+        rows = [tuple(getattr(r, name) for r in records[s::per_segment]) for s in range(3)]
+        assert all(len(set(row)) == len(ARC) for row in rows), name
+    origins = {tuple(r.stack.frame.origin) for r in records}
+    assert len(origins) == len(ARC)
+
+
+def test_arc_beamlets_are_segment_major() -> None:
+    source = SegmentedEdgeSource(_arc_segments())
+    assert list(source.parameters) == _arc_parameters()
+    assert source.max_energy == SPECTRUM.edges[-1]
+
+
+@pytest.mark.parametrize(("n_table", "defensive"), [(513, 0.05), (65, 0.2)])
+def test_arc_device_columns_equal_the_per_edge_records(n_table: int, defensive: float) -> None:
+    """Each segment's edges on its own fan and frame: the per-edge columns exactly."""
+    segments = _arc_segments()
+    source = SegmentedEdgeSource(segments, n_table=n_table, defensive=defensive)
+    edges = _per_edge(segments, _arc_parameters(), n_table=n_table, defensive=defensive)
+    assert_columns_equal(
+        source.device_columns(), fan_edge_columns([e.device_record() for e in edges])
+    )
+
+
+def test_arc_device_columns_follow_with_settings() -> None:
+    moved = _arc_segments().with_settings(
+        tips_neg=_arc_segments().tips_neg - 0.1, tips_pos=_arc_segments().tips_pos + 0.1
+    )
+    source = SegmentedEdgeSource(moved)
+    edges = _per_edge(moved, _arc_parameters())
+    assert_columns_equal(
+        source.device_columns(), fan_edge_columns([e.device_record() for e in edges])
+    )
+
+
+def test_arcs_sharing_a_template_do_not_share_a_layout() -> None:
+    """Same template, segment count and spectrum, other frames: each its own geometry."""
+    first = _arc_segments()
+    turned = SegmentedFanSource(
+        first.fans[::-1],
+        first.template,
+        XS,
+        frames=first.frames[::-1],
+        tips_neg=first.tips_neg,
+        tips_pos=first.tips_pos,
+        jaw_neg=first.jaw_neg[:, :1],
+        jaw_pos=first.jaw_pos[:, :1],
+    )
+    SegmentedEdgeSource(first).device_columns()  # fills the layout cache first
+    edges = _per_edge(turned, _arc_parameters())
+    assert_columns_equal(
+        SegmentedEdgeSource(turned).device_columns(),
+        fan_edge_columns([e.device_record() for e in edges]),
+    )
+
+
+def test_arc_host_route_is_the_per_edge_route_draw_for_draw() -> None:
+    segments = _arc_segments()
+    source = SegmentedEdgeSource(segments)
+    edges = _per_edge(segments, _arc_parameters())
+    rng = HostRNG()
+    for k in (0, 5, 9, 14, 18, 23):
+        for i in range(5):
+            assert source.emit(k, rng.init_state(SEED, i)) == edges[k].emit(rng.init_state(SEED, i))
+        got = source.sample_beamlet_batch(SEED, 7, 50, k)
+        want = edges[k].sample_batch(SEED, 7, 50)
+        for key in want:
+            np.testing.assert_array_equal(got[key], want[key])
+
+
+def test_an_arc_segment_with_a_pair_outside_its_field_is_refused() -> None:
+    """The segment's own field decides; the error names the segment."""
+    from tests.unit.test_segmented_arc_source import arc_fan
+
+    segments = _arc_segments()
+    fans = list(segments.fans)
+    fans[2] = arc_fan(225.0, SPECTRUM, couch=25.0, width_v=1.0, offset=(0.0, 4.0))
+    narrow = SegmentedFanSource(
+        fans, segments.template, XS, frames=segments.frames,
+        tips_neg=segments.tips_neg, tips_pos=segments.tips_pos,
+        jaw_neg=segments.jaw_neg[:, :1], jaw_pos=segments.jaw_pos[:, :1],
+    )  # fmt: skip
+    with pytest.raises(ValueError, match=r"segment 2.*outside the beam's field"):
+        SegmentedEdgeSource(narrow)
