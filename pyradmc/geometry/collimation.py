@@ -156,7 +156,7 @@ def project_between_planes(coordinate: float | _F64, z_from: float, z_to: float)
 # intersection stays a plain elementwise max/min with no branching.
 
 
-def _slab_interval(p: _F64, d: _F64, lo: float, hi: float) -> tuple[_F64, _F64]:
+def _slab_interval(p: _F64, d: _F64, lo: float | _F64, hi: float | _F64) -> tuple[_F64, _F64]:
     """Give the t-interval where ``lo <= p + t*d <= hi`` (full-line convention)."""
     safe = np.where(d == 0.0, 1.0, d)
     t_a = (lo - p) / safe
@@ -169,7 +169,7 @@ def _slab_interval(p: _F64, d: _F64, lo: float, hi: float) -> tuple[_F64, _F64]:
     return t_lo, t_hi
 
 
-def _halfspace_interval(p: _F64, d: _F64, edge: float, *, above: bool) -> tuple[_F64, _F64]:
+def _halfspace_interval(p: _F64, d: _F64, edge: float | _F64, *, above: bool) -> tuple[_F64, _F64]:
     """Give the t-interval where ``p + t*d >= edge`` (``<=`` for ``above=False``)."""
     safe = np.where(d == 0.0, 1.0, d)
     t_edge = (edge - p) / safe
@@ -209,7 +209,13 @@ def _intersect(a: tuple[_F64, _F64], b: tuple[_F64, _F64]) -> tuple[_F64, _F64]:
 
 
 def _disc_interval(
-    p_q: _F64, d_q: _F64, p_w: _F64, d_w: _F64, center_q: float, center_w: float, radius: float
+    p_q: _F64,
+    d_q: _F64,
+    p_w: _F64,
+    d_w: _F64,
+    center_q: float | _F64,
+    center_w: float | _F64,
+    radius: float | _F64,
 ) -> tuple[_F64, _F64]:
     """Give the t-interval where the ray is inside a disc in the (q, w) plane.
 
