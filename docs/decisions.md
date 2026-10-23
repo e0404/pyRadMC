@@ -1569,3 +1569,12 @@ Seed-to-seed sd 0.0004-0.0041. Three readings:
   histories cannot reach far below that; at the quality end, forward cost is the trade.
 
 The demo keeps 400k forward and 2000 per edge.
+
+**The re-scored loss still carries a noise floor.** The loss is quadratic in the dose,
+so any finite-statistics estimate of it is inflated by the voxel variance. Re-scoring
+the demo's 500-iteration plan at 2e6 and at 1e7 histories per segment gives 0.092 and
+0.077 for the final plan (1.588 and 1.475 for the initial one). Losses re-scored at
+equal statistics compare fairly across configurations, as in the table above, but in
+absolute terms they are upper bounds. An unbiased estimate needs two independent
+forward runs multiplied term by term, (D1 - Rx)(D2 - Rx), which is exact for the PTV
+term though not for the one-sided terms; not built.
