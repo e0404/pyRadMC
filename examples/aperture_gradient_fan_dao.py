@@ -4,9 +4,12 @@ Each iteration computes a Monte Carlo forward dose for every segment and the
 objective's gradient with respect to every leaf tip, both on the device, then takes
 one projected Adam step on all tips and the segment MU weights:
 
-- **forward** — per segment, the device head pre-solve in attenuation mode
-  (:func:`pyradmc.backends.warp.presolve.presolve_head_device`: the narrow-beam MLC
-  transmission the gradient differentiates) handed to transport without a copy back;
+- **forward** — all segments in one
+  :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_dij` over a
+  :class:`~pyradmc.geometry.segments.SegmentedFanSource`: each primary carries its
+  segment's narrow-beam MLC transmission (the quantity the gradient differentiates),
+  evaluated in-kernel, and the correlated columns share one ray sample; the MU
+  weights' gradient is the adjoint's dot product with those columns;
 - **gradient** — every leaf edge of every segment is a beamlet of one
   :meth:`~pyradmc.backends.warp.engine.WarpEngine.run_beamlet_contraction` over a
   :class:`~pyradmc.geometry.segment_edges.SegmentedEdgeSource` (the segments' tips
@@ -28,7 +31,8 @@ Needs a CUDA device and the EPICS libraries (cached or downloadable)::
 
     python examples/aperture_gradient_fan_dao.py
 
-About a minute on an RTX 4070 laptop GPU.
+About 70 ms per iteration on an RTX 4070 laptop GPU (forward ~45 ms, gradient
+~20 ms); the run, table compilation and rendering included, about a minute.
 """
 
 from __future__ import annotations
@@ -78,28 +82,12 @@ def make_structures(grid: VoxelGrid) -> dict[str, np.ndarray]:
     return {"ptv": ptv, "oar": oar, "normal": ~(ptv | oar)}
 
 
-class SharedPrimariesBeam(SpectralBeamSource):
-    """The fan with a memoized batch: one primary sample shared by every segment.
-
-    The segments of one iteration differ only in their collimation, and the host
-    sampling of the spectral fan was two thirds of each segment's forward cost.
-    Sharing one sample across the segments of an iteration correlates their doses
-    (noise only, no bias); each iteration draws fresh primaries (a new seed).
-    """
-
-    def sample_batch(self, seed: int, history_offset: int, n: int):
-        """Return the cached batch for these arguments, sampling it once."""
-        key = (seed, history_offset, n)
-        cache = self.__dict__.setdefault("_batch_cache", {})
-        if key not in cache:
-            cache.clear()
-            cache[key] = super().sample_batch(seed, history_offset, n)
-        return cache[key]
-
-
 def make_beam(spectrum) -> SpectralBeamSource:
-    """Build the 6 MV fan through the 10 x 10 cm field at the surface."""
-    return SharedPrimariesBeam(
+    """Build the 6 MV fan through the 10 x 10 cm field at the surface.
+
+    The exact type, so the engine generates it in-kernel inside the segmented source.
+    """
+    return SpectralBeamSource(
         spectrum,
         focal_point=(CENTRE[0], CENTRE[1], -SAD),
         center=(CENTRE[0], CENTRE[1], 0.0),
@@ -170,34 +158,39 @@ class FanPlan:
         self.seed = 1
         self.segments: SegmentedFanSource | None = None
 
+    def _segments(self, tips: np.ndarray) -> SegmentedFanSource:
+        """Return the segmented fan at these tips: one template, per-segment tip arrays.
+
+        Built once; every later call re-targets it through ``with_settings``, so
+        only the tips are new (no MLC object per segment).
+        """
+        if self.segments is None:
+            self.segments = SegmentedFanSource(
+                self.beam, segment_stack(tips[0]), self.xs,
+                tips_neg=tips[..., 0], tips_pos=tips[..., 1],
+            )  # fmt: skip
+        self.segments = self.segments.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1])
+        return self.segments
+
     def _seed(self) -> int:
         self.seed += 1
         return self.seed
 
     def segment_doses(self, tips: np.ndarray, n_per_segment: int) -> np.ndarray:
-        """Per-segment dose per fan history (MeV/g), via the device pre-solve."""
-        from pyradmc.backends.warp.presolve import presolve_head_device
+        """Per-segment dose per fan history (MeV/g): one segmented Dij, (S, *grid).
 
-        doses = []
-        primaries = self._seed()  # one primary sample for every segment of this call
-        for s in range(N_SEGMENTS):
-            stack = segment_stack(tips[s])
-            phsp = presolve_head_device(
-                self.beam,
-                cross_sections=self.xs,
-                n_histories=n_per_segment,
-                seed=primaries,
-                exit_z=MLC_Z[1] + 1.0,
-                stack=stack,
-                mode="attenuation",
-                device=self.engine.device,
-                return_device_source=True,
-            )
-            result = self.engine.run(
-                phsp, n_histories=n_per_segment, n_batches=2, seed=self._seed()
-            )
-            doses.append(result.dose)
-        return np.array(doses)
+        Correlated sampling (the default) replays one ray sample through every
+        segment, so the columns' differences are low-noise; no truncation, since
+        every column enters the plan dose.
+        """
+        dij = self.engine.run_dij(
+            self._segments(tips),
+            n_histories_per_beamlet=n_per_segment,
+            n_batches=2,
+            seed=self._seed(),
+            truncation=0.0,
+        )
+        return np.stack([dij.column_dense(s) for s in range(N_SEGMENTS)])
 
     def objective(self, dose: np.ndarray) -> tuple[float, np.ndarray]:
         """Loss and dL/dD: PTV to prescription, one-sided OAR and normal-tissue limits."""
@@ -219,17 +212,11 @@ class FanPlan:
         """dL/d(tip) for all 400 edges from one in-kernel contraction, (S, pairs, 2).
 
         The edges are segment-major, then leaf pair, then side (neg, pos): the
-        ``(S, pairs, 2)`` layout of ``tips``. Each iteration re-targets the same fan
-        and template through ``with_settings``, so only the tips are new.
+        ``(S, pairs, 2)`` layout of ``tips``, built from the same segmented source as
+        the forward dose.
         """
-        if self.segments is None:
-            self.segments = SegmentedFanSource(
-                self.beam, segment_stack(tips[0]), self.xs,
-                tips_neg=tips[..., 0], tips_pos=tips[..., 1],
-            )  # fmt: skip
-        self.segments = self.segments.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1])
         result = self.engine.run_beamlet_contraction(
-            SegmentedEdgeSource(self.segments),
+            SegmentedEdgeSource(self._segments(tips)),
             grad_dose,
             n_histories_per_beamlet=n_per_edge,
             n_batches=2,
@@ -253,7 +240,7 @@ def optimize(plan: FanPlan, tips, weights, iterations: int, n_fwd: int, n_edge: 
         loss, grad_dose = plan.objective(dose)
         history.append((tips.copy(), weights.copy(), loss, dose))
         g_tips = plan.tip_gradient(tips, weights, grad_dose, n_edge)
-        g_w = np.array([np.sum(grad_dose * d) for d in doses])
+        g_w = doses.reshape(N_SEGMENTS, -1) @ grad_dose.ravel()
         t2 = time.perf_counter()
         for m, v, g in ((m_t, v_t, g_tips), (m_w, v_w, g_w)):
             m *= beta1
@@ -374,7 +361,7 @@ def render(plan, structures, history, timing, xs, out: Path) -> None:
 def main() -> None:
     """Check the forward normalization, optimize, and render."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--iterations", type=int, default=40)
+    parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--forward", type=int, default=400_000, help="histories per segment")
     parser.add_argument("--per-edge", type=int, default=2_000, help="gradient histories per edge")
     parser.add_argument("--lr", type=float, default=0.03, help="Adam step on tips (mid-plane cm)")

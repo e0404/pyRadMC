@@ -1513,3 +1513,30 @@ unequal history counts (above). (7) Rejected: symmetric deposit rounding, and it
 weight-conditioned variant (above). (8) Open: `run_dij` and `DijAssembler` drop
 negative-weight Dij entries silently (the `row_dose > 0` keep rule); a warning when a
 beamlet column holds negative dose would make that visible. Not now.
+
+## DAO iteration at 0.1 s, 2026-10-23
+
+**One Monte Carlo DAO iteration of the 6 MV fan example (10 segments x 20 leaf pairs, 400
+edges, tungsten MLC, electrons on) now takes 68 ms on a laptop RTX 4070**, against 0.6 s on
+2026-10-21 and 178 ms after the base engine items merged. Measured on the idle GPU at 2.5
+GHz, best of 9 (median 69 ms), 400k histories per segment forward and 2000 per edge:
+
+| part | ms |
+|---|---|
+| forward: one segmented `run_dij` (correlated columns) | 43 |
+| edge contraction over a `SegmentedEdgeSource` | 20 |
+| dense columns, plan dose, objective, weight gradient | 2 |
+| `with_settings` + edge-source build | 0.4 |
+
+The weight gradient needs no engine call: it is the adjoint's dot product with the forward
+pass's Dij columns. The example now runs this route (`examples/aperture_gradient_fan_dao.py`,
+100 iterations by default). It is also the first optimization on corrected gradients: before
+the negative-weight transport fix (see "DAO gradient consistency"), every neg-side edge
+gradient was 3-6x too small. On the corrected gradients the loss falls from 2.15 to 0.24 in
+100 iterations (seed 7), with the OAR's dose clearly reduced against the PTV's. The earlier
+2026-10-21 run (1.65 -> 0.26 in 40 iterations) used the defective gradients and is
+superseded.
+
+Next engine levers, deferred (not needed for the target): the dense per-group map in the
+contraction route (5.3 ms) and the launch count per call (69); the forward pass is now the
+larger share.
