@@ -77,6 +77,25 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **Negative-weight histories keep their dose (both engines).** The electron deposit
+  guard skipped any deposit whose *weighted* amount was not positive, so a history of
+  negative statistical weight lost every continuous-loss deposit of its electrons; the
+  bremsstrahlung guard dropped its photons too. A 2 MeV beam of weight -w deposited 0.22
+  of what +w deposits (electrons on; KERMA mode was exact), and every closing-side leaf
+  gradient of the aperture-gradient estimators came out at 0.17-0.31 of the true
+  derivative. The guards now decide on the unweighted energy and on a nonzero photon
+  weight, and the photon roulette cap compares `abs(w)` (a negative weight never left the
+  game before; unbiased either way). **Positive-weight results are bit-identical** on the
+  reference engine, Warp cpu and Warp cuda (147 seeded arrays across open, spectral,
+  segmented, plan, edge-gradient, electron-primary, 1.5 T, dose-to-water, KERMA,
+  tabulated and batch-lane routes compared exactly before and after). Measured in
+  docs/decisions.md ("DAO gradient consistency").
+  Not changed, considered and rejected: the Warp fixed-point deposit still truncates a
+  negative amount toward zero (a bias of about one 1e-9 MeV quantum per negative deposit,
+  between 0.5 and 1.5).
+  Rounding it to nearest moved positive-weight results with electrons (1-85 of 2304
+  voxels per dose map, by at most 4e-9 relative, because positive-weight transport files
+  small negative float32 residues) and so broke the bit-identity the fix is held to.
 - Magnetic field samples are copied into read-only storage, preventing caller-array
   mutations from changing validated fields or invalidating device-map provenance.
   Infinite sample spacing is rejected, and uniform-field provenance retains the full
