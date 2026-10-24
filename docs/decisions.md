@@ -1745,6 +1745,32 @@ At equal time projected Adam is 20-23 % below ipax, and the constraint costs it 
 much in relative terms (+7 % at 1 cm, +22 % at 0.5 cm by 60 s). Projecting in Adam's
 metric is slightly better than Euclidean (0.00437 vs 0.00445), within the spread.
 
+**Optimality gap: the DAO plans are at about twice a fluence-map lower bound.** Beamlets
+at every angle: each leaf row x 0.5 cm bixels along the leaf travel (6480 at 36 angles),
+each a fan clipped to its bixel with the MLC retracted, so the free non-negative fluence
+on them contains every one-aperture-per-angle plan up to the bixel discretization (a tip
+inside a bixel), the hardened leakage spectrum and the rounded tips. All beamlets are
+segments of one arc source with one fan and frame each: one untruncated, independent
+`run_dij` of 6480 x 100k histories takes 9 s (121 M non-zeros). Area-weighted, one
+angle's bixels reproduce its open field to 0.999 in the high-dose region and 1.000 in
+total. The fluence optimum (L-BFGS-B, convex, 2500 iterations, 7 min on the CPU) on the
+same objective and prescription:
+
+| | true loss |
+|---|---|
+| FMO, in-sample on Dij A / on (A+B)/2 (fits the Dij noise: biased low) | 0.00127 / 0.00129 |
+| FMO fluence scored on independent Dij B, C, (B+C)/2, extrapolated in 1/N | 0.00142 |
+| DAO, projected Adam unconstrained, 60 s (3 seeds) | 0.00260 (sd 0.00020) |
+| DAO, projected Adam, 2 cm per 10 deg, 60 s (3 seeds) | 0.00253 (sd 0.00003) |
+
+The DAO values are extrapolated the same way, from fresh seeds at 2M and 8M histories
+per angle: (4 L_8M - L_2M) / 3. The losses quoted so far at 2M per angle (0.0035-0.0037)
+carry a noise floor of ~0.001, about 30 % of the number: the loss is quadratic in a noisy
+dose. The bound has converged with statistics (0.00127 -> 0.00129 at twice the
+histories), so the gap of ~0.0012 (DAO ~1.8-2.0x the bound) is real. How much of it is
+the restriction to one aperture per angle, and how much the optimizer, is not separated
+yet.
+
 ## Arcs in one launch, 2026-10-23
 
 **A VMAT arc's control points are the segments of one source.** The arc demonstrator
