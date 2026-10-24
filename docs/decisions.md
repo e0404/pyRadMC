@@ -1725,9 +1725,25 @@ neighbouring control points (no wrap), 700 rows besides the 360 non-crossing row
 - Realistic limits are looser: 2.5 cm/s leaves at 6 deg/s gantry allow ~4 cm per 10
   degrees. The tight rows stand in for finer control-point spacing.
 
-Adam cannot take these constraints without a projection onto them per iteration (the
-QP above, 0.4-0.7 s, more than an iteration). Untested combination: Adam with a
-growing sample to explore, ipax with the constraints to finish.
+**Projected Adam takes the same constraints, and beats ipax at every limit.** The
+constraints decouple per leaf pair (72 variables: two tip trajectories along the arc),
+so the projection after every Adam step is ten small QPs, solved together by a batched
+ADMM in numpy (variables scaled by sqrt(D), OSQP-style residual balancing of rho):
+15-40 ms in the Euclidean metric (exact to 1e-8 cm against ipax), 30-130 ms in Adam's
+metric D = sqrt(v_hat) (within 1e-3 cm of ipax's solution there; that reference is
+itself ill-conditioned), always feasible to 1e-7 cm. Run with the best schedule
+(constant step, geometric 100k -> 2M) from the same projected one-sided start, the
+projection's ~1-2 s per run counted:
+
+| limit per 10 deg | none | 2.0 cm | 1.0 cm | 0.5 cm | 0.5 cm, Euclidean projection |
+|---|---|---|---|---|---|
+| projected Adam, 30 s | 0.00390 | 0.00392 | 0.00407 | 0.00465 | 0.00477 |
+| projected Adam, 60 s | 0.00359 (0.00012) | 0.00353 (0.00010) | 0.00385 (0.00005) | 0.00437 (0.00007) | 0.00445 (0.00014) |
+| ipax, fixed 1M sample, ~30 s | 0.00504 | 0.00504 | 0.00521 | 0.00581 | |
+
+At equal time projected Adam is 20-23 % below ipax, and the constraint costs it about as
+much in relative terms (+7 % at 1 cm, +22 % at 0.5 cm by 60 s). Projecting in Adam's
+metric is slightly better than Euclidean (0.00437 vs 0.00445), within the spread.
 
 ## Arcs in one launch, 2026-10-23
 
