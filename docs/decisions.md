@@ -1767,9 +1767,21 @@ The DAO values are extrapolated the same way, from fresh seeds at 2M and 8M hist
 per angle: (4 L_8M - L_2M) / 3. The losses quoted so far at 2M per angle (0.0035-0.0037)
 carry a noise floor of ~0.001, about 30 % of the number: the loss is quadratic in a noisy
 dose. The bound has converged with statistics (0.00127 -> 0.00129 at twice the
-histories), so the gap of ~0.0012 (DAO ~1.8-2.0x the bound) is real. How much of it is
-the restriction to one aperture per angle, and how much the optimizer, is not separated
-yet.
+histories), so the gap of ~0.0012 (DAO ~1.8-2.0x the bound) is real.
+
+**A second aperture per angle closes about a third of it.** K apertures per angle as K
+sub-arcs over the same 36 angles (one arc source of 36 K segments; sub-arc k starts
+opening side k of the OAR, MU 1/K each; each sub-arc speed-limited and projected on its
+own), projected Adam with the growing sample, 120 s, extrapolated true loss:
+
+| | 1 aperture | 2 apertures | 2 apertures, 2 cm per 10 deg |
+|---|---|---|---|
+| true loss (sd), 3 seeds | 0.00240 (0.00020) | 0.00199 (0.00002) | 0.00192 (0.00003) |
+
+The gap to the bound (0.0013) shrinks from ~0.0011 to ~0.0007; the leaf-speed limit
+costs nothing here either. The rest is unattributed: more apertures, or a better
+optimum for the same apertures (the starting point, the optimizer), or both; two
+apertures ran fewer iterations (~135 against ~195) in the same time.
 
 ## Arcs in one launch, 2026-10-23
 
