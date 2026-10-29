@@ -1,0 +1,555 @@
+"""TG119 Monte Carlo planning study: three settings, one geometry, one objective.
+
+- ``imrt``: low-statistics MC FMO on 9 equidistant beams -> Siochi step-and-shoot ->
+  MC recalculation -> MC direct aperture optimization (segment shapes and weights).
+- ``vmat``: low-statistics MC FMO every 12 deg of a 360 deg arc -> Siochi arc
+  sequencing onto control points every 4 deg (3 per sector, SmartArc-style) ->
+  projected onto the leaf-speed limit -> MC DAO under that limit.
+- ``arc``: end-to-end MC DAO of the same 90 control points from the beam's-eye-view
+  start (target minus core), under the same limit; ``arc_closed``: the same from closed
+  leaves.
+
+The DAO is projected Adam with a constant step and forward histories per segment
+growing geometrically (``examples/vmat_arc_dao.py``), for ``--budget`` seconds. Plans
+are re-scored at ``--evaluate`` histories per segment on a fixed seed. Writes
+``results/<setting>.npz`` and ``results/<setting>.json`` beside this script; ``report.py``
+draws them. ``--dao beamlet`` (or ``both``, from one start) runs the conventional
+baseline instead: the same projected Adam on a beamlet Dij (``beamlet_dao.py``), then
+MC recalculation and MC segment weights, into ``results/<setting>_beamlet_dlg.*``
+(``--leaf-model ideal``: ``results/<setting>_beamlet.*``).
+Needs pyRadPlan (TG119, objectives, Siochi; not a pyRadMC dependency), a CUDA device
+and the EPICS libraries::
+
+    python studies/tg119/run.py imrt vmat arc
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+
+import fmo
+import numpy as np
+import sequencing
+from beamlet_dao import BeamletPlan
+from case import CALIBRATION, N_PAIRS, PRESCRIPTION, RESULTS, TO_MID, avoiding_tips, load_case
+from plan import (
+    LeafProjection,
+    NormTest,
+    SegmentPlan,
+    histories,
+    optimize,
+    segment_weights,
+    warm_lr,
+)
+
+EVAL_SEED = 10_000_000
+
+
+def metrics(case, dose: np.ndarray) -> dict:
+    """Return the objective and TG-119's C-shape goals (Gy): target D95 / D10, core D10."""
+    target, core = dose[case.structures["OuterTarget"]], dose[case.structures["Core"]]
+    return {
+        "loss": case.objective(dose)[0],
+        "target_D95": float(np.percentile(target, 5)),
+        "target_D10": float(np.percentile(target, 90)),
+        "target_mean": float(target.mean()),
+        "core_D10": float(np.percentile(core, 90)),
+        "core_mean": float(core.mean()),
+        "body_mean": float(dose[case.structures["BODY"]].mean()),
+    }
+
+
+def evaluate(plan: SegmentPlan, tips, weights, n: int) -> tuple[np.ndarray, dict, float]:
+    """Return the plan dose at ``n`` histories per segment on the fixed evaluation seed."""
+    t0 = time.perf_counter()
+    plan.set_tips(tips)
+    plan.seed = EVAL_SEED
+    dose = plan.dose(weights, n)
+    return dose, metrics(plan.case, dose), time.perf_counter() - t0
+
+
+def report(label: str, m: dict) -> None:
+    """Print one stage's metrics."""
+    print(f"  {label:28s} loss {m['loss']:9.2f}   target D95 {m['target_D95']:5.1f} "
+          f"D10 {m['target_D10']:5.1f}   core D10 {m['core_D10']:5.1f}   body mean "
+          f"{m['body_mean']:5.2f} Gy", flush=True)  # fmt: skip
+
+
+def run_fmo(ctx, args, angles):
+    """Beamlet Dij at ``--fmo-histories`` per beamlet and the FMO.
+
+    Returns the fluence maps, the layout, the independent check Dij (10x histories), a
+    dict of times and metrics, and the FMO plan's out-of-sample dose.
+    """
+    case = ctx["case"]
+    t0 = time.perf_counter()
+    layout = fmo.beamlet_layout(case, angles)
+    source = fmo.beamlet_source(case, ctx["xs"], ctx["spectrum"], angles, layout)
+    t_build = time.perf_counter() - t0
+    dij, t_dij = fmo.beamlet_dij(ctx["engine"], source, args.fmo_histories, seed=args.seed)
+    t0 = time.perf_counter()
+    res = fmo.fmo(case, dij, max_iter=args.fmo_iterations)
+    t_fmo = time.perf_counter() - t0
+    nnz = dij.nnz
+    in_sample = metrics(case, (dij @ res.x).reshape(case.grid.shape))
+    print(f"  FMO: {len(layout)} beamlets on {len(angles)} beams, {args.fmo_histories:,} histories "
+          f"each: Dij {t_dij:.1f} s ({dij.nnz:,} nnz), L-BFGS-B {res.nit} iterations "
+          f"{t_fmo:.1f} s", flush=True)  # fmt: skip
+    report("FMO (in-sample)", in_sample)
+    del dij
+    # the same fluence on an independent beamlet Dij at 10x the histories: its true quality
+    check, _ = fmo.beamlet_dij(ctx["engine"], source, 10 * args.fmo_histories, seed=EVAL_SEED)
+    dose = (check @ res.x).reshape(case.grid.shape)
+    out_of_sample = metrics(case, dose)
+    report("FMO (out-of-sample)", out_of_sample)
+    times = {"beamlet_build": t_build, "dij": t_dij, "fmo": t_fmo, "fmo_iterations": int(res.nit),
+             "beamlets": len(layout), "dij_nnz": int(nnz), "in_sample": in_sample,
+             "out_of_sample": out_of_sample}  # fmt: skip
+    return fmo.fluence_maps(res.x, layout, len(angles)), layout, check, times, dose
+
+
+def sequenced_on_beamlets(case, check, layout, maps) -> dict:
+    """Score the sequenced fluence on the check Dij: the sequencing's loss alone."""
+    x = maps[layout[:, 0], layout[:, 1], layout[:, 2]]
+    return metrics(case, (check @ x).reshape(case.grid.shape))
+
+
+def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
+            swo: bool = True) -> dict:  # fmt: skip
+    """Recalculate the start, run the DAO, re-score, save as ``out`` (default ``name``).
+
+    ``swo=False`` starts the DAO from the given weights (no MC segment weights first).
+    """
+    case = ctx["case"]
+    fmo_dose = extra.pop("_fmo_dose", np.zeros(0))
+    plan = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, angles, tips,
+                       seed=args.seed)  # fmt: skip
+    start_dose, recalculated, t_eval = evaluate(plan, tips, weights, args.evaluate)
+    report("start (MC recalculation)", recalculated)
+    start, t_swo = recalculated, 0.0
+    if swo:
+        t0 = time.perf_counter()
+        plan.seed = args.seed + 2
+        weights, res = segment_weights(plan, tips, weights, args.swo_histories)
+        t_swo = time.perf_counter() - t0
+        start_dose, start, _ = evaluate(plan, tips, weights, args.evaluate)
+        report(f"MC segment weights ({res.nit} it, {t_swo:.0f} s)", start)
+    print(f"  DAO: {plan.n_segments} segments, {2 * N_PAIRS * plan.n_segments} leaf edges, "
+          f"{args.budget:.0f} s budget", flush=True)  # fmt: skip
+    plan.seed = args.seed + 1
+    projection.state = None
+    if args.schedule == "norm":
+        schedule = NormTest(args.forward, args.forward_max, args.per_edge, theta=args.theta)
+    else:
+        schedule = lambda k: histories(  # noqa: E731
+            k, args.forward, args.forward_max, args.growth, args.per_edge
+        )
+    lr = args.lr if args.lr_start is None else warm_lr(args.lr_start, args.lr, args.lr_decay)
+    search = (
+        None
+        if not args.backtrack
+        else {"grow": args.grow_step, "shrink": 0.25, "max_scale": args.max_scale, "backtracks": 2}
+    )
+    trace: list = []
+    secant: list = []
+    stationary = (
+        {"window": args.stationary_window, "factor": args.stationary_factor}
+        if args.stationary
+        else None
+    )
+    final_tips, final_weights, log = optimize(
+        plan, tips, weights, args.budget, schedule, lr, projection, weight_lr=args.weight_lr,
+        weight_hold=args.weight_hold, max_iterations=args.iterations, search=search,
+        trace=trace, secant=secant, stationary=stationary,
+    )  # fmt: skip
+    if trace:
+        trace = np.array(trace)
+        print(f"  line search: {np.mean(trace[:, 1] == 1.0):.0%} full steps, "
+              f"{np.mean(trace[:, 1] == 0.0):.0%} rejected, {trace[:, 2].mean():.2f} trials "
+              f"per iteration, final scale {trace[-1, 0]:.2f}", flush=True)  # fmt: skip
+    secant = np.asarray(secant)
+    if len(secant) > 1:
+        for part, (s0, s1) in (("all", secant[:, :2].T), ("tips", secant[:, 2:].T)):
+            late = slice(len(s0) // 2, None)  # minimum along the line, pooled over steps
+            print(f"  secant ({part}): line minimum at {s0.sum() / (s0 - s1).sum():.2f} of the "
+                  f"step, late half {s0[late].sum() / (s0[late] - s1[late]).sum():.2f}",
+                  flush=True)  # fmt: skip
+    events = np.asarray(
+        [(k, block == "tips", f) for k, block, f in (stationary or {}).get("events", [])]
+    ).reshape(-1, 3)  # iteration, tips (1) or weights (0), step factor after it
+    if stationary is not None:
+        for flag, block in ((1, "tips"), (0, "weights")):
+            at = events[events[:, 1] == flag, 0].astype(int).tolist()
+            print(f"  stationary {block}: step halved at {at or 'never'}", flush=True)
+    final_dose, final, _ = evaluate(plan, final_tips, final_weights, args.evaluate)
+    report("after MC DAO" + (" (averaged)" if len(events) else ""), final)
+    print(f"  {len(log)} iterations, median forward {np.median(log[:, 3]):.2f} s, gradient "
+          f"{np.median(log[:, 4]):.2f} s, projection {np.median(log[:, 5]):.3f} s; "
+          f"evaluation {t_eval:.1f} s", flush=True)  # fmt: skip
+    summary = {"setting": name, "segments": plan.n_segments, "recalculated": recalculated,
+               "segment_weights": t_swo, "start": start, "final": final,
+               "iterations": len(log), "dao_wall": float(log[:, 3:].sum()), "evaluation": t_eval,
+               "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
+               "lr": args.lr, "weight_lr": args.weight_lr, "forward": args.forward,
+               "forward_max": args.forward_max, "budget": args.budget,
+               "lr_start": args.lr_start, "lr_decay": args.lr_decay,
+               "schedule": args.schedule, "theta": args.theta, "weight_hold": args.weight_hold,
+               "iteration_cap": args.iterations, "backtrack": args.backtrack,
+               "grow_step": args.grow_step, "max_scale": args.max_scale,
+               "stationary": stationary and {"window": args.stationary_window,
+                                             "factor": args.stationary_factor},
+               "averaged_from": int(events[events[:, 1] == 1, 0].min())
+               if (events[:, 1] == 1).any() else None,
+               **extra}  # fmt: skip
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = out or name
+    with open(RESULTS / f"{out}.json", "w") as f:
+        json.dump(summary, f, indent=1)
+    np.savez_compressed(
+        RESULTS / f"{out}.npz", angles=angles, start_tips=tips, start_weights=weights,
+        final_tips=final_tips, final_weights=final_weights, log=log,
+        start_dose=start_dose.astype(np.float32), final_dose=final_dose.astype(np.float32),
+        fmo_dose=fmo_dose.astype(np.float32), search=np.asarray(trace), secant=secant,
+        events=events,
+    )  # fmt: skip
+    if summary["averaged_from"] is not None:  # the last iterate too, for comparison
+        last_tips, last_weights = stationary["last"]
+        last_dose, last, _ = evaluate(plan, last_tips, last_weights, args.evaluate)
+        report("last iterate", last)
+        with open(RESULTS / f"{out}_last.json", "w") as f:
+            json.dump({**summary, "final": last, "iterate": "last"}, f, indent=1)
+        np.savez_compressed(
+            RESULTS / f"{out}_last.npz", angles=angles, start_tips=tips, start_weights=weights,
+            final_tips=last_tips, final_weights=last_weights, log=log,
+            start_dose=start_dose.astype(np.float32), final_dose=last_dose.astype(np.float32),
+            fmo_dose=fmo_dose.astype(np.float32), events=events,
+        )  # fmt: skip
+    return summary
+
+
+def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -> dict:
+    """Run the conventional route: DAO on a beamlet Dij, MC recalculation, MC weights."""
+    case = ctx["case"]
+    fmo_dose = extra.pop("_fmo_dose", np.zeros(0))
+    dij_angles = np.unique(angles)
+    t0 = time.perf_counter()
+    layout = fmo.beamlet_layout(case, dij_angles, margin=args.dao_margin)
+    source = fmo.beamlet_source(case, ctx["xs"], ctx["spectrum"], dij_angles, layout)
+    dij, t_dij = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=args.seed + 3)
+    t_build = time.perf_counter() - t0 - t_dij
+    print(f"  beamlet Dij: {len(layout)} beamlets on {len(dij_angles)} angles, "
+          f"{args.dao_histories:,} histories each: {t_dij:.1f} s ({dij.nnz:,} nnz)",
+          flush=True)  # fmt: skip
+    dlg, transmission, field, t_field = 0.0, 0.0, None, 0.0
+    if args.leaf_model == "dlg":
+        with open(CALIBRATION) as f:
+            calibration = json.load(f)
+        dlg, transmission = calibration["dlg"], calibration["transmission"]
+        t1 = time.perf_counter()
+        field = fmo.field_dij(ctx["engine"], case, ctx["xs"], ctx["spectrum"], dij_angles,
+                              args.field_histories, seed=args.seed + 6)  # fmt: skip
+        t_field = time.perf_counter() - t1
+        print(f"  leaf model: DLG {10 * dlg:.2f} mm, transmission {100 * transmission:.2f} %; "
+              f"open-field columns {t_field:.1f} s", flush=True)  # fmt: skip
+    plan = BeamletPlan(case, dij, layout, dij_angles, angles, field=field, dlg=dlg,
+                       transmission=transmission)  # fmt: skip
+    plan.set_tips(tips)
+    start = metrics(case, plan.dose(weights))
+    report("start (beamlet model)", start)
+    projection.state = None
+    final_tips, final_weights, log = optimize(
+        plan, tips, weights, args.beamlet_budget, lambda k: (0, 0), args.lr, projection,
+        log_every=100, keep_best=True,
+    )  # fmt: skip
+    plan.set_tips(final_tips)
+    x, transmitted = plan.fluence(final_weights), plan.transmitted(final_weights)
+    in_sample = metrics(case, plan.dose(final_weights))
+    report("after beamlet DAO (in-sample)", in_sample)
+    del plan, dij
+    # the same apertures on an independent beamlet Dij: the beamlet model's own verdict
+    check, _ = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=EVAL_SEED)
+    beamlet_dose = (check @ x + transmitted).reshape(case.grid.shape)
+    del check
+    out_of_sample = metrics(case, beamlet_dose)
+    report("after beamlet DAO (out-of-sample)", out_of_sample)
+    mc = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, angles, final_tips,
+                     seed=args.seed + 4)  # fmt: skip
+    final_dose, final, t_eval = evaluate(mc, final_tips, final_weights, args.evaluate)
+    report("MC recalculation", final)
+    t1 = time.perf_counter()
+    mc.seed = args.seed + 5
+    swo_weights, res = segment_weights(mc, final_tips, final_weights, args.swo_histories)
+    t_swo = time.perf_counter() - t1
+    swo_dose, swo, _ = evaluate(mc, final_tips, swo_weights, args.evaluate)
+    report(f"MC segment weights ({res.nit} it, {t_swo:.0f} s)", swo)
+    print(f"  {len(log)} iterations, median step {np.median(log[:, 3:].sum(axis=1)):.3f} s",
+          flush=True)  # fmt: skip
+    summary = {"setting": name, "segments": len(angles), "beamlets": len(layout),
+               "leaf_model": args.leaf_model, "dlg": dlg, "transmission": transmission,
+               "field_columns": t_field, "dij": t_dij, "beamlet_build": t_build,
+               "dij_histories": args.dao_histories,
+               "dij_margin": args.dao_margin, "start_beamlets": start,
+               "final_in_sample": in_sample, "final_out_of_sample": out_of_sample,
+               "final": final, "swo": swo, "segment_weights": t_swo, "iterations": len(log),
+               "dao_wall": float(log[:, 3:].sum()), "evaluation": t_eval,
+               "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
+               **extra}  # fmt: skip
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    suffix = "_beamlet" if args.leaf_model == "ideal" else "_beamlet_dlg"
+    with open(RESULTS / f"{name}{suffix}.json", "w") as f:
+        json.dump(summary, f, indent=1)
+    np.savez_compressed(
+        RESULTS / f"{name}{suffix}.npz", angles=angles, start_tips=tips, start_weights=weights,
+        final_tips=final_tips, final_weights=final_weights, swo_tips=final_tips,
+        swo_weights=swo_weights, log=log, beamlet_dose=beamlet_dose.astype(np.float32),
+        final_dose=final_dose.astype(np.float32), swo_dose=swo_dose.astype(np.float32),
+        fmo_dose=fmo_dose.astype(np.float32),
+    )  # fmt: skip
+    return summary
+
+
+def run_hybrid(ctx, args, name) -> dict:
+    """MC DAO from the conventional DLG plan (before its MC segment weights, which overfit).
+
+    The conventional plan is already leaf-speed feasible, so the MC DAO starts from its
+    tips and weights as they are, with no MC segment weights first.
+    """
+    with np.load(RESULTS / f"{name}_beamlet_dlg.npz") as warm:
+        angles, tips = warm["angles"], warm["final_tips"]
+        weights = warm["final_weights"]
+    delta = None if name == "imrt" else control_points(args)[2]
+    projection = LeafProjection(len(angles), delta)
+    print(f"  MC DAO from the conventional DLG plan: lr {args.lr}, weight lr "
+          f"{args.weight_lr}, forward {args.forward:,} -> {args.forward_max:,}",
+          flush=True)  # fmt: skip
+    return run_dao(ctx, args, name, angles, tips, weights, projection,
+                   {"warm_start": "beamlet_dlg"}, out=f"{name}_hybrid{args.tag}",
+                   swo=False)  # fmt: skip
+
+
+def imrt(ctx, args):
+    """Start of setting 1: FMO on 9 beams, Siochi step-and-shoot."""
+    angles = np.arange(0.0, 360.0, 40.0)
+    maps, layout, check, times, fmo_dose = run_fmo(ctx, args, angles)
+    t0 = time.perf_counter()
+    shapes, weights = sequencing.imrt(maps, levels=args.levels)
+    delivered = np.stack([np.tensordot(w, s, 1) for s, w in zip(shapes, weights, strict=True)])
+    tips, seg_angles, split = [], [], 0
+    for b, s in enumerate(shapes):
+        t, _, n_split = sequencing.shapes_to_tips(s)
+        tips.append(t), seg_angles.extend([angles[b]] * len(s))
+        split += n_split
+    tips, weights = np.concatenate(tips), np.concatenate(weights)
+    t_seq = time.perf_counter() - t0
+    print(f"  Siochi ({args.levels} levels): {len(weights)} segments "
+          f"({', '.join(str(len(s)) for s in shapes)} per beam), {split} split rows, "
+          f"{t_seq:.2f} s", flush=True)  # fmt: skip
+    seq_beamlets = sequenced_on_beamlets(ctx["case"], check, layout, delivered)
+    report("sequenced (beamlet model)", seq_beamlets)
+    del check
+    extra = {"fmo": times, "sequencing": t_seq, "split_rows": split, "_fmo_dose": fmo_dose,
+             "sequenced_beamlets": seq_beamlets}  # fmt: skip
+    return np.asarray(seg_angles), tips, weights, LeafProjection(len(weights), None), extra
+
+
+def control_points(args) -> tuple[np.ndarray, np.ndarray, float]:
+    """FMO sector centres, control points, and the leaf travel limit per control point."""
+    sectors = np.arange(0.0, 360.0, args.fmo_spacing) + 0.5 * args.fmo_spacing
+    cps = np.arange(0.0, 360.0, args.cp_spacing) + 0.5 * args.cp_spacing
+    delta = args.leaf_speed * args.cp_spacing * TO_MID if args.leaf_speed > 0 else None
+    return sectors, cps, delta
+
+
+def vmat(ctx, args):
+    """Start of setting 2: FMO per sector, Siochi arc sequencing, projected on the limit."""
+    sectors, cps, delta = control_points(args)
+    per_sector = round(args.fmo_spacing / args.cp_spacing)
+    maps, layout, check, times, fmo_dose = run_fmo(ctx, args, sectors)
+    t0 = time.perf_counter()
+    shapes, weights = sequencing.arc(maps, per_sector, levels=args.levels)
+    delivered = np.tensordot(weights.reshape(-1, per_sector)[..., None, None]
+                             * shapes.reshape(-1, per_sector, *shapes.shape[1:]),
+                             np.ones(per_sector), axes=([1], [0]))  # fmt: skip
+    tips, is_open, split = sequencing.shapes_to_tips(shapes)
+    seq_beamlets = sequenced_on_beamlets(ctx["case"], check, layout, delivered)
+    del check
+    unprojected = tips.copy()
+    projection = LeafProjection(len(cps), delta)
+    sequenced = projection.max_travel(tips) / TO_MID
+    # closed pairs absorb the travel limit: cheap to move, the apertures barely change
+    tips = projection(tips, np.where(is_open, 1.0, 1e-3)[..., None].repeat(2, axis=-1))
+    projection.state = None
+    t_seq = time.perf_counter() - t0
+    limit = "none" if delta is None else f"{delta / TO_MID:.2f}"
+    print(f"  Siochi arc: {len(weights)} apertures, {split} split rows; max leaf travel "
+          f"{sequenced:.2f} cm per control point before projection, limit {limit}; "
+          f"{t_seq:.2f} s", flush=True)  # fmt: skip
+    report("sequenced (beamlet model)", seq_beamlets)
+    plan = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], ctx["case"], cps, unprojected)
+    _, seq_mc, _ = evaluate(plan, unprojected, weights, args.evaluate)
+    report("sequenced, unprojected (MC)", seq_mc)
+    extra = {"fmo": times, "sequencing": t_seq, "split_rows": split, "_fmo_dose": fmo_dose,
+             "sequenced_max_travel_iso": sequenced, "sequenced_beamlets": seq_beamlets,
+             "sequenced_unprojected_mc": seq_mc}  # fmt: skip
+    return cps, tips, weights, projection, extra
+
+
+def arc(ctx, args):
+    """Start of setting 3: the beam's-eye-view start (target minus core) on the limit."""
+    case = ctx["case"]
+    _, cps, delta = control_points(args)
+    projection = LeafProjection(len(cps), delta)
+    tips = projection(avoiding_tips(case, cps))
+    projection.state = None
+    plan = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, cps, tips, seed=args.seed)
+    unit = plan.dose(np.ones(len(cps)), 200_000)
+    weights = np.full(len(cps), PRESCRIPTION / unit[case.structures["OuterTarget"]].mean())
+    return cps, tips, weights, projection, {}
+
+
+def arc_closed(ctx, args):
+    """Start the end-to-end arc from closed leaves (PyDoseRT's start), shut on the axis.
+
+    The weights stay the beam's-eye-view start's: the update is multiplicative, so a zero
+    weight never moves, and the tip gradient scales with the weight.
+    """
+    cps, tips, weights, projection, extra = arc(ctx, args)
+    return cps, np.zeros_like(tips), weights, projection, {**extra, "start": "closed"}
+
+
+def main() -> None:
+    """Set up TG119 and run the requested settings."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("settings", nargs="+", choices=("imrt", "vmat", "arc", "arc_closed"))
+    parser.add_argument("--fmo-histories", type=int, default=2000, help="per beamlet")
+    parser.add_argument("--fmo-iterations", type=int, default=500)
+    parser.add_argument("--levels", type=int, default=5, help="Siochi stratification levels")
+    parser.add_argument("--fmo-spacing", type=float, default=12.0, help="VMAT sector (deg)")
+    parser.add_argument("--cp-spacing", type=float, default=4.0, help="control points (deg)")
+    parser.add_argument("--leaf-speed", type=float, default=2.5 / 4.8,
+                        help="cm at the isocentre per degree (2.5 cm/s at 4.8 deg/s); "
+                             "0: none")  # fmt: skip
+    parser.add_argument("--swo-histories", type=int, default=500_000,
+                        help="per segment, for the MC segment-weight optimization")  # fmt: skip
+    parser.add_argument("--budget", type=float, default=300.0, help="DAO seconds")
+    parser.add_argument("--forward", type=int, default=100_000)
+    parser.add_argument("--forward-max", type=int, default=2_000_000)
+    parser.add_argument("--growth", type=float, default=1.03)
+    parser.add_argument("--per-edge", type=int, default=500)
+    parser.add_argument("--lr", type=float, default=0.03, help="Adam step on tips (mid-plane cm)")
+    parser.add_argument("--lr-start", type=float, default=None,
+                        help="MC DAO first step, relaxing to --lr (default: constant)")  # fmt: skip
+    parser.add_argument("--lr-decay", type=float, default=50.0,
+                        help="iterations over which --lr-start relaxes (e-folding)")  # fmt: skip
+    parser.add_argument("--schedule", choices=("geometric", "norm"), default="geometric",
+                        help="MC DAO forward histories: grown by --growth per iteration, or "
+                             "when the tip gradient fails the norm test")  # fmt: skip
+    parser.add_argument("--theta", type=float, default=1.0, help="norm test tolerance")
+    parser.add_argument("--iterations", type=int, default=None,
+                        help="MC DAO iteration cap (the budget still applies)")  # fmt: skip
+    parser.add_argument(
+        "--backtrack",
+        action="store_true",
+        help="MC DAO: line search on the iteration's own (correlated) seed",
+    )
+    parser.add_argument("--grow-step", type=float, default=1.2,
+                        help="line search: step scale growth after a full step")  # fmt: skip
+    parser.add_argument("--max-scale", type=float, default=10.0,
+                        help="line search: largest step scale (times --lr)")  # fmt: skip
+    parser.add_argument("--weight-hold", type=int, default=0,
+                        help="MC DAO iterations with the segment weights held")  # fmt: skip
+    parser.add_argument(
+        "--stationary",
+        action="store_true",
+        help="halve each block's step when a Pflug-type test finds it "
+        "stationary; average the iterates from the first tips detection",
+    )
+    parser.add_argument(
+        "--stationary-window", type=int, default=30, help="steps the stationarity test sums over"
+    )
+    parser.add_argument(
+        "--stationary-factor", type=float, default=0.5, help="step factor at each detection"
+    )
+    parser.add_argument("--tag", default="", help="suffix of the MC DAO's results files")
+    parser.add_argument("--evaluate", type=int, default=1_000_000, help="histories per segment")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--dao",
+        choices=("mc", "beamlet", "both", "hybrid"),
+        default="mc",
+        help="MC DAO, the conventional beamlet-Dij DAO, both from one start, or the MC "
+        "DAO warm-started from the conventional DLG plan (results/<setting>_hybrid.*)",
+    )
+    parser.add_argument("--weight-lr", type=float, default=0.05,
+                        help="relative Adam step on the segment weights")  # fmt: skip
+    parser.add_argument(
+        "--dao-histories",
+        type=int,
+        default=20_000,
+        help="per beamlet, for the conventional DAO's Dij",
+    )
+    parser.add_argument(
+        "--dao-margin",
+        type=float,
+        default=1.0,
+        help="cm around the target's beam's-eye view covered by beamlets",
+    )
+    parser.add_argument(
+        "--leaf-model",
+        choices=("dlg", "ideal"),
+        default="dlg",
+        help="conventional DAO's MLC: commissioned leaf gap and transmission "
+        "(calibrate_mlc.py; results/<setting>_beamlet_dlg.*) or ideal "
+        "leaves (results/<setting>_beamlet.*)",
+    )
+    parser.add_argument(
+        "--field-histories",
+        type=int,
+        default=1_000_000,
+        help="per angle, for the open-field (transmission) columns",
+    )
+    parser.add_argument("--beamlet-budget", type=float, default=600.0,
+                        help="conventional DAO seconds (after its Dij)")  # fmt: skip
+    args = parser.parse_args()
+
+    from pyradmc.backends.warp.engine import WarpEngine
+    from pyradmc.data.tabulated.build import download_library
+    from pyradmc.data.tabulated.precompile import compile_materials
+    from pyradmc.data.tabulated.source import TabulatedCrossSections
+    from pyradmc.geometry.spectrum import ali_rogers_mv
+
+    t0 = time.perf_counter()
+    case = load_case()
+    data = compile_materials(
+        download_library("epdl").read_text(encoding="latin-1"),
+        download_library("eedl").read_text(encoding="latin-1"),
+        e_max=7.0,
+    )
+    xs = TabulatedCrossSections(data, geometry_densities=case.grid.max_density_by_material())
+    engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0")
+    ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": ali_rogers_mv("varian-6mv")}
+    print(f"TG119 on {case.grid.shape} voxels of {case.grid.spacing} cm, setup "
+          f"{time.perf_counter() - t0:.1f} s", flush=True)  # fmt: skip
+    for name in args.settings:
+        print(f"-- {name} --", flush=True)
+        if args.dao == "hybrid":
+            run_hybrid(ctx, args, name)
+            continue
+        starts = {"imrt": imrt, "vmat": vmat, "arc": arc, "arc_closed": arc_closed}
+        angles, tips, weights, projection, extra = starts[name](ctx, args)
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(RESULTS / f"{name}_start.npz", angles=angles, tips=tips,
+                            weights=weights)  # fmt: skip
+        if args.dao in ("beamlet", "both"):
+            print("  conventional: beamlet DAO", flush=True)
+            run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, dict(extra))
+        if args.dao in ("mc", "both"):
+            print("  MC DAO", flush=True)
+            run_dao(ctx, args, name, angles, tips, weights, projection, dict(extra),
+                    out=name + args.tag)  # fmt: skip
+
+
+if __name__ == "__main__":
+    main()
