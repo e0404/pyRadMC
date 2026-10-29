@@ -22,9 +22,14 @@ from pyradmc.geometry.segments import SegmentedFanSource
 
 
 class SegmentPlan:
-    """Per-segment doses (Gy per unit weight), the objective and the tip gradients."""
+    """Per-segment doses (Gy per unit weight), the objective and the tip gradients.
 
-    def __init__(self, engine, xs, spectrum, case, angles, tips, seed: int = 1) -> None:
+    ``aperture`` (``{"aperture_sampling": delta, "aperture_margin": m}``) importance-samples
+    each segment's aperture in the forward runs (unbiased; the edge gradient is unchanged).
+    """
+
+    def __init__(self, engine, xs, spectrum, case, angles, tips, seed: int = 1,
+                 aperture: dict | None = None) -> None:  # fmt: skip
         self.engine, self.case = engine, case
         self.angles = np.asarray(angles, dtype=float)
         self.seed = seed
@@ -39,6 +44,7 @@ class SegmentPlan:
             frames=[frames[a] for a in self.angles],
             tips_neg=tips[..., 0],
             tips_pos=tips[..., 1],
+            **(aperture or {}),
         )
         # dose per fan history x fan area = dose per unit fluence (photons/cm^2)
         self.unit = FIELD_U * FIELD_V * DOSE_UNIT

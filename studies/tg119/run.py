@@ -124,8 +124,13 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     """
     case = ctx["case"]
     fmo_dose = extra.pop("_fmo_dose", np.zeros(0))
+    aperture = None
+    if args.aperture_sampling is not None:
+        aperture = {"aperture_sampling": args.aperture_sampling}
+        if args.aperture_margin is not None:
+            aperture["aperture_margin"] = args.aperture_margin
     plan = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, angles, tips,
-                       seed=args.seed)  # fmt: skip
+                       seed=args.seed, aperture=aperture)  # fmt: skip
     start_dose, recalculated, t_eval = evaluate(plan, tips, weights, args.evaluate)
     report("start (MC recalculation)", recalculated)
     start, t_swo = recalculated, 0.0
@@ -200,6 +205,8 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "grow_step": args.grow_step, "max_scale": args.max_scale,
                "stationary": stationary and {"window": args.stationary_window,
                                              "factor": args.stationary_factor},
+               "aperture_sampling": args.aperture_sampling,
+               "aperture_margin": args.aperture_margin,
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
                **extra}  # fmt: skip
@@ -471,6 +478,19 @@ def main() -> None:
     )
     parser.add_argument(
         "--stationary-factor", type=float, default=0.5, help="step factor at each detection"
+    )
+    parser.add_argument(
+        "--aperture-sampling",
+        type=float,
+        default=None,
+        help="defensive uniform share of the MC DAO's aperture importance "
+        "sampling (rescoring stays uniform); default off",
+    )
+    parser.add_argument(
+        "--aperture-margin",
+        type=float,
+        default=None,
+        help="mid-plane cm around the leaf openings (default: the engine's)",
     )
     parser.add_argument("--tag", default="", help="suffix of the MC DAO's results files")
     parser.add_argument("--evaluate", type=int, default=1_000_000, help="histories per segment")
