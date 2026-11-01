@@ -26,7 +26,7 @@ import argparse
 import json
 
 import numpy as np
-from case import load_case
+from case import MACHINES, load_case
 from plan import SegmentPlan
 from run import RESULTS, metrics
 
@@ -54,16 +54,29 @@ def main() -> None:
     from pyradmc.data.tabulated.build import download_library
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
+    from pyradmc.geometry.field import MagneticField
     from pyradmc.geometry.spectrum import ali_rogers_mv
 
-    case = load_case()
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
         e_max=7.0,
     )
-    xs = TabulatedCrossSections(data, geometry_densities=case.grid.max_density_by_material())
-    engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0")
+    setups = {}
+
+    def setup(field: float, air_margin: float):
+        """Case, cross sections and engine of a plan's field and grid, built once."""
+        if (field, air_margin) not in setups:
+            case = load_case(air_margin=air_margin)
+            xs = TabulatedCrossSections(
+                data, geometry_densities=case.grid.max_density_by_material()
+            )
+            magnetic = MagneticField.uniform((0.0, 0.0, field)) if field else None
+            engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0",
+                                magnetic_field=magnetic, exterior_air=None)  # fmt: skip
+            setups[field, air_margin] = (case, xs, engine)
+        return setups[field, air_margin]
+
     spectrum = ali_rogers_mv("varian-6mv")
     arms = tuple(STAGES) if args.arm == "all" else (args.arm,)
     for setting, arm in [(s, a) for s in args.settings for a in arms]:
@@ -72,12 +85,14 @@ def main() -> None:
         saved = dict(np.load(RESULTS / f"{name}.npz"))
         with open(RESULTS / f"{name}.json") as f:
             info = json.load(f)
+        case, xs, engine = setup(info.get("field", 0.0), info.get("air_margin", 0.0))
+        machine = MACHINES[info.get("machine", "mlc")]
         for stage in [s for s in stages if args.stage in (None, s)]:
             if args.check:
-                _check(engine, xs, spectrum, case, name, stage, saved, info)
+                _check(engine, xs, spectrum, case, name, stage, saved, info, machine)
                 continue
             tips, weights = saved[f"{stage}_tips"], saved[f"{stage}_weights"]
-            plan = SegmentPlan(engine, xs, spectrum, case, saved["angles"], tips)
+            plan = SegmentPlan(engine, xs, spectrum, case, saved["angles"], tips, machine=machine)
             losses = {}
             for n, seed in SEEDS.items():
                 plan.seed = seed
@@ -97,10 +112,11 @@ def main() -> None:
         np.savez_compressed(RESULTS / f"{name}.npz", **saved)
 
 
-def _check(engine, xs, spectrum, case, name: str, stage: str, saved, info) -> None:
+def _check(engine, xs, spectrum, case, name: str, stage: str, saved, info, machine) -> None:
     """Score one re-scored stage at 32M and compare with its 2M/8M extrapolation."""
     m = info[f"{stage}_rescored"]
-    plan = SegmentPlan(engine, xs, spectrum, case, saved["angles"], saved[f"{stage}_tips"])
+    plan = SegmentPlan(engine, xs, spectrum, case, saved["angles"], saved[f"{stage}_tips"],
+                       machine=machine)  # fmt: skip
     n, plan.seed = CHECK
     dose = plan.dose(saved[f"{stage}_weights"], n)
     m["loss_32M"] = case.objective(dose)[0]

@@ -23,9 +23,7 @@ GOALS = {"target D10": 55.0, "core D10": 25.0}
 
 def main() -> None:
     """Print the graded table."""
-    case = load_case()
-    target, core = case.structures["OuterTarget"], case.structures["Core"]
-    body = case.structures["BODY"]
+    cases: dict[float, object] = {}
     print(f"objectives: {OBJECTIVES}; doses at 32M, scaled to target D95 = 50 Gy")
     print(f"{'':6s} {'arm':17s} {'loss':>7s} {'scale':>6s} {'tgt D10':>8s} {'core D10':>9s} "
           f"{'core mean':>10s} {'body mean':>10s}  goals")  # fmt: skip
@@ -39,7 +37,14 @@ def main() -> None:
                     continue
                 dose = saved["final_dose_32M"].astype(float)
             with open(RESULTS / f"{name}.json") as f:
-                loss = json.load(f)["final_rescored"]["loss_8M_32M"]
+                info = json.load(f)
+            loss = info["final_rescored"]["loss_8M_32M"]
+            air_margin = info.get("air_margin", 0.0)
+            if air_margin not in cases:
+                cases[air_margin] = load_case(air_margin=air_margin)
+            structures = cases[air_margin].structures
+            target, core = structures["OuterTarget"], structures["Core"]
+            body = structures["BODY"]
             scale = 50.0 / np.percentile(dose[target], 5)
             dose *= scale
             values = {"target D10": np.percentile(dose[target], 90),

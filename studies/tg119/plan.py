@@ -15,10 +15,24 @@ import time
 
 import numpy as np
 import scipy.sparse as sp
-from case import DOSE_UNIT, FIELD_U, FIELD_V, N_PAIRS, TIP_LIMIT, make_fan, make_stack, project
+from case import (
+    DOSE_UNIT,
+    FIELD_U,
+    FIELD_V,
+    MACHINES,
+    TIP_LIMIT,
+    make_fan,
+    make_stack,
+    project,
+)
+from scipy import ndimage, signal
 
+from pyradmc.geometry.segment_edge_steps import SegmentedEdgeStepSource
 from pyradmc.geometry.segment_edges import SegmentedEdgeSource
 from pyradmc.geometry.segments import SegmentedFanSource
+from pyradmc.scoring.grid import ScoringGrid
+
+GRADIENT_BOX_MARGIN = 4  # voxels kept around the objective's active ones
 
 
 class SegmentPlan:
@@ -26,33 +40,41 @@ class SegmentPlan:
 
     ``aperture`` (``{"aperture_sampling": delta, "aperture_margin": m}``) importance-samples
     each segment's aperture in the forward runs (unbiased; the edge gradient is unchanged).
+    ``machine``'s jaws track the tips and are not differentiated: they clear the opening
+    by a margin, so the leaf edges' gradients see them only as attenuation.
     """
 
     def __init__(self, engine, xs, spectrum, case, angles, tips, seed: int = 1,
-                 aperture: dict | None = None) -> None:  # fmt: skip
-        self.engine, self.case = engine, case
+                 aperture: dict | None = None, machine=MACHINES["mlc"]) -> None:  # fmt: skip
+        self.engine, self.case, self.machine = engine, case, machine
         self.angles = np.asarray(angles, dtype=float)
         self.seed = seed
         fans, frames = {}, {}
         for angle in np.unique(self.angles):  # segments at one angle share fan and frame
             fans[angle] = make_fan(case, spectrum, angle)
-            frames[angle] = make_stack(case, angle, tips[0]).frame
+            frames[angle] = make_stack(case, angle, tips[0], machine).frame
         self.source = SegmentedFanSource(
             [fans[a] for a in self.angles],
-            make_stack(case, self.angles[0], tips[0]),
+            make_stack(case, self.angles[0], tips[0], machine),
             xs,
             frames=[frames[a] for a in self.angles],
             tips_neg=tips[..., 0],
             tips_pos=tips[..., 1],
+            **self._jaw_keywords(tips),
             **(aperture or {}),
         )
         # dose per fan history x fan area = dose per unit fluence (photons/cm^2)
         self.unit = FIELD_U * FIELD_V * DOSE_UNIT
+        self.box = None  # the gradient's voxel box: (lower, upper, its scoring grid)
 
     @property
     def n_segments(self) -> int:
         """Number of segments."""
         return len(self.angles)
+
+    def _jaw_keywords(self, tips: np.ndarray) -> dict:
+        settings = self.machine.jaw_settings(tips)
+        return {} if settings is None else {"jaw_neg": settings[0], "jaw_pos": settings[1]}
 
     def _seed(self) -> int:
         self.seed += 1
@@ -60,7 +82,8 @@ class SegmentPlan:
 
     def set_tips(self, tips: np.ndarray) -> None:
         """Re-target the plan to new tips (arrays only, no MLC objects)."""
-        self.source = self.source.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1])
+        self.source = self.source.with_settings(tips_neg=tips[..., 0], tips_pos=tips[..., 1],
+                                                **self._jaw_keywords(tips))  # fmt: skip
 
     def segment_doses(self, n_per_segment: int, seed: int | None = None) -> sp.csc_matrix:
         """``(voxels, segments)`` Gy per unit weight: one correlated, untruncated Dij.
@@ -73,24 +96,76 @@ class SegmentPlan:
             n_batches=2,
             seed=self._seed() if seed is None else seed,
             truncation=0.0,
+            scoring_grid=self.case.scoring,
+            **self.case.transport,
         )
         shape = (dij.n_voxels, dij.n_beamlets)
         return sp.csc_matrix((dij.dose * self.unit, dij.indices, dij.indptr), shape=shape)
+
+    def step_doses(self, old: np.ndarray, new: np.ndarray, n_per_column: int) -> sp.csc_matrix:
+        """``(voxels, segments)`` change of Gy per unit weight from tips ``old`` to ``new``.
+
+        First order at the step's midpoint: histories in the swept strips only. Leaves the
+        plan at ``new``. The columns are independent, unlike the correlated forward run's:
+        their noise stays in the dose, so correlations would add up along the iterations.
+        """
+        self.set_tips(0.5 * (old + new))
+        edges = SegmentedEdgeSource(self.source, devices=self.machine.mlc_devices)
+        dij = self.engine.run_dij(
+            SegmentedEdgeStepSource(edges, (new - old).reshape(-1)),
+            n_histories_per_beamlet=n_per_column,
+            n_batches=2,
+            seed=self._seed(),
+            truncation=0.0,
+            correlated=False,
+            scoring_grid=self.case.scoring,
+            **self.case.transport,
+        )
+        self.set_tips(new)
+        shape = (dij.n_voxels, dij.n_beamlets)
+        columns = sp.csc_matrix((dij.dose * self.unit, dij.indices, dij.indptr), shape=shape)
+        return (columns[:, ::2] - columns[:, 1::2]).tocsc()
 
     def dose(self, weights: np.ndarray, n_per_segment: int) -> np.ndarray:
         """Return the plan dose (Gy) on the grid."""
         return (self.segment_doses(n_per_segment) @ weights).reshape(self.case.grid.shape)
 
+    def gradient_box(self, grad_dose: np.ndarray) -> tuple[np.ndarray, ScoringGrid | None]:
+        """Crop the objective gradient to a box around its nonzero voxels; return its grid too.
+
+        Each edge of a contraction folds a dense map of the scoring grid, the gradient's
+        main cost once histories are few; voxels of zero weight add nothing to it, so
+        the box returns the same contraction. Kept while the voxels stay inside.
+        """
+        if self.case.scoring is not None or not np.any(grad_dose):
+            return grad_dose, self.case.scoring
+        active = np.nonzero(grad_dose)
+        lower = np.array([axis.min() for axis in active])
+        upper = np.array([axis.max() + 1 for axis in active])
+        if self.box is None or np.any(lower < self.box[0]) or np.any(upper > self.box[1]):
+            grid = self.case.grid
+            low = np.maximum(lower - GRADIENT_BOX_MARGIN, 0)
+            high = np.minimum(upper + GRADIENT_BOX_MARGIN, grid.shape)
+            origin = tuple(np.asarray(grid.origin) + low * np.asarray(grid.spacing))
+            shape = tuple(int(n) for n in high - low)
+            scoring = ScoringGrid.rebin(grid, shape, grid.spacing, origin)
+            self.box = (low, high, scoring)
+        low, high, scoring = self.box
+        return grad_dose[tuple(slice(a, b) for a, b in zip(low, high, strict=True))], scoring
+
     def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int) -> np.ndarray:
-        """dL/d(tip), ``(segments, N_PAIRS, 2)``: one edge contraction for the whole plan."""
+        """dL/d(tip), ``(segments, n_pairs, 2)``: one edge contraction for the whole plan."""
+        cropped, scoring = self.gradient_box(grad_dose)
         result = self.engine.run_beamlet_contraction(
-            SegmentedEdgeSource(self.source),
-            grad_dose,
+            SegmentedEdgeSource(self.source, devices=self.machine.mlc_devices),
+            cropped,
             n_histories_per_beamlet=n_per_edge,
             n_batches=2,
             seed=self._seed(),
+            scoring_grid=scoring,
+            **self.case.transport,
         )
-        values = result.values.reshape(self.n_segments, N_PAIRS, 2)
+        values = result.values.reshape(self.n_segments, self.machine.n_pairs, 2)
         return self.unit * weights[:, None, None] * values
 
 
@@ -101,22 +176,24 @@ class LeafProjection:
     ``|x(a+1) - x(a)| <= delta`` between consecutive control points, ``D`` Adam's metric;
     batched ADMM (OSQP's splitting, variables scaled by ``sqrt(dij)``, residual-balanced
     penalty, warm start) to ``tol`` cm, a few microns at the default against
-    0.03 cm steps. ``delta=None``: clip and uncross only (static fields).
+    0.03 cm steps. ``delta=None``: clip and uncross only (static fields). ``limit`` and
+    ``delta`` are scalars or one value per pair (layers sit at different mid-planes).
     """
 
     RHO_CHANGE = 2.0  # 5 (OSQP default) stalls at the iteration cap on Adam's spread metric
 
-    def __init__(self, n_cp: int, delta: float | None, tol: float = 1e-5) -> None:
+    def __init__(self, n_cp: int, delta, tol: float = 1e-5, limit=TIP_LIMIT) -> None:
         self.n_cp, self.n = n_cp, 2 * n_cp
-        self.delta, self.tol = delta, tol
+        self.delta, self.tol, self.limit = delta, tol, limit
         self.state = None
         if delta is None:
             return
         # constraint rows C x: identity (field), neg - pos (uncrossed), travel of each side
-        self.lo = np.concatenate([np.full(self.n, -TIP_LIMIT), np.full(n_cp, -np.inf),
-                                  np.full(2 * (n_cp - 1), -delta)])  # fmt: skip
-        self.hi = np.concatenate([np.full(self.n, TIP_LIMIT), np.zeros(n_cp),
-                                  np.full(2 * (n_cp - 1), delta)])  # fmt: skip
+        pairs = np.broadcast(np.asarray(limit), np.asarray(delta)).size
+        tip = np.broadcast_to(limit, (pairs,))[:, None] * np.ones((pairs, self.n))
+        travel = np.broadcast_to(delta, (pairs,))[:, None] * np.ones((pairs, 2 * (n_cp - 1)))
+        self.lo = np.concatenate([-tip, np.full((pairs, n_cp), -np.inf), -travel], axis=1)
+        self.hi = np.concatenate([tip, np.zeros((pairs, n_cp)), travel], axis=1)
         eye = np.eye(self.n)
         self.gram = self._ct(self._c(eye))  # C^T C (symmetric), banded when interleaved
         self.order = np.arange(self.n).reshape(2, n_cp).T.ravel()  # neg_0, pos_0, neg_1, ...
@@ -165,9 +242,9 @@ class LeafProjection:
         return (inverse @ rhs[:, :, None])[:, :, 0]
 
     def __call__(self, tips: np.ndarray, metric: np.ndarray | None = None) -> np.ndarray:
-        """Project ``(n_cp, N_PAIRS, 2)`` tips; ``metric`` has their shape."""
+        """Project ``(n_cp, n_pairs, 2)`` tips; ``metric`` has their shape."""
         if self.delta is None:
-            return project(tips.copy())
+            return project(tips.copy(), self.limit)
         a = self.n_cp
         y = np.concatenate([tips[:, :, 0].T, tips[:, :, 1].T], axis=1)  # (pairs, 2A)
         d = np.ones_like(y) if metric is None else np.concatenate(
@@ -209,7 +286,7 @@ class LeafProjection:
         self.state = (z, lam, rho)
         self.iterations = it
         x = u / s
-        return project(np.stack([x[:, :a].T, x[:, a:].T], axis=-1))
+        return project(np.stack([x[:, :a].T, x[:, a:].T], axis=-1), self.limit)
 
     @staticmethod
     def max_travel(tips: np.ndarray) -> float:
@@ -242,7 +319,9 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              projection, log_every: int = 10, keep_best: bool = False,
              weight_lr: float = 0.05, weight_hold: int = 0, max_iterations: int | None = None,
              search: dict | None = None, trace: list | None = None,
-             secant: list | None = None, stationary: dict | None = None):  # fmt: skip
+             secant: list | None = None, stationary: dict | None = None,
+             dose_average: float | None = None, dose_filter=None,
+             dose_steps: dict | None = None):  # fmt: skip
     """Projected Adam on tips (mid-plane cm) and weights for ``budget`` seconds.
 
     Step ``lr`` on the tips (mid-plane cm; a constant or ``lr(k)``) and ``weight_lr``
@@ -280,7 +359,24 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     the average is returned.
     Writes ``stationary["events"]`` ``(iteration, block, step factor)`` and
     ``stationary["last"]`` (the last iterate's tips and weights).
+
+    ``dose_average`` (a decay in (0, 1)) evaluates the objective and its gradient at a
+    bias-corrected exponential average of the segment doses over the iterates, not at
+    this iteration's noisy sample: less noise bias at fewer histories, some lag behind
+    the moving tips. The weights multiply the average, so they do not lag; averaging the
+    plan dose instead lets them run away (target mean 77 Gy on TG-119).
+
+    ``dose_filter`` (self-adjoint, see :func:`make_dose_filter`) evaluates the objective at
+    the filtered plan dose, its adjoint carrying the gradient back: voxel noise falls
+    with no lag, at the cost of some blur in what the objective sees.
+
+    ``dose_steps`` (keys ``histories``, per column of :meth:`SegmentPlan.step_doses`, and
+    ``refresh``, a full forward run every that many iterations, 0 for the first only)
+    carries the segment doses along the moving tips instead of re-simulating them: noise
+    stays in the dose until the next full run. Excludes ``search`` and ``dose_average``.
     """
+    if dose_steps is not None and (search is not None or dose_average is not None):
+        raise ValueError("dose steps exclude a line search and dose averaging")
     m_t, v_t = np.zeros_like(tips), np.zeros_like(tips)
     m_w, v_w = np.zeros_like(weights), np.zeros_like(weights)
     beta1, beta2, eps = 0.9, 0.999, 1e-12
@@ -290,6 +386,8 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     decay = {"tips": 1.0, "weights": 1.0}
     tests = {"tips": [], "weights": []}  # slopes since the last detection
     average = None  # summed tips, summed weights, count
+    smoothed = None  # exponentially averaged segment doses
+    carried = None  # the segment doses and the tips they are at (dose_steps)
     if stationary is not None:
         stationary["events"] = []
     while spent < budget and (max_iterations is None or k < max_iterations):
@@ -298,10 +396,24 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         t0 = time.perf_counter()
         plan.set_tips(tips)
         seed = plan.seed + 1  # the forward run's, re-used by the line search
-        dij = plan.segment_doses(n_fwd)
+        refresh = dose_steps is not None and dose_steps["refresh"] > 0
+        if carried is None or (refresh and (k - 1) % dose_steps["refresh"] == 0):
+            dij = plan.segment_doses(n_fwd)
+        else:
+            dij = carried[0] + plan.step_doses(carried[1], tips, dose_steps["histories"])
+        if dose_steps is not None:
+            carried = (dij, tips)
         t1 = time.perf_counter()
+        if dose_average is not None:
+            part = (1.0 - dose_average) * dij
+            smoothed = part if smoothed is None else dose_average * smoothed + part
+            dij = smoothed / (1.0 - dose_average**k)
         dose = (dij @ weights).reshape(plan.case.grid.shape)
+        if dose_filter is not None:
+            dose = dose_filter(dose)
         loss, grad_dose = plan.case.objective(dose)
+        if dose_filter is not None:
+            grad_dose = dose_filter(grad_dose)
         if keep_best and loss < best[0]:
             best = (loss, tips.copy(), weights.copy())
         g_tips = plan.tip_gradient(weights, grad_dose, n_edge)
@@ -385,10 +497,33 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     return tips, weights, np.array(log)
 
 
-def histories(k: int, start: int, top: int, growth: float, per_edge: int) -> tuple[int, int]:
+def make_dose_filter(spec: str, spacing):
+    """Build a self-adjoint dose filter: ``gauss:<sigma cm>`` or ``sg:<odd window voxels>``.
+
+    ``sg`` is the separable Savitzky-Golay filter of order 2: it keeps a dose's local slope
+    and curvature, so a penumbra blurs less than under a Gaussian of equal noise reduction.
+    """
+    kind, value = spec.split(":")
+    if kind == "gauss":
+        sigma = [float(value) / h for h in spacing]
+        return lambda field: ndimage.gaussian_filter(field, sigma, mode="reflect", truncate=3.0)
+    if kind == "sg":
+        coefficients = signal.savgol_coeffs(int(value), 2)
+
+        def apply(field):
+            for axis in range(field.ndim):
+                field = ndimage.correlate1d(field, coefficients, axis=axis, mode="reflect")
+            return field
+
+        return apply
+    raise ValueError(f"unknown dose filter {spec!r}")
+
+
+def histories(k: int, start: int, top: int, growth: float, per_edge: int,
+              edge_divisor: int = 200) -> tuple[int, int]:  # fmt: skip
     """Forward histories per segment and per edge at iteration ``k`` (even: two batches)."""
     n = min(top, int(start * growth ** (k - 1)))
-    return 2 * (n // 2), 2 * (max(per_edge, n // 200) // 2)
+    return 2 * (n // 2), 2 * (max(per_edge, n // edge_divisor) // 2)
 
 
 def warm_lr(start: float, end: float, decay: float):
