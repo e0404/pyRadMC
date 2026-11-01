@@ -47,6 +47,7 @@ from pyradmc.geometry.aperture_gradient import (
     fan_edge_columns,
 )
 from pyradmc.geometry.mucache import mu_curve
+from pyradmc.geometry.segment_edge_steps import SegmentedEdgeStepSource
 from pyradmc.geometry.segment_edges import SegmentedEdgeSource
 from pyradmc.geometry.segments import SegmentedFanSource
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform
@@ -54,6 +55,7 @@ from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform
 __all__ = [
     "EdgeSet",
     "edge_columns",
+    "generate_edge_steps",
     "generate_fan_edges",
     "is_device_edge_set",
     "upload_edge_columns",
@@ -125,6 +127,11 @@ class EdgeSet:
     inv_dlog: float
     n_mu: int
     log_mu: wp.array2d(dtype=float)
+    # An edge step's choice per column (SegmentedEdgeStepSource.selection); unset otherwise.
+    step_first: wp.array(dtype=wp.int32)
+    step_edge: wp.array(dtype=wp.int32)
+    step_cdf: wp.array(dtype=float)
+    step_factor: wp.array(dtype=float)
 
 
 def is_device_edge_set(source) -> bool:
@@ -136,6 +143,8 @@ def is_device_edge_set(source) -> bool:
     type is not checked on either: an edge source reads only the fan's spectrum and
     geometry, never its ``emit``/``sample_batch``, on the host route as here.
     """
+    if type(source) is SegmentedEdgeStepSource:
+        return is_device_edge_set(source.edges)
     if type(source) is SegmentedEdgeSource:
         return type(source.segments) is SegmentedFanSource
     return type(source) is EdgeGradientBeamletSource and all(
@@ -149,6 +158,8 @@ def edge_columns(source) -> FanEdgeColumns:
     A segmented edge source builds them vectorized; a list of per-edge sources goes
     through their records. The two are pinned column-equal for the same edges.
     """
+    if type(source) is SegmentedEdgeStepSource:
+        return source.edges.device_columns()
     if type(source) is SegmentedEdgeSource:
         return source.device_columns()
     return fan_edge_columns([edge.device_record() for edge in source.edges])
@@ -156,7 +167,14 @@ def edge_columns(source) -> FanEdgeColumns:
 
 def upload_edge_set(source, device: str) -> tuple[EdgeSet, tuple]:
     """Upload a fan edge set; return it and the shared spectrum's ``(edges, cdf)``."""
-    return upload_edge_columns(edge_columns(source), device)
+    uploaded = upload_edge_columns(edge_columns(source), device)
+    if type(source) is SegmentedEdgeStepSource:
+        es, selection = uploaded[0], source.selection
+        es.step_first = wp.array(selection.first, dtype=wp.int32, device=device)
+        es.step_edge = wp.array(selection.edge, dtype=wp.int32, device=device)
+        es.step_cdf = wp.array(selection.cdf, dtype=float, device=device)
+        es.step_factor = wp.array(selection.factor, dtype=float, device=device)
+    return uploaded
 
 
 def _log_mu_rows(columns: FanEdgeColumns) -> np.ndarray:
@@ -506,53 +524,21 @@ def build_proposals(
     es.cdf[coff + n - 2] = 1.0
 
 
-@wp.kernel
-def generate_fan_edges(
-    seed: int,
-    group_start: int,
-    n_per: int,
-    per_batch: int,
-    batch: int,
-    t_offset: int,
-    correlated: int,
-    sp_edges: wp.array(dtype=float),
-    sp_cdf: wp.array(dtype=float),
-    n_bins: int,
+@wp.func
+def _queue_edge_ray(
     es: EdgeSet,
+    j: int,
+    factor: float,
+    energy: float,
+    u_r: float,
+    u_q: float,
+    local: int,
+    tid: int,
     slots: wp.array(dtype=wp.uint32),
     emitted: wp.array(dtype=wp.int64),
     q: Queue,
 ):
-    """Edge-gradient primaries for one batch's block of a beamlet group.
-
-    The spectral beamlet route's thread-to-history mapping and RNG keying, then
-    the host ``FanEdgeDerivativeSource._rays`` arithmetic in float32. Four uniforms
-    per primary, in the host order: two for the energy, one along the edge, one
-    across it. Emitted ``weight * energy`` is booked signed (closing edges are
-    negative), like the wrapped-sampler route.
-    """
-    tid = wp.tid()
-    t = t_offset + tid
-    local = t // per_batch
-    i = t - local * per_batch
-    r = batch * per_batch + i
-    h = (group_start + local) * n_per + r
-    key = h
-    if correlated != 0:
-        key = r
-    slots[tid] = init_slot(seed, key)
-    state = WarpRNGState()
-    state.slots = slots
-    state.idx = tid
-    u_bin = uniform(state)
-    u_within = uniform(state)
-    u_r = uniform(state)
-    u_q = uniform(state)
-    kb = wp.min(wp.lower_bound(sp_cdf, u_bin), n_bins - 1)
-    e_lo = sp_edges[kb]
-    energy = e_lo + (sp_edges[kb + 1] - e_lo) * u_within
-
-    j = group_start + local
+    """Queue edge ``j``'s ray at ``(u_r, u_q)``: the host ``_rays``, its weight x ``factor``."""
     kind = es.kind[j]
     sign = es.sign[j]
     seg = es.segment[j]
@@ -615,7 +601,7 @@ def generate_fan_edges(
         core = -mu_block * wp.exp(-mu_block * l_block) * rate / dens
     weight = float(0.0)  # noqa: UP018 -- Warp needs the constructor to declare a mutated var
     if inside:
-        weight = es.scale[j] * core * t_rest
+        weight = factor * es.scale[j] * core * t_rest
 
     ro = seg * 9
     ex = du * es.seg_rot[ro + 0] + dv * es.seg_rot[ro + 3] + dw * es.seg_rot[ro + 6]
@@ -634,3 +620,113 @@ def generate_fan_edges(
     q.uz[tid] = ez
     q.rng[tid] = slots[tid]
     _escape(emitted, weight * energy)
+
+
+@wp.kernel
+def generate_fan_edges(
+    seed: int,
+    group_start: int,
+    n_per: int,
+    per_batch: int,
+    batch: int,
+    t_offset: int,
+    correlated: int,
+    sp_edges: wp.array(dtype=float),
+    sp_cdf: wp.array(dtype=float),
+    n_bins: int,
+    es: EdgeSet,
+    slots: wp.array(dtype=wp.uint32),
+    emitted: wp.array(dtype=wp.int64),
+    q: Queue,
+):
+    """Edge-gradient primaries for one batch's block of a beamlet group.
+
+    The spectral beamlet route's thread-to-history mapping and RNG keying, then
+    the host ``FanEdgeDerivativeSource._rays`` arithmetic in float32. Four uniforms
+    per primary, in the host order: two for the energy, one along the edge, one
+    across it. Emitted ``weight * energy`` is booked signed (closing edges are
+    negative), like the wrapped-sampler route.
+    """
+    tid = wp.tid()
+    t = t_offset + tid
+    local = t // per_batch
+    i = t - local * per_batch
+    r = batch * per_batch + i
+    h = (group_start + local) * n_per + r
+    key = h
+    if correlated != 0:
+        key = r
+    slots[tid] = init_slot(seed, key)
+    state = WarpRNGState()
+    state.slots = slots
+    state.idx = tid
+    u_bin = uniform(state)
+    u_within = uniform(state)
+    u_r = uniform(state)
+    u_q = uniform(state)
+    kb = wp.min(wp.lower_bound(sp_cdf, u_bin), n_bins - 1)
+    e_lo = sp_edges[kb]
+    energy = e_lo + (sp_edges[kb + 1] - e_lo) * u_within
+
+    j = group_start + local
+    _queue_edge_ray(es, j, 1.0, energy, u_r, u_q, local, tid, slots, emitted, q)
+
+
+@wp.kernel
+def generate_edge_steps(
+    seed: int,
+    group_start: int,
+    n_per: int,
+    per_batch: int,
+    batch: int,
+    t_offset: int,
+    correlated: int,
+    sp_edges: wp.array(dtype=float),
+    sp_cdf: wp.array(dtype=float),
+    n_bins: int,
+    es: EdgeSet,
+    slots: wp.array(dtype=wp.uint32),
+    emitted: wp.array(dtype=wp.int64),
+    q: Queue,
+):
+    """Edge-step primaries (:class:`SegmentedEdgeStepSource`) for one batch of a group.
+
+    :func:`generate_fan_edges` with the edge drawn per history, one uniform before its
+    four, stratified over the batch's histories of the column: each batch holds every edge,
+    so its mean stays an estimate of the column's, and each edge's share follows its travel
+    to within one history, which the host's independent draw has only on average.
+    """
+    tid = wp.tid()
+    t = t_offset + tid
+    local = t // per_batch
+    i = t - local * per_batch
+    r = batch * per_batch + i
+    column = group_start + local
+    h = column * n_per + r
+    key = h
+    if correlated != 0:
+        key = r
+    slots[tid] = init_slot(seed, key)
+    state = WarpRNGState()
+    state.slots = slots
+    state.idx = tid
+    position = (float(i) + uniform(state)) / float(per_batch)
+    u_bin = uniform(state)
+    u_within = uniform(state)
+    u_r = uniform(state)
+    u_q = uniform(state)
+    kb = wp.min(wp.lower_bound(sp_cdf, u_bin), n_bins - 1)
+    e_lo = sp_edges[kb]
+    energy = e_lo + (sp_edges[kb + 1] - e_lo) * u_within
+    # The first entry whose cumulative share exceeds the position; the last holds 1.
+    lo = es.step_first[column]
+    hi = es.step_first[column + 1] - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if es.step_cdf[mid] > position:
+            hi = mid
+        else:
+            lo = mid + 1
+    _queue_edge_ray(
+        es, es.step_edge[lo], es.step_factor[lo], energy, u_r, u_q, local, tid, slots, emitted, q
+    )

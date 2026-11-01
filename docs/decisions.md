@@ -2101,3 +2101,36 @@ x12 / x7.
 better for tungsten at 6 MV in both regions and both setups, but on one MLC geometry.
 No adaptive `delta`. The edge-gradient route (`SegmentedEdgeSource`, not on develop)
 does not see the option.
+
+## First-order dose steps of a segmented fan, 2026-11-01
+
+`SegmentedEdgeStepSource` (`geometry/segment_edge_steps.py`) estimates
+`D_s(x + d) - D_s(x) = sum_e d_e dD_s/dx_e`, the derivative taken at the step's midpoint, from
+the edge estimators of `SegmentedEdgeSource`: a history picks an edge with probability
+`|d_e| / sum |d_e|` and carries the edge's ray times `sum |d_e|`. Histories then follow the
+area the edges swept, not the aperture's. An optimizer keeps its segment doses and adds the
+step, instead of re-simulating the plan each iteration.
+
+**Two columns per segment.** Opening edges in `2 s`, closing ones in `2 s + 1`, each signed so
+that its weights are non-negative, because the Dij's compaction keeps positive voxels only
+(AGENTS 2.8 stays untouched). The step is the difference of the two columns.
+
+**Batches.** The kernel stratifies the edge choice over a batch's histories of the column, not
+over the column's: stratifying over the column gave each batch a slice of the edges and
+inflated the batch sigma 30-fold on the test fixture, with the mean intact. `emit` draws
+independently; both are unbiased.
+
+**Validation.** Column contractions against the sum of the edges' own contractions times their
+travel (`tests/dij/test_segmented_edge_steps_warp.py`; a 5 % factor error fails the oracle, and
+a probe at 3-4M histories per column stays within |z| < 1.4), against the reference engine
+through `emit`, and against the Dij's own sum (no voxel lost to compaction).
+
+**On TG-119** (`studies/tg119`, RTX 4070, seed 1 of the 4 deg finish of one 8 deg start, plans
+scored on fresh 8M / 32M runs of the default engine, so that a biased carried dose cannot
+flatter them): 30 iterations re-simulating 2M per segment 5320 at a forward of 2.9 s; carried
+from an 8M start, 300k / 100k / 30k per column 5200 / 5222 / 5250 at 1.55 / 0.75 / 0.40 s. So
+the noise of the start, frozen for the whole run, costs more than the steps' does: a 2M
+start with 100k steps gives 6009. A full re-run half way adds nothing (5401).
+
+**Not done.** Moves of jaws are not in the step (a jaw that tracks the leaves clears them by a
+margin, so its effect is attenuation only); no refresh policy.

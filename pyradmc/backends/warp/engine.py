@@ -4166,13 +4166,16 @@ class WarpEngine:
         paid one of each per edge.
         """
         edges, (sp_edges, sp_cdf) = edge_set
+        generator = aperture.generate_fan_edges
+        if edges.step_first is not None:
+            generator = aperture.generate_edge_steps
         t = 0
         while t < block_histories:
             n_chunk = min(chunk, block_histories - t)
             for q in queues:
                 _reset_count(q, device, stream)
             _launch(
-                aperture.generate_fan_edges,
+                generator,
                 n_chunk,
                 [
                     seed,
