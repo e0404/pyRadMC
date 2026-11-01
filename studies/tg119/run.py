@@ -57,6 +57,7 @@ from plan import (
 )
 
 EVAL_SEED = 10_000_000
+METRICS = ("loss", "target_D95", "target_D10", "target_mean", "core_D10", "core_mean", "body_mean")
 
 
 def metrics(case, dose: np.ndarray) -> dict:
@@ -74,7 +75,12 @@ def metrics(case, dose: np.ndarray) -> dict:
 
 
 def evaluate(plan: SegmentPlan, tips, weights, n: int) -> tuple[np.ndarray, dict, float]:
-    """Return the plan dose at ``n`` histories per segment on the fixed evaluation seed."""
+    """Return the plan dose at ``n`` histories per segment on the fixed evaluation seed.
+
+    ``n=0`` runs nothing (a timed run; ``rescore.py`` scores the saved plan).
+    """
+    if n == 0:
+        return np.zeros(0), dict.fromkeys(METRICS, float("nan")), 0.0
     t0 = time.perf_counter()
     plan.set_tips(tips)
     plan.seed = EVAL_SEED
@@ -464,8 +470,8 @@ def arc_closed(ctx, args):
     return cps, np.zeros_like(tips), weights, projection, {**extra, "start": "closed"}
 
 
-def main() -> None:
-    """Set up TG119 and run the requested settings."""
+def make_parser() -> argparse.ArgumentParser:
+    """Return the study's command line."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("settings", nargs="+", choices=("imrt", "vmat", "arc", "arc_closed"))
     parser.add_argument("--fmo-histories", type=int, default=2000, help="per beamlet")
@@ -594,12 +600,11 @@ def main() -> None:
                         help="magnetic flux density along the gantry axis (T)")  # fmt: skip
     parser.add_argument("--air-margin", type=float, default=None,
                         help="cm of air around the body (default 3 with a field)")  # fmt: skip
-    args = parser.parse_args()
-    if args.machine != "mlc" and args.dao not in ("mc", "hybrid"):
-        parser.error("the conventional arm models the single MLC only")
-    end_to_end = args.dao == "mc" and set(args.settings) <= {"arc", "arc_closed"}
-    if args.machine == "dual" and not end_to_end:
-        parser.error("the dual-layer machine runs the end-to-end arc only (no row-wise sequencing)")
+    return parser
+
+
+def setup(args: argparse.Namespace) -> dict:
+    """Load TG119 and build the engine: the context the stages share."""
     air_margin = args.air_margin if args.air_margin is not None else (3.0 if args.field else 0.0)
 
     from pyradmc.backends.warp.engine import WarpEngine
@@ -624,13 +629,26 @@ def main() -> None:
     field = MagneticField.uniform((0.0, 0.0, args.field)) if args.field else None
     engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0", magnetic_field=field)
     if args.score_coarsen > 1:
-        if args.dao != "mc":
-            parser.error("--score-coarsen is for the MC DAO only")
         case = coarsen_case(case, args.score_coarsen)
     ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": ali_rogers_mv("varian-6mv"),
            "machine": MACHINES[args.machine], "air_margin": air_margin}  # fmt: skip
     print(f"TG119 on {case.grid.shape} voxels of {case.grid.spacing} cm, setup "
           f"{time.perf_counter() - t0:.1f} s", flush=True)  # fmt: skip
+    return ctx
+
+
+def main() -> None:
+    """Set up TG119 and run the requested settings."""
+    parser = make_parser()
+    args = parser.parse_args()
+    if args.machine != "mlc" and args.dao not in ("mc", "hybrid"):
+        parser.error("the conventional arm models the single MLC only")
+    end_to_end = args.dao == "mc" and set(args.settings) <= {"arc", "arc_closed"}
+    if args.machine == "dual" and not end_to_end:
+        parser.error("the dual-layer machine runs the end-to-end arc only (no row-wise sequencing)")
+    if args.score_coarsen > 1 and args.dao != "mc":
+        parser.error("--score-coarsen is for the MC DAO only")
+    ctx = setup(args)
     for name in args.settings:
         print(f"-- {name} --", flush=True)
         if args.dao == "hybrid" or args.refine_from:

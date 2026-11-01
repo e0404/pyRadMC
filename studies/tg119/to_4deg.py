@@ -29,9 +29,8 @@ def to_4deg(
     return fine, new_tips, new_weights
 
 
-def main() -> None:
-    """Interpolate the saved plan ``argv[1]`` and save it as ``argv[2]``."""
-    name, out = sys.argv[1:3]
+def interpolate(name: str, out: str) -> None:
+    """Interpolate the saved plan ``name`` and save it as ``out``."""
     with np.load(RESULTS / f"{name}.npz") as saved:
         angles, tips, weights = saved["angles"], saved["final_tips"], saved["final_weights"]
     fine, new_tips, new_weights = to_4deg(angles, tips, weights)
@@ -48,4 +47,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    interpolate(*sys.argv[1:3])

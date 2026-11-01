@@ -494,3 +494,40 @@ def test_the_gradient_scores_only_a_box_around_the_nonzero_voxels():
         assert seen[-1][1].shape[0] == 40 - 16
     finally:
         module.SegmentedEdgeSource = original
+
+
+def test_pipeline_stages_differ_only_in_grid_statistics_and_start():
+    """The screen's two command lines, the user's options reaching both."""
+    from pipeline import stages
+
+    coarse, fine = stages(
+        ["--tag", "x", "--coarse-iterations", "100", "--fine-iterations", "60", "--steps", "1000",
+         "--seed", "2", "--machine", "y", "--field", "1.5"]
+    )  # fmt: skip
+    assert (coarse.cp_spacing, coarse.iterations, coarse.forward) == (8.0, 100, 2_000_000)
+    assert (fine.cp_spacing, fine.iterations, fine.forward) == (4.0, 60, 8_000_000)
+    assert coarse.forward_max == coarse.forward
+    assert fine.forward_max == fine.forward
+    assert (coarse.edge_divisor, fine.edge_divisor) == (2000, 8000)
+    assert (coarse.tag, fine.tag) == ("_x_c", "_x")
+    assert (coarse.refine_from, fine.refine_from) == (None, "arc_x_i")
+    for stage in (coarse, fine):
+        assert (stage.seed, stage.machine, stage.field) == (2, "y", 1.5)
+        assert (stage.dose_steps, stage.dose_refresh) == (1000, 0)
+        assert (stage.aperture_sampling, stage.aperture_margin) == (0.1, 0.25)
+        assert stage.evaluate == 0
+
+
+def test_no_evaluation_histories_run_nothing():
+    """A timed run scores nothing: rescore.py scores the saved plan on fresh histories."""
+    from run import evaluate, report
+
+    def no_run(*args):
+        raise AssertionError("evaluate ran the plan")
+
+    plan = SimpleNamespace(set_tips=no_run, dose=no_run, case=None, seed=1)
+    dose, scores, seconds = evaluate(plan, None, None, 0)
+    assert dose.size == 0
+    assert np.isnan(scores["loss"])
+    assert seconds == 0.0
+    report("not scored", scores)
