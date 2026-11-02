@@ -53,7 +53,7 @@ from pyradmc import (
 )
 from pyradmc.backends.results import RunProvenance, TransportResult
 from pyradmc.backends.warp import aperture, kernels
-from pyradmc.backends.warp.dij import DeviceDijResult
+from pyradmc.backends.warp.dij import DeviceDijResult, device_voxel_weights
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
 from pyradmc.data.interface import CrossSectionSource
 from pyradmc.geometry.collimation import TransmissionMaskSource
@@ -1871,7 +1871,7 @@ class WarpEngine:
     def run_beamlet_contraction(
         self,
         source: BeamletSource,
-        voxel_weights: np.ndarray,
+        voxel_weights: np.ndarray | wp.array,
         n_histories_per_beamlet: int,
         n_batches: int,
         seed: int,
@@ -1897,15 +1897,26 @@ class WarpEngine:
         quanta map is contracted with the weights per (column, chunk) and per column
         in chunk order (a fixed float64 order on a device, so bit-reproducible), and
         no dense dose map, truncation or compaction exists.
+
+        ``voxel_weights`` may also be a ``wp.float64`` Warp array (Warp only; see
+        :func:`~pyradmc.backends.warp.dij.device_voxel_weights`), of the scoring
+        grid's shape or flat: it is validated on its device and used there without
+        a host copy (copied device to device if it lies on another one), for an
+        optimizer that forms the objective gradient on the GPU. The result is
+        bit-identical to passing the same values as a NumPy array (test-pinned).
         """
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
-        weights = np.asarray(voxel_weights, dtype=np.float64)
-        if weights.shape != scoring.shape:
-            raise ValueError(
-                f"voxel weight shape {weights.shape} != scoring grid shape {scoring.shape}"
-            )
-        if not np.all(np.isfinite(weights)):
-            raise ValueError("voxel weights must be finite")
+        weights: np.ndarray | wp.array
+        if isinstance(voxel_weights, wp.array):
+            weights = device_voxel_weights(voxel_weights, scoring.shape)
+        else:
+            weights = np.asarray(voxel_weights, dtype=np.float64)
+            if weights.shape != scoring.shape:
+                raise ValueError(
+                    f"voxel weight shape {weights.shape} != scoring grid shape {scoring.shape}"
+                )
+            if not np.all(np.isfinite(weights)):
+                raise ValueError("voxel weights must be finite")
         run = self._compute_dij(
             source,
             n_histories_per_beamlet=n_histories_per_beamlet,
@@ -1963,7 +1974,7 @@ class WarpEngine:
         concurrent_batches: int,
         progress: ProgressCallback | None,
         device_blocks: bool,
-        contraction: np.ndarray | None = None,
+        contraction: np.ndarray | wp.array | None = None,
     ) -> _DijRun:
         """Validate, schedule and run every beamlet group; merge shards and books.
 
@@ -2179,7 +2190,7 @@ class WarpEngine:
         concurrent_batches: int,
         emitter: ProgressEmitter,
         device_blocks: bool = False,
-        contraction: np.ndarray | None = None,
+        contraction: np.ndarray | wp.array | None = None,
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -2303,12 +2314,19 @@ class WarpEngine:
         # column in chunk order: a fixed float64 order on this device.
         contraction_buffers = None
         if contraction is not None:
-            contraction_buffers = (
-                wp.array(
+            if isinstance(contraction, wp.array):
+                # Validated flat by device_voxel_weights; read where it lies, or copied
+                # device to device for a shard elsewhere. Never written.
+                same = contraction.device == wp.get_device(device)
+                weights_dev = contraction if same else wp.clone(contraction, device=device)
+            else:
+                weights_dev = wp.array(
                     np.asarray(contraction, dtype=np.float64).reshape(n_voxels),
                     dtype=wp.float64,
                     device=device,
-                ),
+                )
+            contraction_buffers = (
+                weights_dev,
                 wp.zeros(max_group * n_chunks, dtype=wp.float64, device=device),
                 wp.zeros(max_group, dtype=wp.float64, device=device),
                 wp.zeros(max_group, dtype=wp.float64, device=device),

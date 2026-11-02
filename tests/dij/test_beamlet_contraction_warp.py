@@ -89,6 +89,58 @@ def test_contraction_is_bit_reproducible(device: str) -> None:
     np.testing.assert_array_equal(runs[0].values, runs[2].values)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("flat", [False, True])
+def test_device_weights_give_the_numpy_weights_result(device: str, flat: bool) -> None:
+    """A float64 Warp array of the weights is used where it lies, with the same result."""
+    engine = _engine(device)
+    a = _weights(engine.grid.shape)
+    on_device = wp.array(a.ravel() if flat else a, dtype=wp.float64, device=device)
+    host, dev = (
+        engine.run_beamlet_contraction(
+            _source(), w, n_histories_per_beamlet=800, seed=SEED, beamlet_group_size=4, **KWARGS
+        )
+        for w in (a, on_device)
+    )
+    np.testing.assert_array_equal(host.values, dev.values)
+    np.testing.assert_array_equal(host.sigma, dev.sigma)
+    assert host.energy_deposited == dev.energy_deposited
+    np.testing.assert_array_equal(on_device.numpy().reshape(a.shape), a)  # left untouched
+
+
+@pytest.mark.gpu
+def test_device_weights_on_another_device_are_copied_there() -> None:
+    engine = _engine("cpu")
+    a = _weights(engine.grid.shape)
+    run = dict(n_histories_per_beamlet=800, seed=SEED, **KWARGS)
+    host, dev = (
+        engine.run_beamlet_contraction(_source(), w, **run)
+        for w in (a, wp.array(a, dtype=wp.float64, device="cuda:0"))
+    )
+    np.testing.assert_array_equal(host.values, dev.values)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_device_weights_are_validated_like_numpy_weights(device: str) -> None:
+    engine = _engine(device)
+    a = _weights(engine.grid.shape)
+    run = dict(n_histories_per_beamlet=800, seed=SEED, **KWARGS)
+    with pytest.raises(ValueError, match="shape"):
+        engine.run_beamlet_contraction(
+            _source(), wp.array(a[:-1], dtype=wp.float64, device=device), **run
+        )
+    with pytest.raises(ValueError, match="float64"):
+        engine.run_beamlet_contraction(
+            _source(), wp.array(a, dtype=wp.float32, device=device), **run
+        )
+    bad = a.copy()
+    bad[3, 4, 5] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        engine.run_beamlet_contraction(
+            _source(), wp.array(bad, dtype=wp.float64, device=device), **run
+        )
+
+
 @pytest.mark.gpu
 def test_contraction_is_inert_to_batch_lanes() -> None:
     engine = _engine("cuda:0")
