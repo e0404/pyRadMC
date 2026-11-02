@@ -517,6 +517,7 @@ def test_pipeline_stages_differ_only_in_grid_statistics_and_start():
         assert (stage.dose_steps, stage.dose_refresh) == (1000, 0)
         assert (stage.aperture_sampling, stage.aperture_margin) == (0.1, 0.25)
         assert stage.evaluate == 0
+        assert stage.device_loop
 
 
 def test_no_evaluation_histories_run_nothing():

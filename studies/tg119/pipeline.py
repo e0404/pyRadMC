@@ -1,7 +1,8 @@
 """The fast MC DAO in one process: an 8 deg arc, interpolated, finished at 4 deg.
 
-Both stages carry their doses by edge steps. Nothing is scored here; ``rescore.py`` scores the
-saved ``results/arc_<tag>.*`` on fresh histories. Options it does not know go to both stages::
+Both stages carry their doses by edge steps and run the loop on the device. Nothing is scored
+here; ``rescore.py`` scores the saved ``results/arc_<tag>.*`` on fresh histories. Options it does
+not know go to both stages::
 
     python studies/tg119/pipeline.py --tag fast --seed 2 --machine y --field 1.5 --air-margin 3
 """
@@ -15,7 +16,7 @@ from run import arc, make_parser, run_dao, run_hybrid, setup
 from to_4deg import interpolate
 
 SHARED = ("--budget", "20000", "--aperture-sampling", "0.1", "--aperture-margin", "0.25",
-          "--evaluate", "0")  # fmt: skip
+          "--evaluate", "0", "--device-loop")  # fmt: skip
 HISTORIES_PER_EDGE = 1000
 
 
