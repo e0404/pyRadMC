@@ -126,6 +126,39 @@ class SegmentPlan:
         columns = sp.csc_matrix((dij.dose * self.unit, dij.indices, dij.indptr), shape=shape)
         return (columns[:, ::2] - columns[:, 1::2]).tocsc()
 
+    def segment_doses_device(self, n_per_segment: int):
+        """:meth:`segment_doses` left on the engine's device, unscaled (``DeviceDijResult``)."""
+        return self.engine.run_dij_device(
+            self.source,
+            n_histories_per_beamlet=n_per_segment,
+            n_batches=2,
+            seed=self._seed(),
+            truncation=0.0,
+            scoring_grid=self.case.scoring,
+            **self.case.transport,
+        )
+
+    def step_doses_device(self, old: np.ndarray, new: np.ndarray, n_per_column: int):
+        """:meth:`step_doses`' raw columns on the device, two per segment, unscaled.
+
+        Column ``2 s`` minus column ``2 s + 1`` is segment ``s``'s change
+        (``gpu_dose.step_targets``). Leaves the plan at ``new``.
+        """
+        self.set_tips(0.5 * (old + new))
+        edges = SegmentedEdgeSource(self.source, devices=self.machine.mlc_devices)
+        run = self.engine.run_dij_device(
+            SegmentedEdgeStepSource(edges, (new - old).reshape(-1)),
+            n_histories_per_beamlet=n_per_column,
+            n_batches=2,
+            seed=self._seed(),
+            truncation=0.0,
+            correlated=False,
+            scoring_grid=self.case.scoring,
+            **self.case.transport,
+        )
+        self.set_tips(new)
+        return run
+
     def dose(self, weights: np.ndarray, n_per_segment: int) -> np.ndarray:
         """Return the plan dose (Gy) on the grid."""
         return (self.segment_doses(n_per_segment) @ weights).reshape(self.case.grid.shape)
@@ -156,9 +189,13 @@ class SegmentPlan:
     def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int) -> np.ndarray:
         """dL/d(tip), ``(segments, n_pairs, 2)``: one edge contraction for the whole plan."""
         cropped, scoring = self.gradient_box(grad_dose)
+        return self.contract(weights, cropped, scoring, n_per_edge)
+
+    def contract(self, weights, voxel_weights, scoring, n_per_edge: int) -> np.ndarray:
+        """dL/d(tip) from the gradient already cropped to ``scoring`` (host or device array)."""
         result = self.engine.run_beamlet_contraction(
             SegmentedEdgeSource(self.source, devices=self.machine.mlc_devices),
-            cropped,
+            voxel_weights,
             n_histories_per_beamlet=n_per_edge,
             n_batches=2,
             seed=self._seed(),
@@ -321,7 +358,7 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              search: dict | None = None, trace: list | None = None,
              secant: list | None = None, stationary: dict | None = None,
              dose_average: float | None = None, dose_filter=None,
-             dose_steps: dict | None = None):  # fmt: skip
+             dose_steps: dict | None = None, device: bool = False):  # fmt: skip
     """Projected Adam on tips (mid-plane cm) and weights for ``budget`` seconds.
 
     Step ``lr`` on the tips (mid-plane cm; a constant or ``lr(k)``) and ``weight_lr``
@@ -374,9 +411,26 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     ``refresh``, a full forward run every that many iterations, 0 for the first only)
     carries the segment doses along the moving tips instead of re-simulating them: noise
     stays in the dose until the next full run. Excludes ``search`` and ``dose_average``.
+
+    ``device`` keeps the carried doses, the plan dose, the objective, its gradient and the
+    gradient's box on the engine's device (``gpu_dose``: float32 segment doses, float64
+    otherwise); the engine hands its runs over and takes the cropped gradient there, and
+    only the loss, ``D^T g`` and the tip gradient cross to the host. Needs ``dose_steps``;
+    excludes ``dose_filter``. ``projection`` may be a ``gpu_projection.DeviceLeafProjection``
+    independently of it.
     """
     if dose_steps is not None and (search is not None or dose_average is not None):
         raise ValueError("dose steps exclude a line search and dose averaging")
+    if device and (dose_steps is None or dose_filter is not None):
+        raise ValueError("the device loop carries dose steps and has no dose filter")
+    if device:
+        from gpu_dose import DeviceGradientBox, DeviceObjective, DeviceSegmentDoses, step_targets
+
+        on = plan.engine.device
+        doses = DeviceSegmentDoses(int(np.prod(plan.case.grid.shape)), plan.n_segments, on)
+        device_objective = DeviceObjective(plan.case, on)
+        device_box = DeviceGradientBox(plan.case, on)
+        targets, signs = step_targets(plan.n_segments)
     m_t, v_t = np.zeros_like(tips), np.zeros_like(tips)
     m_w, v_w = np.zeros_like(weights), np.zeros_like(weights)
     beta1, beta2, eps = 0.9, 0.999, 1e-12
@@ -397,27 +451,43 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         plan.set_tips(tips)
         seed = plan.seed + 1  # the forward run's, re-used by the line search
         refresh = dose_steps is not None and dose_steps["refresh"] > 0
-        if carried is None or (refresh and (k - 1) % dose_steps["refresh"] == 0):
+        full = carried is None or (refresh and (k - 1) % dose_steps["refresh"] == 0)
+        if device and full:
+            run = plan.segment_doses_device(n_fwd)
+            doses.set_csc(run.indptr, run.indices, run.dose, plan.unit)
+        elif device:
+            run = plan.step_doses_device(carried[1], tips, dose_steps["histories"])
+            doses.add_csc(run.indptr, run.indices, run.dose, plan.unit, targets, signs)
+        if device:
+            dij, run = doses, None
+        elif full:
             dij = plan.segment_doses(n_fwd)
         else:
             dij = carried[0] + plan.step_doses(carried[1], tips, dose_steps["histories"])
         if dose_steps is not None:
             carried = (dij, tips)
         t1 = time.perf_counter()
-        if dose_average is not None:
-            part = (1.0 - dose_average) * dij
-            smoothed = part if smoothed is None else dose_average * smoothed + part
-            dij = smoothed / (1.0 - dose_average**k)
-        dose = (dij @ weights).reshape(plan.case.grid.shape)
-        if dose_filter is not None:
-            dose = dose_filter(dose)
-        loss, grad_dose = plan.case.objective(dose)
-        if dose_filter is not None:
-            grad_dose = dose_filter(grad_dose)
-        if keep_best and loss < best[0]:
-            best = (loss, tips.copy(), weights.copy())
-        g_tips = plan.tip_gradient(weights, grad_dose, n_edge)
-        g_w = dij.T @ grad_dose.ravel()
+        if device:
+            loss, grad_flat = device_objective(doses.dose(weights))
+            if keep_best and loss < best[0]:
+                best = (loss, tips.copy(), weights.copy())
+            g_tips = plan.contract(weights, *device_box(grad_flat), n_edge)
+            g_w = doses.transpose_dot(grad_flat)
+        else:
+            if dose_average is not None:
+                part = (1.0 - dose_average) * dij
+                smoothed = part if smoothed is None else dose_average * smoothed + part
+                dij = smoothed / (1.0 - dose_average**k)
+            dose = (dij @ weights).reshape(plan.case.grid.shape)
+            if dose_filter is not None:
+                dose = dose_filter(dose)
+            loss, grad_dose = plan.case.objective(dose)
+            if dose_filter is not None:
+                grad_dose = dose_filter(grad_dose)
+            if keep_best and loss < best[0]:
+                best = (loss, tips.copy(), weights.copy())
+            g_tips = plan.tip_gradient(weights, grad_dose, n_edge)
+            g_w = dij.T @ grad_dose.ravel()
         if hasattr(schedule, "update"):
             schedule.update(g_tips)
         if secant is not None or stationary is not None:

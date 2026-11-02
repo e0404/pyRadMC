@@ -471,6 +471,7 @@ def test_the_gradient_scores_only_a_box_around_the_nonzero_voxels():
         case=SimpleNamespace(scoring=None, transport={}, grid=grid),
     )  # fmt: skip
     plan.gradient_box = lambda g: SegmentPlan.gradient_box(plan, g)
+    plan.contract = lambda *args: SegmentPlan.contract(plan, *args)
     weights = np.zeros(grid.shape)
     weights[20, 15, 10] = 2.0
     weights[22, 16, 11] = -1.0

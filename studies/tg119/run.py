@@ -172,6 +172,12 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     print(f"  DAO: {plan.n_segments} segments, {2 * machine.n_pairs * plan.n_segments} leaf edges, "
           f"{args.budget:.0f} s budget", flush=True)  # fmt: skip
     plan.seed = args.seed + 1
+    if args.device_loop and projection.delta is not None:
+        from gpu_projection import DeviceLeafProjection
+
+        on = ctx["engine"].device
+        projection = DeviceLeafProjection(projection.n_cp, projection.delta, projection.tol,
+                                          projection.limit, device=on)  # fmt: skip
     projection.state = None
     if args.schedule == "norm":
         schedule = NormTest(args.forward, args.forward_max, args.per_edge, theta=args.theta)
@@ -202,6 +208,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         dose_filter=dose_filter,
         dose_steps=None if args.dose_steps is None else {"histories": args.dose_steps,
                                                          "refresh": args.dose_refresh},
+        device=args.device_loop,
     )  # fmt: skip
     if trace:
         trace = np.array(trace)
@@ -246,6 +253,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "dose_filter": args.dose_filter, "edge_divisor": args.edge_divisor,
                "ct_coarsen": args.ct_coarsen, "ecut": args.ecut,
                "dose_steps": args.dose_steps, "dose_refresh": args.dose_refresh,
+               "device_loop": args.device_loop,
                "jaw_travel_iso": jaw_travel(machine, final_tips),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
@@ -586,6 +594,8 @@ def make_parser() -> argparse.ArgumentParser:
                         help="carry the doses by edge steps: histories per column")  # fmt: skip
     parser.add_argument("--dose-refresh", type=int, default=0,
                         help="a full forward run every this many iterations; 0: once")  # fmt: skip
+    parser.add_argument("--device-loop", action="store_true",
+                        help="doses, objective, projection on the GPU (with steps)")  # fmt: skip
     parser.add_argument("--dose-filter", default=None,
                         help="objective dose filter: gauss:<sigma cm> or sg:<window>")  # fmt: skip
     parser.add_argument("--edge-divisor", type=int, default=200,
