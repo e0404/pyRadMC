@@ -42,8 +42,12 @@ clinical head.
 
 1. Clone from the internal GitLab (`git.dkfz.de:e040/e0404/pyradmc`) and check out the
    tag named in the handover message.
-2. Python 3.13 venv; `pip install -e ".[warp,dev]"`, then `pip install pyRadPlan==0.4.1`
-   and `warp-lang==1.15.0` (the versions the reference numbers were made with).
+2. Python 3.13 venv; `pip install -e ".[warp,dev]"`, then
+   `pip install pyRadPlan==0.8.0 warp-lang==1.15.0 numpydantic==1.10.0`. The laptop's
+   reference numbers were made with pyRadPlan 0.4.1; the A6000 reproduced its MC DAO
+   losses exactly with 0.8.0 (1THA210, 2026-11-07). numpydantic 2.0 deprecates the string shape
+   expressions pyRadPlan 0.8.0 uses, and `filterwarnings = ["error"]` then fails test
+   collection, so it is held below 2 (pyRadPlan needs `>=1.6.9`).
 3. EPICS cross sections download on first use into `~/.cache/pyradmc/epics` (needs
    internet once; or copy that folder from another machine).
 4. SynthRAD data: set `SYNTHRAD_ROOT` to the folder holding `1TH/`, `2TH/` (default
