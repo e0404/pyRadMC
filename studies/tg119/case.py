@@ -26,7 +26,9 @@ anteriorly (from -y), 90 from the patient's left (+x).
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,12 +47,59 @@ SAD = 100.0  # focal spot to isocentre (cm)
 MLC_Z = (50.0, 56.0)  # tungsten slab, distance from the focal spot (cm)
 TO_MID = 0.5 * sum(MLC_Z) / SAD  # isocentre plane -> MLC mid-plane scaling
 LEAF_WIDTH = 0.5  # at the isocentre (cm)
-N_PAIRS = 22
-FIELD_U, FIELD_V = 12.0, N_PAIRS * LEAF_WIDTH  # at the isocentre (cm)
+BIXEL = 0.5  # fluence-map bixel along the leaf travel, at the isocentre (cm)
+OBJECTIVES = os.environ.get("TG119_OBJECTIVES", "matrad")
+DEFAULT_FIELD = (12.0, 11.0)  # leaf travel x gantry axis, at the isocentre (cm)
+FIELD_MARGIN = 1.5  # cm a side around a patient's target envelope over the arc
+# A patient's field: its target's envelope over the full arc plus FIELD_MARGIN a side, as
+# static jaws fitted to the arc (``survey_synthrad.py --fields`` prints these entries);
+# TG-119 and unlisted patients keep DEFAULT_FIELD.
+SYNTHRAD_FIELDS: dict[str, tuple[float, float]] = {
+    "1THA210": (10.0, 8.5),  # 55 cc
+    "1THA214": (15.0, 14.0),  # 195 cc
+    "1THA218": (9.5, 9.0),  # 42 cc
+    "1THA220": (13.0, 11.5),  # 214 cc
+    "1THA225": (12.5, 11.0),  # 200 cc
+    "1THA227": (14.0, 9.0),  # 41 cc
+    "1THA229": (19.5, 16.5),  # 246 cc
+    "1THA232": (17.5, 19.5),  # 457 cc
+    "1THA233": (8.5, 7.0),  # 24 cc
+    "1THA239": (15.5, 15.0),  # 468 cc
+    "1THA241": (13.0, 9.0),  # 83 cc
+    "1THA242": (26.0, 22.0),  # 484 cc
+    "1THB051": (10.5, 12.5),  # 66 cc
+    "1THB061": (9.0, 8.5),  # 21 cc
+    "1THB065": (14.0, 14.0),  # 487 cc
+    "1THB116": (15.0, 14.5),  # 232 cc
+    "2THA016": (25.0, 16.0),  # 547 cc
+    "2THA072": (12.0, 14.0),  # 147 cc
+    "2THB085": (22.0, 21.0),  # 583 cc
+    "2THB123": (18.5, 15.5),  # 485 cc
+    "2THC050": (14.5, 18.5),  # 487 cc
+}
+
+
+def field_size(half_u: float, half_v: float, margin: float = FIELD_MARGIN) -> tuple[float, float]:
+    """Return the field centred on the isocentre that holds ``+-half`` plus ``margin`` a side.
+
+    Rounded up to whole bixels along the leaf travel and whole leaf widths along the
+    gantry axis (cm at the isocentre).
+    """
+    u = BIXEL * np.ceil(2.0 * (half_u + margin) / BIXEL - 1e-9)
+    v = LEAF_WIDTH * np.ceil(2.0 * (half_v + margin) / LEAF_WIDTH - 1e-9)
+    return float(u), float(v)
+
+
+def collimator_field(name: str) -> tuple[float, float]:
+    """Return the field of the named case: its ``SYNTHRAD_FIELDS`` entry or the default."""
+    return SYNTHRAD_FIELDS.get(name, DEFAULT_FIELD)
+
+
+FIELD_U, FIELD_V = collimator_field(OBJECTIVES)
+N_PAIRS = round(FIELD_V / LEAF_WIDTH)
 LEAF_EDGES = tuple(float(e) for e in np.linspace(-0.5, 0.5, N_PAIRS + 1) * FIELD_V * TO_MID)
 OVERTRAVEL = 1.0  # cm at the isocentre beyond the fan's edge
 TIP_LIMIT = (0.5 * FIELD_U + OVERTRAVEL) * TO_MID  # tip range (mid-plane cm)
-BIXEL = 0.5  # fluence-map bixel along the leaf travel, at the isocentre (cm)
 Z_MARGIN = 7.5  # cm of body kept beyond the target in z
 FLUENCE_UNIT = 1.0e11  # photons per cm^2 at the isocentre per unit weight
 DOSE_UNIT = FLUENCE_UNIT * GY_PER_MEV_PER_G  # engine dose (MeV/g per history) x area -> Gy
@@ -70,7 +119,95 @@ OBJECTIVE_SETS = {
         ("BODY", "SquaredOverdosing", 30.0, 100.0),
     ),
 }
-OBJECTIVES = os.environ.get("TG119_OBJECTIVES", "matrad")
+# SynthRAD thorax patients in matRad's format, named for their folder: 60 Gy (the files' own
+# prescription, as the challenge's table says 35 x 2 Gy). A first set, not tuned on an FMO;
+# organs a patient lacks are skipped. Earlier structures of SYNTHRAD_ORGANS keep shared voxels.
+SYNTHRAD_ROOT = Path(os.environ.get("SYNTHRAD_ROOT", "D:/synthrad_plandata"))
+SYNTHRAD_NAME = re.compile(r"\dTH[A-E]\d{3}")
+SYNTHRAD_PRESCRIPTION = 60.0
+SYNTHRAD_OBJECTIVES = (
+    ("Target", "SquaredUnderdosing", 60.0, 5000.0),  # as the class solution: V60 and V66
+    ("Target", "SquaredOverdosing", 63.0, 2000.0),
+    ("SpinalCord", "SquaredOverdosing", 30.0, 1000.0),
+    ("Esophagus", "SquaredOverdosing", 30.0, 300.0),
+    ("Heart", "SquaredOverdosing", 10.0, 300.0),
+    ("Lungs", "SquaredOverdosing", 10.0, 300.0),
+    ("Breasts", "SquaredOverdosing", 10.0, 300.0),
+    ("BODY", "SquaredOverdosing", 30.0, 300.0),
+)
+
+
+def synthrad_objectives(target_overdose: float | None, base: tuple = SYNTHRAD_OBJECTIVES) -> tuple:
+    """Return ``base``, with the target's overdose priority replaced if given."""
+    if target_overdose is None:
+        return base
+    overdose = ("Target", "SquaredOverdosing")
+    return tuple((s, kind, dose, target_overdose if (s, kind) == overdose else priority)
+                 for s, kind, dose, priority in base)  # fmt: skip
+
+
+SYNTHRAD_TARGET_OVERDOSE = os.environ.get("TG119_TARGET_OVERDOSE_PRIORITY")
+# a patient's tuned objectives (``tune.py --save``): ``{"objectives": [[structure, kind,
+# dose, priority], ...]}`` in ``objectives/<patient>.json``, replacing SYNTHRAD_OBJECTIVES
+OBJECTIVE_DIR = Path(__file__).parent / "objectives"
+# "0": ignore the tuned files (the reference run's class solution, whatever is tuned)
+USE_TUNED_OBJECTIVES = os.environ.get("TG119_TUNED_OBJECTIVES", "1") != "0"
+
+
+def objective_spec(name: str, tuned: bool = True) -> tuple | None:
+    """Return the ``(structure, kind, dose, priority)`` rows of a case's objectives.
+
+    A patient's tuned file if there is one (``tuned``) or the class solution, with the
+    target overdose priority of ``TG119_TARGET_OVERDOSE_PRIORITY`` if set; a TG-119 set of
+    ``OBJECTIVE_SETS`` (``None``: pyRadPlan's bundled ones).
+    """
+    if not SYNTHRAD_NAME.fullmatch(name):
+        return OBJECTIVE_SETS[name]
+    path = OBJECTIVE_DIR / f"{name}.json"
+    base = SYNTHRAD_OBJECTIVES
+    if tuned and USE_TUNED_OBJECTIVES and path.exists():
+        base = tuple(tuple(row) for row in json.loads(path.read_text())["objectives"])
+    over = None if SYNTHRAD_TARGET_OVERDOSE is None else float(SYNTHRAD_TARGET_OVERDOSE)
+    return synthrad_objectives(over, base)
+
+
+def objective_terms(spec: tuple, structures: dict[str, np.ndarray]) -> list:
+    """``(structure, pyRadPlan objective)`` of each row whose structure is present."""
+    from pyRadPlan.optimization import objectives as module
+
+    key = {"SquaredDeviation": "d_ref", "SquaredOverdosing": "d_max",
+           "SquaredUnderdosing": "d_min"}  # fmt: skip
+    return [(s, getattr(module, kind)(**{key[kind]: dose, "priority": priority}))
+            for s, kind, dose, priority in spec
+            if s in structures and structures[s].any()]  # fmt: skip
+
+
+def objective_record(name: str = OBJECTIVES) -> dict:
+    """Return the entry a saved plan records its objectives in."""
+    spec = objective_spec(name)
+    return {"objective_spec": None if spec is None else [list(row) for row in spec]}
+
+
+def check_objective_spec(info: dict, name: str = OBJECTIVES) -> None:
+    """Raise unless a saved plan's objectives are the case's (class set if unrecorded)."""
+    untuned = objective_spec(name, tuned=False)
+    default = None if untuned is None else [list(row) for row in untuned]
+    if info.get("objective_spec", default) != objective_record(name)["objective_spec"]:
+        raise ValueError(f"plan optimized on other objectives than {name}'s current ones "
+                         f"(objectives/{name}.json or TG119_TARGET_OVERDOSE_PRIORITY)")  # fmt: skip
+
+
+SYNTHRAD_ORGANS = {
+    "SpinalCord": ("SpinalCord",),
+    "Esophagus": ("Esophagus",),
+    "Heart": ("Heart",),
+    "Lungs": ("Lung_L", "Lung_R", "Lungs"),
+    "Breasts": ("Breast_L", "Breast_R"),
+    "Plexus": ("BrachialPlex_L", "BrachialPlex_R"),
+}
+SYNTHRAD_COARSEN = 3  # the CT's 1 x 1 mm to the 3 mm of its slices
+# HU the target's lower voxels are raised to, for planning on an overridden PTV; unset: true CT
+SYNTHRAD_OVERRIDE_HU = os.environ.get("TG119_PTV_OVERRIDE_HU")
 HERE = Path(__file__).parent
 CALIBRATION = HERE / "results" / "mlc_calibration.json"
 RESULTS = HERE / "results" if OBJECTIVES == "matrad" else HERE / "results" / OBJECTIVES
@@ -206,14 +343,38 @@ class Machine:
         return out
 
 
+def dual_layer_edges(field_v: float) -> tuple[np.ndarray, np.ndarray]:
+    """Strip edges (isocentre cm) of two 1 cm layers covering ``field_v``, half a leaf apart.
+
+    The distal layer has the fewest whole leaves centred on the axis that cover the
+    field; the proximal one a leaf more, shifted by half a leaf (12 and 11 on 11 cm).
+    """
+    n = int(np.ceil(field_v - 1e-9))
+    return np.arange(n + 2) - 0.5 * (n + 1), np.arange(n + 1) - 0.5 * n
+
+
+def collimator_record() -> dict:
+    """Return the entry a saved plan records its field in (see :func:`check_collimator_field`)."""
+    return {"collimator_field": [FIELD_U, FIELD_V]}
+
+
+def check_collimator_field(info: dict) -> None:
+    """Raise unless a saved plan's field (default if unrecorded) is this process's field."""
+    saved = tuple(info.get("collimator_field", DEFAULT_FIELD))
+    if not np.allclose(saved, (FIELD_U, FIELD_V)):
+        raise ValueError(f"plan saved on a {saved} cm field, this process has "
+                         f"{(FIELD_U, FIELD_V)} (TG119_OBJECTIVES={OBJECTIVES})")  # fmt: skip
+
+
+_PROXIMAL, _DISTAL = dual_layer_edges(FIELD_V)
 MACHINES = {
     "mlc": Machine("mlc"),  # no jaws: the fan is a fixed field collimator
     "xy": Machine("xy", jaws=(Jaw("v", 28.0, 36.0), Jaw("u", 37.0, 45.0))),  # both tracking
     "y": Machine("y", jaws=(Jaw("v", 37.0, 45.0),)),  # one pair, across the leaf travel
     # two 1 cm layers staggered by half a leaf, 0.5 cm effective; no jaws
     "dual": Machine("dual", layers=(
-        Layer(42.0, 48.0, tuple(float(e) for e in np.arange(-6.0, 6.5, 1.0))),
-        Layer(*MLC_Z, tuple(float(e) for e in np.arange(-5.5, 6.0, 1.0))),
+        Layer(42.0, 48.0, tuple(float(e) for e in _PROXIMAL)),
+        Layer(*MLC_Z, tuple(float(e) for e in _DISTAL)),
     )),
 }  # fmt: skip
 
@@ -229,6 +390,12 @@ class Case:
     iso: np.ndarray
     scoring: ScoringGrid | None = None  # dose grid if not the transport grid (coarsen_case)
     ecut: float | None = None  # the optimizer's electron cutoff if not the engine's (MeV)
+    target: str = "OuterTarget"
+    core: str = "Core"  # the organ the metrics report
+    body: str = "BODY"
+    prescription: float = PRESCRIPTION
+    avoid_core: bool = True  # the start closes the leaves over the reported organ
+    whole: dict[str, np.ndarray] | None = None  # organs before overlaps: limits apply to these
 
     @property
     def transport(self) -> dict:
@@ -253,13 +420,22 @@ def pad_air(hu: np.ndarray, masks: dict[str, np.ndarray], spacing, margin: float
     return padded, {name: np.pad(m, pad, constant_values=False) for name, m in masks.items()}
 
 
+def crop_air(volume: np.ndarray, spacing, margin: float) -> np.ndarray:
+    """Return a volume on the voxels it had before :func:`pad_air` added ``margin`` cm."""
+    nx, ny = round(margin / spacing[0]), round(margin / spacing[1])
+    return volume[nx : volume.shape[0] - nx, ny : volume.shape[1] - ny]
+
+
 def load_case(z_margin: float = Z_MARGIN, objectives: str = OBJECTIVES,
               air_margin: float = 0.0) -> Case:  # fmt: skip
     """TG119 from pyRadPlan, cropped, as a pyRadMC grid (default HU calibration).
 
     ``air_margin`` keeps that much air around the body in x and y: an electron leaving
     the grid never returns, so a magnetic field's return dose needs the air to curve in.
+    Objective sets named after a patient (``SYNTHRAD_NAME``) load that patient instead.
     """
+    if SYNTHRAD_NAME.fullmatch(objectives):
+        return load_synthrad(objectives, air_margin=air_margin)
     import SimpleITK as sitk  # noqa: N813
     from pyRadPlan.io import load_tg119
 
@@ -285,6 +461,109 @@ def load_case(z_margin: float = Z_MARGIN, objectives: str = OBJECTIVES,
     iso = voxel_centres(grid, structures["OuterTarget"]).mean(axis=0)
     return Case(grid=grid, hu=hu, structures=structures, iso=iso,
                 objectives=_objectives(cst, objectives))  # fmt: skip
+
+
+def resample_like_ct(cube: np.ndarray, crop: tuple[slice, ...], factor: int) -> np.ndarray:
+    """Return a matRad ``(y, x, z)`` cube on engine axes, cropped, block-averaged in x and y."""
+    cropped = cube.transpose(1, 0, 2)[crop]
+    nx, ny = cropped.shape[0] // factor, cropped.shape[1] // factor
+    shaped = cropped[: nx * factor, : ny * factor].reshape(nx, factor, ny, factor, -1)
+    return shaped.mean(axis=(1, 3))
+
+
+def synthrad_volumes(hu: np.ndarray, masks: dict[str, np.ndarray], resolution, factor: int):
+    """HU and structures of matRad ``(y, x, z)`` cubes on the coarse engine grid.
+
+    Air outside ``BODY``, which removes the couch; a voxel belongs to a structure if at least
+    half of it does; earlier structures keep the voxels they share with later ones. Returns
+    the HU, the structures, the spacing (cm) and the crop of :func:`resample_like_ct`.
+    """
+    body = masks["BODY"].transpose(1, 0, 2)
+    lo = np.maximum(np.argwhere(body).min(axis=0) - 1, 0)
+    hi = np.argwhere(body).max(axis=0) + 2
+    crop = tuple(slice(int(a), int(b)) for a, b in zip(lo, hi, strict=True))
+    volumes = resample_like_ct(np.where(masks["BODY"], hu, -1000.0), crop, factor)
+    structures, taken = {}, np.zeros(volumes.shape, dtype=bool)
+    for name, mask in masks.items():
+        structures[name] = (resample_like_ct(mask.astype(float), crop, factor) >= 0.5) & ~taken
+        taken |= structures[name]
+    spacing = (resolution[0] * factor, resolution[1] * factor, resolution[2])
+    return np.ascontiguousarray(volumes), structures, spacing, crop
+
+
+def synthrad_groups(rows) -> dict[str, list[str]]:
+    """Return the study's structures as lists of a matRad ``cst``'s names, the target first.
+
+    The target is every PTV carrying objectives (rings such as ``PTV_3CM`` carry none), the
+    body the largest external structure (``Skin`` is a shell in some patients). A row reads
+    ``(_, name, kind, voxels, _, objectives)``.
+    """
+    bare = {row[1].removesuffix("_stitched"): row for row in rows}
+    groups = {"Target": [bare[n][1] for n in bare
+                         if bare[n][2] == "TARGET" and "PTV" in n.upper()
+                         and np.size(bare[n][3]) and np.size(bare[n][5])]}  # fmt: skip
+    for organ, parts in SYNTHRAD_ORGANS.items():
+        found = [bare[part][1] for part in parts if part in bare and np.size(bare[part][3])]
+        if found:
+            groups[organ] = found
+    external = [row for row in rows if row[2] == "EXTERNAL"]
+    groups["BODY"] = [max(external, key=lambda row: np.size(row[3]))[1]]
+    return groups
+
+
+def _read_synthrad(name: str):
+    """Return the HU cube, the structures on it and the matRad resolution (cm) of a patient."""
+    from scipy.io import loadmat
+
+    path = SYNTHRAD_ROOT / name[:3] / name / f"{name}.mat"
+    saved = loadmat(path, struct_as_record=False, squeeze_me=True)
+    ct, shape = saved["ct"], saved["ct"].cubeHU.shape
+    voxels = {row[1]: np.atleast_1d(row[3]).astype(np.int64) - 1 for row in saved["cst"]}
+    masks = {}
+    for structure, parts in synthrad_groups(saved["cst"]).items():
+        mask = np.zeros(int(np.prod(shape)), dtype=bool)
+        for part in parts:
+            mask[voxels[part]] = True
+        masks[structure] = mask.reshape(shape, order="F")
+    resolution = tuple(getattr(ct.resolution, a) / 10.0 for a in "xyz")
+    return np.asarray(ct.cubeHU, dtype=np.float64), masks, resolution
+
+
+def raise_density(hu: np.ndarray, mask: np.ndarray, value: float) -> np.ndarray:
+    """Return ``hu`` with the voxels of ``mask`` below ``value`` raised to it."""
+    return np.where(mask & (hu < value), value, hu)
+
+
+def load_synthrad(name: str, air_margin: float = 0.0) -> Case:
+    """Load a SynthRAD patient on a 3 mm grid, the isocentre at the target's centre of mass."""
+    hu, masks, resolution = _read_synthrad(name)
+    whole = {organ: mask for organ, mask in masks.items() if organ not in ("Target", "BODY")}
+    hu, structures, spacing, crop = synthrad_volumes(hu, masks, resolution, SYNTHRAD_COARSEN)
+    if SYNTHRAD_OVERRIDE_HU is not None:
+        hu = raise_density(hu, structures["Target"], float(SYNTHRAD_OVERRIDE_HU))
+    whole = {organ: resample_like_ct(mask.astype(float), crop, SYNTHRAD_COARSEN) >= 0.5
+             for organ, mask in whole.items()}  # fmt: skip
+    if air_margin > 0.0:
+        hu, structures = pad_air(hu, structures, spacing, air_margin)
+        _, whole = pad_air(hu, whole, spacing, air_margin)
+    grid = grid_from_hu(hu, spacing)
+    iso = voxel_centres(grid, structures["Target"]).mean(axis=0)
+    objectives = objective_terms(objective_spec(name), structures)
+    return Case(grid=grid, hu=hu, structures=structures, iso=iso, objectives=objectives,
+                target="Target", core="Lungs", prescription=SYNTHRAD_PRESCRIPTION,
+                avoid_core=False, whole=whole)  # fmt: skip
+
+
+def synthrad_stored_dose(name: str) -> np.ndarray:
+    """Return a patient's stored matRad photon plan (Gy over all fractions) on the engine grid."""
+    from scipy.io import loadmat
+
+    hu, masks, resolution = _read_synthrad(name)
+    _, _, _, crop = synthrad_volumes(hu, masks, resolution, SYNTHRAD_COARSEN)
+    path = SYNTHRAD_ROOT / name[:3] / name / f"{name}_photons_plan.mat"
+    saved = loadmat(path, struct_as_record=False, squeeze_me=True)
+    per_fraction = np.asarray(saved["resultGUI"].physicalDose, dtype=np.float64)
+    return resample_like_ct(per_fraction, crop, SYNTHRAD_COARSEN) * saved["pln"].numOfFractions
 
 
 def coarsen_ct(case: Case, factor: int) -> Case:
@@ -468,8 +747,8 @@ def avoiding_tips(case: Case, angles: np.ndarray, margin: float = 0.3,
     The end-to-end arc's start, as in ``examples/vmat_arc_dao.py`` (``--init avoid``):
     every angle opens the same side of the core, the opposed beams cover the other.
     """
-    ptv = voxel_centres(case.grid, case.structures["OuterTarget"])
-    oar = voxel_centres(case.grid, case.structures["Core"])
+    ptv = voxel_centres(case.grid, case.structures[case.target])
+    oar = voxel_centres(case.grid, case.structures[case.core]) if case.avoid_core else ptv[:0]
     half_voxel = 0.5 * max(case.grid.spacing)
     rows = np.asarray(LEAF_EDGES) / TO_MID
     tips = np.full((len(angles), N_PAIRS, 2), np.nan)  # NaN: closed, parked below

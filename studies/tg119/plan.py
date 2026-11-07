@@ -449,7 +449,8 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         n_fwd, n_edge = schedule(k)
         t0 = time.perf_counter()
         plan.set_tips(tips)
-        seed = plan.seed + 1  # the forward run's, re-used by the line search
+        # the forward run's, re-used by the line search (a deterministic plan has none)
+        seed = plan.seed + 1 if search is not None else None
         refresh = dose_steps is not None and dose_steps["refresh"] > 0
         full = carried is None or (refresh and (k - 1) % dose_steps["refresh"] == 0)
         if device and full:

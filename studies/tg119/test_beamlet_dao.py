@@ -1,0 +1,131 @@
+"""The beamlet model behind tracking jaws (``python -m pytest studies/tg119``)."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import scipy.sparse as sp
+from beamlet_dao import BeamletPlan
+from case import LEAF_EDGES, MACHINES, N_PAIRS, TIP_LIMIT, TO_MID
+from fmo import N_U
+
+N_VOX = 30
+DLG, T = 0.13, 0.0055
+
+
+def _model(rng):
+    """One angle, every bixel a beamlet; random columns and per-row open-field columns."""
+    layout = np.array([(0, i, j) for i in range(N_PAIRS) for j in range(N_U)])
+    dij = sp.csc_matrix(rng.uniform(0.0, 1.0, (N_VOX, len(layout))))
+    rows = rng.uniform(0.0, 1.0, (N_VOX, N_PAIRS))
+    case = SimpleNamespace(grid=SimpleNamespace(shape=(N_VOX,)))
+    return case, layout, dij, rows
+
+
+def _tips(rng, open_rows):
+    """Two segments: ``open_rows`` open at random, every other pair parked shut."""
+    tips = np.full((2, N_PAIRS, 2), -TIP_LIMIT)
+    centre = rng.uniform(-2.0, 2.0, (2, len(open_rows))) * TO_MID
+    half = rng.uniform(0.6, 2.0, (2, len(open_rows))) * TO_MID
+    tips[:, open_rows, 0], tips[:, open_rows, 1] = centre - half, centre + half
+    return tips
+
+
+def _evaluate(plan, tips, weights, grad):
+    plan.set_tips(tips)
+    ops = plan.segment_doses()
+    return ops @ weights, ops.T @ grad, plan.tip_gradient(weights, grad)
+
+
+def test_per_row_field_columns_reproduce_the_per_angle_column():
+    """Without jaws, open-field columns per row add up to the angle's: same model."""
+    rng = np.random.default_rng(1)
+    case, layout, dij, rows = _model(rng)
+    tips, weights, grad = _tips(rng, range(4, 12)), np.array([1.3, 0.7]), rng.normal(size=N_VOX)
+    per_angle = sp.csc_matrix(rows.sum(axis=1, keepdims=True))
+    a, b = (
+        _evaluate(BeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=sp.csc_matrix(f),
+                              dlg=DLG, transmission=T), tips, weights, grad)
+        for f in (per_angle, rows)
+    )  # fmt: skip
+    for x, y in zip(a, b, strict=True):
+        np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12)
+
+
+def test_rows_behind_the_jaws_pass_nothing():
+    """With tracking v jaws the model is the jaw-free one with the shadowed rows removed."""
+    rng = np.random.default_rng(2)
+    case, layout, dij, rows = _model(rng)
+    open_rows = list(range(6, 10))
+    tips, weights, grad = _tips(rng, open_rows), np.array([1.3, 0.7]), rng.normal(size=N_VOX)
+    machine = MACHINES["y"]
+    jawed = BeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=sp.csc_matrix(rows),
+                        dlg=DLG, transmission=T, machine=machine)  # fmt: skip
+    got = _evaluate(jawed, tips, weights, grad)
+    # the jaws clear the open rows by one row (JAW_MARGIN): rows 5..10 in both segments
+    neg, pos = machine.jaw_settings(tips)
+    edges = np.asarray(LEAF_EDGES) / TO_MID
+    jaw = machine.jaws[0]
+    np.testing.assert_allclose(neg[:, 0] / jaw.to_mid, edges[5], atol=1e-12)
+    np.testing.assert_allclose(pos[:, 0] / jaw.to_mid, edges[11], atol=1e-12)  # 0 cm here
+    inside = np.zeros(N_PAIRS, dtype=bool)
+    inside[5:11] = True
+    keep = sp.diags(np.repeat(inside, N_U).astype(float))
+    masked = BeamletPlan(case, dij @ keep, layout, [0.0], [0.0, 0.0],
+                         field=sp.csc_matrix(rows * inside), dlg=DLG, transmission=T)  # fmt: skip
+    want = _evaluate(masked, tips, weights, grad)
+    np.testing.assert_allclose(got[0], want[0], rtol=1e-12)
+    np.testing.assert_allclose(got[1], want[1], rtol=1e-12)
+    np.testing.assert_allclose(got[2][:, inside], want[2][:, inside], rtol=1e-12)
+    assert np.all(got[2][:, ~inside] == 0.0)  # a shadowed tip moves no dose
+
+
+def test_row_field_columns_are_each_rows_open_fan(monkeypatch):
+    """One column per (angle, row): the open fan clipped to the row, in fluence units."""
+    import fmo
+    from case import DOSE_UNIT, FIELD_U, LEAF_WIDTH
+
+    fans = []
+    monkeypatch.setattr(fmo, "make_fan", lambda *a, **k: fans.append((a[2], k)) or object())
+    monkeypatch.setattr(fmo, "SegmentedFanSource", lambda fan_list, *a, **k: fan_list)
+    monkeypatch.setattr(fmo, "make_stack", lambda *a, **k: SimpleNamespace(frame=None))
+    seen = {}
+
+    class Engine:
+        def run_dij(self, source, n_histories_per_beamlet, **kwargs):
+            seen["n"], seen["histories"] = len(source), n_histories_per_beamlet
+            n = len(source)
+            return SimpleNamespace(n_voxels=2, n_beamlets=n, dose=np.ones(n),
+                                   indices=np.zeros(n, int), indptr=np.arange(n + 1))  # fmt: skip
+
+    angles = np.array([10.0, 50.0])
+    # 4422 shares to 201 per row: rounded down to the engine's two equal batches
+    field = fmo.row_field_dij(Engine(), None, None, None, angles, 4400 + N_PAIRS, seed=3)
+    assert field.shape == (2, 2 * N_PAIRS) and seen == {"n": 2 * N_PAIRS, "histories": 200}
+    np.testing.assert_allclose(field.toarray()[0], FIELD_U * LEAF_WIDTH * DOSE_UNIT)
+    edges = np.asarray(LEAF_EDGES) / TO_MID
+    for c, (angle, kwargs) in enumerate(fans):  # column angle * N_PAIRS + row
+        b, row = divmod(c, N_PAIRS)
+        assert angle == angles[b]
+        assert kwargs["size_uv"] == pytest.approx((FIELD_U, edges[row + 1] - edges[row]))
+        assert kwargs["centre_uv"] == pytest.approx((0.0, 0.5 * (edges[row] + edges[row + 1])))
+
+
+def test_jaws_need_the_per_row_field_columns():
+    """Per-angle columns cannot leave the shadowed rows out: refused, not approximated."""
+    rng = np.random.default_rng(3)
+    case, layout, dij, rows = _model(rng)
+    per_angle = sp.csc_matrix(rows.sum(axis=1, keepdims=True))
+    with pytest.raises(ValueError, match="per-row"):
+        BeamletPlan(case, dij, layout, [0.0], [0.0], field=per_angle, dlg=DLG, transmission=T,
+                    machine=MACHINES["y"])  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["xy", "dual"])
+def test_the_model_refuses_collimators_it_does_not_have(name):
+    """Jaws along the leaf travel and stacked layers are not in the beamlet model."""
+    rng = np.random.default_rng(4)
+    case, layout, dij, rows = _model(rng)
+    with pytest.raises(ValueError, match="single MLC"):
+        BeamletPlan(case, dij, layout, [0.0], [0.0], field=sp.csc_matrix(rows), dlg=DLG,
+                    transmission=T, machine=MACHINES[name])  # fmt: skip

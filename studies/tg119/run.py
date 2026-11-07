@@ -37,13 +37,15 @@ from beamlet_dao import BeamletPlan
 from case import (
     CALIBRATION,
     MACHINES,
-    PRESCRIPTION,
     RESULTS,
     TO_MID,
     avoiding_tips,
+    check_collimator_field,
     coarsen_case,
     coarsen_ct,
+    collimator_record,
     load_case,
+    objective_record,
 )
 from plan import (
     LeafProjection,
@@ -62,7 +64,7 @@ METRICS = ("loss", "target_D95", "target_D10", "target_mean", "core_D10", "core_
 
 def metrics(case, dose: np.ndarray) -> dict:
     """Return the objective and TG-119's C-shape goals (Gy): target D95 / D10, core D10."""
-    target, core = dose[case.structures["OuterTarget"]], dose[case.structures["Core"]]
+    target, core = dose[case.structures[case.target]], dose[case.structures[case.core]]
     return {
         "loss": case.objective(dose)[0],
         "target_D95": float(np.percentile(target, 5)),
@@ -70,7 +72,7 @@ def metrics(case, dose: np.ndarray) -> dict:
         "target_mean": float(target.mean()),
         "core_D10": float(np.percentile(core, 90)),
         "core_mean": float(core.mean()),
-        "body_mean": float(dose[case.structures["BODY"]].mean()),
+        "body_mean": float(dose[case.structures[case.body]].mean()),
     }
 
 
@@ -257,7 +259,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "jaw_travel_iso": jaw_travel(machine, final_tips),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
-               **extra}  # fmt: skip
+               **collimator_record(), **objective_record(), **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = out or name
     with open(RESULTS / f"{out}.json", "w") as f:
@@ -285,8 +287,13 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
 
 
 def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -> dict:
-    """Run the conventional route: DAO on a beamlet Dij, MC recalculation, MC weights."""
-    case = ctx["case"]
+    """Run the conventional route: DAO on a beamlet Dij, MC recalculation, MC weights.
+
+    On the machine of ``--machine`` (``mlc`` or ``y``: tracking jaws then shadow rows in
+    the beamlet model and collimate the MC recalculation); writes
+    ``results/<setting><tag>_beamlet_dlg.*`` (``_beamlet`` with ideal leaves).
+    """
+    case, machine = ctx["case"], ctx["machine"]
     fmo_dose = extra.pop("_fmo_dose", np.zeros(0))
     dij_angles = np.unique(angles)
     t0 = time.perf_counter()
@@ -303,13 +310,14 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
             calibration = json.load(f)
         dlg, transmission = calibration["dlg"], calibration["transmission"]
         t1 = time.perf_counter()
-        field = fmo.field_dij(ctx["engine"], case, ctx["xs"], ctx["spectrum"], dij_angles,
-                              args.field_histories, seed=args.seed + 6)  # fmt: skip
+        columns = fmo.row_field_dij if machine.jaws else fmo.field_dij
+        field = columns(ctx["engine"], case, ctx["xs"], ctx["spectrum"], dij_angles,
+                        args.field_histories, seed=args.seed + 6)  # fmt: skip
         t_field = time.perf_counter() - t1
         print(f"  leaf model: DLG {10 * dlg:.2f} mm, transmission {100 * transmission:.2f} %; "
               f"open-field columns {t_field:.1f} s", flush=True)  # fmt: skip
     plan = BeamletPlan(case, dij, layout, dij_angles, angles, field=field, dlg=dlg,
-                       transmission=transmission)  # fmt: skip
+                       transmission=transmission, machine=machine)  # fmt: skip
     plan.set_tips(tips)
     start = metrics(case, plan.dose(weights))
     report("start (beamlet model)", start)
@@ -330,7 +338,7 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     out_of_sample = metrics(case, beamlet_dose)
     report("after beamlet DAO (out-of-sample)", out_of_sample)
     mc = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, angles, final_tips,
-                     seed=args.seed + 4)  # fmt: skip
+                     seed=args.seed + 4, machine=machine)  # fmt: skip
     final_dose, final, t_eval = evaluate(mc, final_tips, final_weights, args.evaluate)
     report("MC recalculation", final)
     t1 = time.perf_counter()
@@ -350,13 +358,15 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
                "final": final, "swo": swo, "segment_weights": t_swo, "iterations": len(log),
                "dao_wall": float(log[:, 3:].sum()), "evaluation": t_eval,
                "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
-               **extra}  # fmt: skip
+               "machine": machine.name, "field": args.field, "air_margin": ctx["air_margin"],
+               "seed": args.seed, **collimator_record(), **objective_record(), **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     suffix = "_beamlet" if args.leaf_model == "ideal" else "_beamlet_dlg"
-    with open(RESULTS / f"{name}{suffix}.json", "w") as f:
+    out = f"{name}{args.tag}{suffix}"
+    with open(RESULTS / f"{out}.json", "w") as f:
         json.dump(summary, f, indent=1)
     np.savez_compressed(
-        RESULTS / f"{name}{suffix}.npz", angles=angles, start_tips=tips, start_weights=weights,
+        RESULTS / f"{out}.npz", angles=angles, start_tips=tips, start_weights=weights,
         final_tips=final_tips, final_weights=final_weights, swo_tips=final_tips,
         swo_weights=swo_weights, log=log, beamlet_dose=beamlet_dose.astype(np.float32),
         final_dose=final_dose.astype(np.float32), swo_dose=swo_dose.astype(np.float32),
@@ -372,6 +382,8 @@ def run_hybrid(ctx, args, name) -> dict:
     tips and weights as they are, with no MC segment weights first.
     """
     source = args.refine_from or f"{name}_beamlet_dlg"
+    with open(RESULTS / f"{source}.json") as f:
+        check_collimator_field(json.load(f))
     with np.load(RESULTS / f"{source}.npz") as warm:
         angles, tips = warm["angles"], warm["final_tips"]
         weights = warm["final_weights"]
@@ -464,7 +476,7 @@ def arc(ctx, args):
     plan = SegmentPlan(ctx["engine"], ctx["xs"], ctx["spectrum"], case, cps, tips, seed=args.seed,
                        machine=machine)  # fmt: skip
     unit = plan.dose(np.ones(len(cps)), 200_000)
-    weights = np.full(len(cps), PRESCRIPTION / unit[case.structures["OuterTarget"]].mean())
+    weights = np.full(len(cps), case.prescription / unit[case.structures[case.target]].mean())
     return cps, tips, weights, projection, {}
 
 
@@ -651,8 +663,8 @@ def main() -> None:
     """Set up TG119 and run the requested settings."""
     parser = make_parser()
     args = parser.parse_args()
-    if args.machine != "mlc" and args.dao not in ("mc", "hybrid"):
-        parser.error("the conventional arm models the single MLC only")
+    if args.machine not in ("mlc", "y") and args.dao not in ("mc", "hybrid"):
+        parser.error("the conventional arm models the single MLC, with or without y jaws")
     end_to_end = args.dao == "mc" and set(args.settings) <= {"arc", "arc_closed"}
     if args.machine == "dual" and not end_to_end:
         parser.error("the dual-layer machine runs the end-to-end arc only (no row-wise sequencing)")

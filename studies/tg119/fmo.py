@@ -21,7 +21,6 @@ from case import (
     FIELD_V,
     LEAF_EDGES,
     N_PAIRS,
-    PRESCRIPTION,
     TIP_LIMIT,
     TO_MID,
     bev_coordinates,
@@ -39,7 +38,7 @@ U_EDGES = np.linspace(-0.5 * FIELD_U, 0.5 * FIELD_U, N_U + 1)  # bixel edges at 
 
 def beamlet_layout(case, angles, margin: float = 0.5) -> np.ndarray:
     """``(beam, row, column)`` of every beamlet the target's beam's-eye view reaches."""
-    target = voxel_centres(case.grid, case.structures["OuterTarget"])
+    target = voxel_centres(case.grid, case.structures[case.target])
     rows = np.asarray(LEAF_EDGES) / TO_MID
     layout = []
     for b, angle in enumerate(angles):
@@ -107,14 +106,42 @@ def field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: int) -
     return sp.csc_matrix((dij.dose * unit, dij.indices, dij.indptr), shape=(dij.n_voxels, n))
 
 
+def row_field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: int) -> sp.csc_matrix:
+    """``(voxels, angles * N_PAIRS)`` Gy per unit fluence of each row's open field, per angle.
+
+    Column ``angle * N_PAIRS + row``: the open fan clipped to the row, MLC retracted, at
+    ``n_per_angle`` histories per angle shared evenly by its rows; the rows of an angle sum
+    to its :func:`field_dij` column. Tracking jaws shadow whole rows, so the beamlet model
+    needs the transmitted field per row behind them.
+    """
+    rows = np.asarray(LEAF_EDGES) / TO_MID
+    open_tips = np.tile([[-TIP_LIMIT - RETRACT, TIP_LIMIT + RETRACT]], (N_PAIRS, 1))
+    fans = [make_fan(case, spectrum, a, centre_uv=(0.0, 0.5 * (rows[i] + rows[i + 1])),
+                     size_uv=(FIELD_U, rows[i + 1] - rows[i]))
+            for a in angles for i in range(N_PAIRS)]  # fmt: skip
+    n = len(fans)
+    frames = [make_stack(case, a, open_tips).frame for a in angles]
+    source = SegmentedFanSource(
+        fans, make_stack(case, angles[0], open_tips), xs,
+        frames=[frames[c // N_PAIRS] for c in range(n)],
+        tips_neg=np.full((n, N_PAIRS), -TIP_LIMIT - RETRACT),
+        tips_pos=np.full((n, N_PAIRS), TIP_LIMIT + RETRACT),
+    )  # fmt: skip
+    per_row = max(2, 2 * (n_per_angle // (2 * N_PAIRS)))  # two equal batches
+    dij = engine.run_dij(source, n_histories_per_beamlet=per_row, n_batches=2, seed=seed,
+                         correlated=False)  # fmt: skip
+    unit = FIELD_U * (LEAF_EDGES[1] - LEAF_EDGES[0]) / TO_MID * DOSE_UNIT  # x row area
+    return sp.csc_matrix((dij.dose * unit, dij.indices, dij.indptr), shape=(dij.n_voxels, n))
+
+
 def fmo(case, dij: sp.csc_matrix, max_iter: int = 500):
     """Minimize the case objective over non-negative beamlet weights (convex), L-BFGS-B."""
     from scipy.optimize import minimize
 
     shape = case.grid.shape
     dij_t = dij.T.tocsr()
-    target = case.structures["OuterTarget"].ravel()
-    x0 = np.full(dij.shape[1], PRESCRIPTION / (dij @ np.ones(dij.shape[1]))[target].mean())
+    target = case.structures[case.target].ravel()
+    x0 = np.full(dij.shape[1], case.prescription / (dij @ np.ones(dij.shape[1]))[target].mean())
 
     def fg(x):
         loss, grad = case.objective((dij @ x).reshape(shape))

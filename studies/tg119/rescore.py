@@ -26,7 +26,7 @@ import argparse
 import json
 
 import numpy as np
-from case import MACHINES, load_case
+from case import MACHINES, check_collimator_field, check_objective_spec, load_case
 from plan import SegmentPlan
 from run import RESULTS, metrics
 
@@ -85,6 +85,8 @@ def main() -> None:
         saved = dict(np.load(RESULTS / f"{name}.npz"))
         with open(RESULTS / f"{name}.json") as f:
             info = json.load(f)
+        check_collimator_field(info)
+        check_objective_spec(info)
         case, xs, engine = setup(info.get("field", 0.0), info.get("air_margin", 0.0))
         machine = MACHINES[info.get("machine", "mlc")]
         for stage in [s for s in stages if args.stage in (None, s)]:

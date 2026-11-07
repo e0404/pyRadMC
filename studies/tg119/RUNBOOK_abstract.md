@@ -1,0 +1,141 @@
+# Runbook: the conference-abstract plans (option A)
+
+For the Claude session that runs this study on the institute's A6000 PC, and for the
+person directing it. Read `AGENTS.md` and `CLAUDE.md` at the repository root first; they
+apply here unchanged. This file adds what a fresh session cannot know.
+
+## What this is
+
+Monte Carlo direct aperture optimization (MC DAO) of VMAT arcs on SynthRAD lung
+patients, against a conventional baseline (DAO on an MC beamlet Dij with a dosimetric
+leaf gap model), at 0 T and at 1.5 T. Per patient: four plan sets, graded against the
+SynthRAD limits. TOPAS recalculations of the final plans are done separately, not here.
+
+**Machine (option A):** `--machine y`, an x MLC (22+ pairs of 5 mm leaves) with tracking
+y jaws, a generic 6 MV fan at SAD 100 cm; each patient's field from `case.SYNTHRAD_FIELDS`
+(its target's arc envelope plus 1.5 cm a side). A typical C-arm layout, not a model of a
+clinical head.
+
+## Ownership (two sessions work on this code at once)
+
+- **This session owns:** runs, logs, `results/<patient>/`, and the tuned objective files
+  `objectives/<patient>.json`. Commit those to its own branch.
+- **It changes no shared code** (anything under `studies/tg119/*.py`, `pyradmc/`). A bug
+  or a missing feature is reported back, with the failing command and output; the fix
+  is made on the main development branch and pulled.
+- Results are only valid on the tagged commit they were made on; record the commit in
+  each report.
+
+## Fixed choices (decided; do not revisit without the person directing)
+
+| Choice | Value | Why |
+|---|---|---|
+| Density | `TG119_PTV_OVERRIDE_HU=0`: PTV voxels below 0 HU raised to 0 HU | the target moves within its PTV; normalizing on a lung rim overcompensates |
+| Normalization | D95 = 60 Gy on the target, on each plan's own dose | the class solution's prescription |
+| Scoring | independent recompute at 2M/8M and 8M/32M histories per segment, loss extrapolated (`rescore.py`) | quadratic losses are biased up by noise; **never quote a 1M or in-run score** |
+| Reported baseline stage | its MC recalculation (`final`), not the MC segment weights (`swo`) | re-weighting in MC overfits (worse on TG-119 and on 1THA210) |
+| MC DAO setting | `pipeline.py` 150+60 (8 deg stage, then 4 deg) | the runtime screen's default |
+| Grading | the SynthRAD limits only (`patient_report.py`) | the stored matRad plans are class solutions on pencil beams: a baseline for the limits, never a plan reference; never claim a plan "beats" matRad |
+| Images | DVHs and tables only | patient images are not published |
+
+## Setup on the PC
+
+1. Clone from the internal GitLab (`git.dkfz.de:e040/e0404/pyradmc`) and check out the
+   tag named in the handover message.
+2. Python 3.13 venv; `pip install -e ".[warp,dev]"`, then `pip install pyRadPlan==0.4.1`
+   and `warp-lang==1.15.0` (the versions the reference numbers were made with).
+3. EPICS cross sections download on first use into `~/.cache/pyradmc/epics` (needs
+   internet once; or copy that folder from another machine).
+4. SynthRAD data: set `SYNTHRAD_ROOT` to the folder holding `1TH/`, `2TH/` (default
+   `D:/synthrad_plandata`).
+5. Shell: Git Bash. Run everything from `studies/tg119`.
+6. Check: `python -m pytest` in `studies/tg119` passes (124 tests at the handover, CUDA
+   ones included); `nvidia-smi` shows no throttle reason during a run (clocks are logged).
+
+## Steps
+
+**1. Tests.** `python -m pytest` in `studies/tg119`.
+
+**2. Reference.** `bash abstract_reference.sh` (both arms on 1THA210, 0 T and 1.5 T,
+seed 1; then scored). Compare `results/1THA210/reference_y.log` with the laptop's:
+losses and limits should agree within the seed spread (bit equality across GPUs is
+impossible); the elapsed times give this card's speed. Report both before going on.
+
+The laptop's reference (RTX 4070 Laptop, 8 GB; Warp 1.15.0; class-solution objectives,
+field 10 x 8.5 cm, 17 pairs):
+
+| | MC DAO 0 T | baseline 0 T | MC DAO 1.5 T | baseline 1.5 T |
+|---|---|---|---|---|
+| loss, 8M/32M extrapolated | 12,810 | 12,182 | 11,299 | 11,622 |
+| runtime (see step 4) | 114 s | 632 s | 166 s | 646 s |
+| target V66 (limit 2.5 %) | 4.11 % NO | 1.39 % ok | 0.89 % ok | 0.99 % ok |
+| other limits | all ok | all ok | all ok | all ok |
+
+The baseline's Dij: 18,112 beamlets on 90 angles (26 s at 0 T, 39 s at 1.5 T); its DAO
+ran 557 and 849 iterations in its 600 s (its step is host-bound, about 0.7-1.0 s). The
+MC DAO's medians, 4 deg stage: forward 0.33 s / gradient 0.19 s at 0 T, 0.51 / 0.27 at
+1.5 T. MC DAO seeds differ by about 2-5 % in loss on this patient, so agreement within
+that is a pass; a systematic shift of the same sign in all four is not.
+
+**3. Tune objectives, per patient.** The objectives are tuned once per patient on a
+beamlet FMO at 0 T and then used unchanged by both arms and both field strengths.
+
+```bash
+export TG119_OBJECTIVES=<patient> TG119_PTV_OVERRIDE_HU=0 PYTHONIOENCODING=utf-8 MPLBACKEND=Agg
+python tune.py                              # first call builds the Dij (minutes), then the FMO
+python tune.py --objectives try.json        # a candidate; about a minute per round
+python tune.py --objectives try.json --save # keeps it as objectives/<patient>.json
+```
+
+Each round prints each objective's share of the loss, the limit table (stored matRad
+plan beside the FMO), and writes `results/<patient>/tune_dvh.png`. The FMO has no
+leaves: it shows what the objectives ask for, and an arc delivers less. Aim for the
+FMO to meet the limits with some room, then confirm with one MC DAO run:
+`python pipeline.py --tag tune_s1 --seed 1 --coarse-iterations 100 --fine-iterations 30 --machine y`
+and `rescore.py arc_tune_s1`, `rescore.py arc_tune_s1 --stage final --check`,
+`patient_report.py arc_tune_s1`. Saving a new objective file makes every earlier plan of
+that patient unscoreable (`rescore.py` refuses plans of other objectives), by design.
+
+**4. Production, per patient.** `bash abstract_plans.sh <patient>`: MC DAO seeds 1-3 and
+the beamlet DAO, at 0 T and 1.5 T. **Nothing else on the GPU or a heavy CPU load
+meanwhile** (tuning, scoring, tests): the times are the abstract's runtimes, and a
+shared machine has faked 2-5x slowdowns before. Check each plan's clocks line and that
+`setup` stays near its usual value before trusting a time.
+
+Runtimes: the MC DAO's is its `elapsed` line (setup included, scoring excluded). The
+baseline's is the sum of `beamlet_build`, `dij`, `field_columns` and `dao_wall` in its
+JSON; its `elapsed` also holds the MC segment weights, which are not reported.
+
+**5. Score, per patient.** `bash abstract_score.sh <patient>` (may run when no timed run
+is going): `results/<patient>/abstract_scores.log` and `abstract_report.txt`.
+
+**6. Report back** per patient: the commit, `abstract_plans.log`, `abstract_scores.log`,
+`abstract_report.txt`, `objectives/<patient>.json`, and the tuning rounds' tables. Keep
+the `.npz` plans; they go to TOPAS.
+
+## Open decisions (ask the person directing; defaults in brackets)
+
+1. **Patients** [none yet]. Candidates: `survey_synthrad.py` (lung-like: at least 20 cc,
+   at least 40 % in the lungs, cord, oesophagus, heart and lungs contoured), fields in
+   `case.SYNTHRAD_FIELDS`. Wanted: a size range up to stage III (about 450-580 cc).
+2. **Lung limits on the whole lung contour or on lungs minus target** [whole contour, as
+   `patient_report.py` does]. On 1THA232 the target fills 7.7 % of the lung contour, so
+   lung V60 <= 5 % is infeasible there by construction.
+3. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
+4. **Baseline budget** [600 s of DAO, as on TG-119; on 1THA210 its beamlet loss still fell
+   about 1 % per 150 s at 600 s]. A wall-clock budget depends on the host's load: the
+   laptop's reference got 557 iterations at 0 T while another test suite ran, 849 at
+   1.5 T without; an iteration budget would not.
+5. **Seeds** [MC DAO 3, beamlet DAO 1].
+
+## Known traps
+
+- `rescore.py` refuses a plan whose field or objectives differ from the patient's
+  current ones: plans made before a field-table or objective-file change cannot be
+  rescored, on purpose.
+- In-run losses (`--evaluate`) and 1M scores are noise-dominated; on 1THA210 the
+  baseline's 1M recalculation read twice its true loss.
+- A GPU timing is only valid with the clocks line unthrottled (`0x0` or `0x1`); a
+  software power cap (`0x4`) has faked large regressions.
+- Air voxels carry 1/density noise; `patient_report.py` already scores patient voxels
+  only.
