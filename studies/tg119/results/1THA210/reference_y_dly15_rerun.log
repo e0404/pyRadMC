@@ -1,0 +1,28 @@
+dly15 clocks 210 MHz, 0x0000000000000001
+dly15 TG119 on (196, 99, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 15.5 s
+dly15   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+dly15   150 iterations, median forward 0.27 s, gradient 0.13 s, projection 0.006 s; evaluation 0.0 s
+dly15   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+dly15   60 iterations, median forward 0.55 s, gradient 0.24 s, projection 0.010 s; evaluation 0.0 s
+dly15 elapsed 155 s
+dly15 clocks after 1860 MHz, 0x0000000000000400
+arc_dly15_s1 final: loss 2M     14264  8M     11925  ->     11145   target D95  58.9 D10  64.3   core D10  11.4
+arc_dly15_s1 final: 2M    14264  8M    11925  32M    11455 (2M/8M fit predicts    11340)   extrapolated 2M/8M    11145  8M/32M    11299
+1THA210: target 54 cc; D95 = 60 Gy on each plan's own dose, or on the dose after @
+                               limit                 matRad (PB)                 arc_dly0_s1        arc_bly0_beamlet_dlg                arc_dly15_s1       arc_bly15_beamlet_dlg
+target D95 (Gy)                                            60.00                       60.00                       60.00                       60.00                       60.00
+target V60 Gy (%)                                          95.00                       95.00                       95.00                       95.00                       95.00
+target D98 (Gy)                                            56.87                       58.77                       58.93                       58.86                       58.89
+target D2 (Gy)                                             67.44                       66.29                       65.78                       65.77                       65.57
+target CI (Paddick)                                         0.71                        0.88                        0.88                        0.89                        0.89
+target V66 Gy (%)                2.5                     35.68 NO                      4.11 NO                      1.39 ok                      0.89 ok                      0.99 ok
+SpinalCord D0.03 cc (Gy)        50.5                      1.41 ok                     21.57 ok                     21.42 ok                     22.68 ok                     19.73 ok
+Esophagus D0.03 cc (Gy)         73.5                      2.10 ok                     28.04 ok                     28.51 ok                     28.37 ok                     28.31 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      0.40 ok                      5.24 ok                      5.14 ok                      5.08 ok                      5.08 ok
+Lungs V35 Gy (%)                33.0                      4.61 ok                      2.98 ok                      2.93 ok                      2.91 ok                      2.86 ok
+Lungs V60 Gy (%)                 5.0                      1.60 ok                      1.21 ok                      1.21 ok                      1.19 ok                      1.20 ok
+Lungs V5 Gy (%)                 33.0                     12.71 ok                     23.92 ok                     23.89 ok                     24.06 ok                     24.04 ok
+Lungs mean (Gy)                 18.0                      4.12 ok                      4.64 ok                      4.57 ok                      4.59 ok                      4.54 ok
+Heart V30 Gy (%)                30.0                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok
+DONE
