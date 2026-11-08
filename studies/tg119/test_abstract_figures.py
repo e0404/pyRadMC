@@ -154,14 +154,14 @@ def test_the_apertures_jaws_are_the_machines():
     np.testing.assert_allclose(ap.jaws, np.stack([neg[:, 0], pos[:, 0]], 1) / to_mid, atol=1e-12)
 
 
-def test_the_wash_leaves_out_doses_below_ten_percent_and_outside_the_patient():
-    """At 60 Gy, 5 Gy is not washed, 6 Gy is; air never is."""
+def test_the_wash_leaves_out_doses_below_fifteen_percent_and_outside_the_patient():
+    """At 60 Gy, 8.9 Gy is not washed, 9 Gy is; air never is."""
     from abstract_figures import wash
 
-    dose = np.array([5.0, 6.0, 60.0, 60.0])
+    dose = np.array([8.9, 9.0, 60.0, 60.0])
     shown = wash(dose, 60.0, np.array([True, True, True, False]))
     assert np.isnan(shown[[0, 3]]).all()
-    assert shown[[1, 2]] == pytest.approx([6.0, 60.0])
+    assert shown[[1, 2]] == pytest.approx([9.0, 60.0])
 
 
 def test_isodoses_hold_50_80_100_and_the_targets_hot_limit():

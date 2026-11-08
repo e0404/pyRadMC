@@ -79,9 +79,9 @@ VECTOR, IMAGE = ("pdf", "svg"), ("pdf", "png")  # line plots; slices (an image u
 TOP = 1.25  # of the prescription: the top of the DVHs' dose axis (the oesophagus' 73.5 Gy)
 HALF_VIEW = 13.0  # cm either side of the isocentre in the slices: both lungs, cord and heart
 # the dose maps (the person directing's convention): continuous jet, one window for every
-# plan with the prescription at 90 % of it so hot spots read alike, no wash below 10 % of
+# plan with the prescription at 90 % of it so hot spots read alike, no wash below 15 % of
 # the prescription, isodose lines at 50, 80 and 100 % and the target's goals beyond those
-CUTOFF = 0.10
+CUTOFF = 0.15  # the person directing: 10 % still showed too much low-dose bath
 PRESCRIPTION_AT = 0.9
 ISODOSES = (50.0, 80.0, 100.0)
 BEV_GANTRY = 90.0  # the overview's beam's-eye views: the lateral beam (nearest)
