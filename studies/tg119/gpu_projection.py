@@ -456,7 +456,7 @@ def _admm_serial(
     metric: wp.array3d(dtype=f64),
     has_metric: int,
     limits: wp.array(dtype=f64),
-    deltas: wp.array(dtype=f64),
+    deltas: wp.array2d(dtype=f64),
     warm: int,
     tol: f64,
     max_iterations: int,
@@ -478,14 +478,13 @@ def _admm_serial(
     p = wp.tid()
     n_cp = tips.shape[0]
     limit = limits[p]
-    delta = deltas[p]
     mean = _mean(p, n_cp, metric, has_metric)
     for a in range(n_cp):
         _setup_at(p, a, tips, metric, has_metric, mean, s, inv_s, target, u)
     if warm == 0:
         rhos[p] = f64(1.0)
         for a in range(n_cp):
-            _cold_at(p, a, n_cp, limit, delta, tips, z, lam)
+            _cold_at(p, a, n_cp, limit, deltas[p, a], tips, z, lam)
     rho = rhos[p]
     _factor(p, n_cp, rho, s, dinv, sub1, sub2)
     for a in range(n_cp):
@@ -501,8 +500,8 @@ def _admm_serial(
         inv_rho = f64(1.0) / rho
         primal = f64(0.0)
         for a in range(n_cp):
-            primal = wp.max(primal, _update_at(p, a, n_cp, rho, inv_rho, limit, delta, inv_s, u,
-                                               z, lam, dz, check))  # fmt: skip
+            primal = wp.max(primal, _update_at(p, a, n_cp, rho, inv_rho, limit, deltas[p, a],
+                                               inv_s, u, z, lam, dz, check))  # fmt: skip
         dual = f64(0.0)
         for a in range(n_cp):
             dual = wp.max(dual, _rhs_at(p, a, n_cp, rho, inv_s, target, u, z, lam, dz, rhs, check))
@@ -532,7 +531,7 @@ def _admm_block(
     metric: wp.array3d(dtype=f64),
     has_metric: int,
     limits: wp.array(dtype=f64),
-    deltas: wp.array(dtype=f64),
+    deltas: wp.array2d(dtype=f64),
     warm: int,
     tol: f64,
     max_iterations: int,
@@ -564,12 +563,11 @@ def _admm_block(
     t = tid % threads
     n_cp = tips.shape[0]
     limit = limits[p]
-    delta = deltas[p]
     mean = _mean(p, n_cp, metric, has_metric)
     for a in range(t, n_cp, threads):
         _setup_at(p, a, tips, metric, has_metric, mean, s, inv_s, target, u)
         if warm == 0:
-            _cold_at(p, a, n_cp, limit, delta, tips, z, lam)
+            _cold_at(p, a, n_cp, limit, deltas[p, a], tips, z, lam)
     rho = f64(1.0)
     if warm != 0:
         rho = rhos[p]
@@ -591,8 +589,8 @@ def _admm_block(
         inv_rho = f64(1.0) / rho
         primal = f64(0.0)
         for a in range(t, n_cp, threads):
-            primal = wp.max(primal, _update_at(p, a, n_cp, rho, inv_rho, limit, delta, inv_s, u,
-                                               z, lam, dz, check))  # fmt: skip
+            primal = wp.max(primal, _update_at(p, a, n_cp, rho, inv_rho, limit, deltas[p, a],
+                                               inv_s, u, z, lam, dz, check))  # fmt: skip
         _barrier()  # z, lam (and dz) complete
         dual = f64(0.0)
         for a in range(t, n_cp, threads):
@@ -687,6 +685,7 @@ class DeviceLeafProjection:
         self.threads = min(256, 32 * -(-n_cp // 32))  # per pair on CUDA: a control point each
         self.state = None
         self.iterations = 0
+        self.caps = None  # per pair and interval: cap_travel
         self._pairs = None
 
     def _allocate(self, n_pairs: int) -> None:
@@ -703,7 +702,9 @@ class DeviceLeafProjection:
         self._tips = empty(self.n_cp, n_pairs, 2)
         self._metric = empty(self.n_cp, n_pairs, 2)
         self._x = empty(self.n_cp, n_pairs, 2)
-        self._limits, self._deltas = per_pair(self.limit), per_pair(self.delta)
+        self._limits = per_pair(self.limit)
+        self._deltas = empty(n_pairs, self.n_cp)
+        self._upload_deltas(n_pairs)
         # s, 1/s, target, u, rhs, and the factor: 1/L_ii, L_i,i-1, L_i,i-2
         self._vectors = [empty(n_pairs, n) for _ in range(8)]
         self._z, self._lam, self._dz = (empty(n_pairs, m) for _ in range(3))
@@ -715,6 +716,20 @@ class DeviceLeafProjection:
         self._levels = [empty(n_pairs, levels, self.n_cp, dtype=wp.mat22d) for _ in range(2)]
         self._pairs = n_pairs
         self.state = None
+
+    def _upload_deltas(self, n_pairs: int) -> None:
+        """Each pair's travel limit per interval (the last column unused), capped."""
+        deltas = np.broadcast_to(np.asarray(self.delta, dtype=float), (n_pairs,))[:, None]
+        deltas = deltas * np.ones((1, self.n_cp))
+        if self.caps is not None:
+            deltas[:, :-1] = np.minimum(deltas[:, :-1], self.caps)
+        self._deltas.assign(np.ascontiguousarray(deltas))
+
+    def cap_travel(self, caps: np.ndarray | None) -> None:
+        """Bound each interval's travel by ``caps`` too (``LeafProjection.cap_travel``)."""
+        self.caps = None if caps is None else np.asarray(caps, dtype=float)
+        if self._pairs is not None:
+            self._upload_deltas(self._pairs)
 
     def __call__(self, tips: np.ndarray, metric: np.ndarray | None = None) -> np.ndarray:
         """Project ``(n_cp, n_pairs, 2)`` tips; ``metric`` has their shape."""

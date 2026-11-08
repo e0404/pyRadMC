@@ -77,3 +77,40 @@ def test_modulation_lowers_the_complexity_score():
     m = modulation(_arc(np.stack([lo, hi], -1)), rng.uniform(0.5, 2.0, 5))
     assert 0.0 < m["mcs"] < 1.0
     assert m["leaf_travel"] > 0.0 and m["small_openings"] > 0.0
+
+
+def test_a_fixed_dose_rate_bounds_leaf_travel_by_weight_and_weights_below(monkeypatch):
+    """Unity-like: travel <= v x MU / rate, and MU >= rate x angle / gantry speed, with margin."""
+    import delivery
+    from case import MACHINES
+
+    monkeypatch.setattr(delivery, "mu_per_weight", lambda beam: 60.0)  # 2 MU per weight per fx
+    rate = delivery.rate_limit(MACHINES["y"], "unity", "7x-fff", spacing=4.0, margin=0.9)
+    # 425 MU/min is 7.083 MU/s: a weight of 1 lasts 2 / 7.083 s
+    seconds = 2.0 / (425.0 / 60.0)
+    assert rate.travel_per_weight == pytest.approx(0.9 * 6.0 * seconds)
+    assert rate.min_weight == pytest.approx(4.0 / (0.9 * 36.0) / seconds)
+    caps = rate.caps(np.array([1.0, 2.0, 3.0]))
+    assert caps.shape == (MACHINES["y"].n_pairs, 2)
+    np.testing.assert_allclose(caps[0], rate.travel_per_weight * np.array([1.0, 2.0])
+                               * MACHINES["y"].to_mid[0])  # fmt: skip
+    assert delivery.rate_limit(MACHINES["y"], "standard", "6x", spacing=4.0) is None
+    assert delivery.rate_limit(MACHINES["dual"], "standard", "6x-fff", spacing=4.0) is None
+
+
+def test_optimize_keeps_a_fixed_rate_arc_deliverable():
+    """Every iterate's weights reach the minimum and its travel stays under the weight caps."""
+    from delivery import RateLimit
+    from plan import LeafProjection, optimize
+    from test_plan import NoisyQuadratic
+
+    rate = RateLimit(travel_per_weight=0.1, min_weight=0.3, to_mid=np.ones(2))
+    projection = LeafProjection(6, 1.0, limit=5.0)
+    tips, weights, _ = optimize(
+        NoisyQuadratic(1), np.zeros((6, 2, 2)), np.full(6, 0.1), np.inf, lambda k: (100, 10),
+        0.05, projection, log_every=10**9, max_iterations=200, rate=rate,
+    )  # fmt: skip
+    assert np.all(weights >= 0.3 - 1e-12)
+    travel = np.abs(np.diff(tips, axis=0)).max(axis=(1, 2))
+    assert np.all(travel <= 0.1 * weights[:-1] + 1e-4)
+    assert travel.max() > 0.01  # the caps bind on a quadratic that wants the tips spread

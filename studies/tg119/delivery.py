@@ -69,6 +69,48 @@ def segment_mu(weights: np.ndarray, normalization: float, beam: str,
     return np.asarray(weights) * normalization * mu_per_weight(beam) / fractions
 
 
+RATE_MARGIN = 0.95  # of each speed limit the optimizer may use: the normalization after it
+#                     (D95 = the prescription) scales the MU by a few per cent
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """What a fixed dose rate makes of an arc's sectors, in segment weights.
+
+    A sector lasts its MU at the fixed rate, so its leaves may travel ``travel_per_weight``
+    (isocentre cm) per unit of its weight, and its weight must reach ``min_weight`` for the
+    gantry to stay within its speed. ``to_mid`` (per pair) turns the travel into the tips'
+    mid-plane cm. ``plan.optimize`` holds every iterate to both.
+    """
+
+    travel_per_weight: float
+    min_weight: float
+    to_mid: np.ndarray
+
+    def caps(self, weights: np.ndarray) -> np.ndarray:
+        """Return each pair's travel cap per interval (mid-plane cm), ``(pairs, n_cp - 1)``.
+
+        The leaves move to the next segment during a segment's own sector, as in
+        :func:`schedule`.
+        """
+        return self.to_mid[:, None] * (self.travel_per_weight * np.asarray(weights)[:-1])[None, :]
+
+
+def rate_limit(machine, head: str, beam: str, spacing: float,
+               margin: float = RATE_MARGIN) -> RateLimit | None:  # fmt: skip
+    """Return the fixed-rate limits of a plan's machine at ``spacing`` degrees per sector.
+
+    ``None`` for a variable dose rate, which stretches a sector instead.
+    """
+    limits = delivery_of(head, machine.name)
+    if not limits.fixed_rate:
+        return None
+    seconds = mu_per_weight(beam) / FRACTIONS / (limits.dose_rate / 60.0)  # per unit weight
+    return RateLimit(travel_per_weight=margin * limits.leaf_speed * seconds,
+                     min_weight=spacing / (margin * limits.gantry_speed) / seconds,
+                     to_mid=np.asarray(machine.to_mid, dtype=float))  # fmt: skip
+
+
 def leaf_travel(ap: Aperture) -> np.ndarray:
     """Return each sector's largest leaf travel (cm, isocentre) to the next segment.
 

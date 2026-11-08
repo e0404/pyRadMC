@@ -35,6 +35,7 @@ import numpy as np
 import sequencing
 from beamlet_dao import BeamletPlan, StackedBeamletPlan
 from case import (
+    BEAM,
     HEAD,
     MACHINES,
     RESULTS,
@@ -148,6 +149,26 @@ def jaw_travel(machine, tips: np.ndarray) -> float | None:
     return float(max(np.abs(np.diff(edge / scale, axis=0)).max() for edge in settings))
 
 
+def arc_rate(machine, angles: np.ndarray, projection):
+    """Return an arc's fixed-dose-rate limits (``delivery.rate_limit``), or ``None``.
+
+    ``None`` too for static fields (no leaf travel limit) and a variable dose rate.
+    """
+    from delivery import rate_limit
+
+    if projection.delta is None or len(np.unique(angles)) < 2:
+        return None
+    return rate_limit(machine, HEAD, BEAM, float(np.min(np.diff(np.unique(angles)))))
+
+
+def rate_record(rate) -> dict:
+    """Return the summary's fixed-rate limits (``None`` without them)."""
+    if rate is None:
+        return {"rate_limit": None}
+    return {"rate_limit": {"travel_per_weight": rate.travel_per_weight,
+                           "min_weight": rate.min_weight}}  # fmt: skip
+
+
 def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
             swo: bool = True) -> dict:  # fmt: skip
     """Recalculate the start, run the DAO, re-score, save as ``out`` (default ``name``).
@@ -206,6 +227,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     dose_filter = None
     if args.dose_filter:
         dose_filter = make_dose_filter(args.dose_filter, case.grid.spacing)
+    rate = arc_rate(machine, angles, projection)
     final_tips, final_weights, log = optimize(
         plan, tips, weights, args.budget, schedule, lr, projection, weight_lr=args.weight_lr,
         weight_hold=args.weight_hold, max_iterations=args.iterations, search=search,
@@ -213,7 +235,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         dose_filter=dose_filter,
         dose_steps=None if args.dose_steps is None else {"histories": args.dose_steps,
                                                          "refresh": args.dose_refresh},
-        device=args.device_loop,
+        device=args.device_loop, rate=rate,
     )  # fmt: skip
     if trace:
         trace = np.array(trace)
@@ -259,7 +281,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "ct_coarsen": args.ct_coarsen, "ecut": args.ecut,
                "dose_steps": args.dose_steps, "dose_refresh": args.dose_refresh,
                "device_loop": args.device_loop,
-               "jaw_travel_iso": jaw_travel(machine, final_tips),
+               "jaw_travel_iso": jaw_travel(machine, final_tips), **rate_record(rate),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
                **collimator_record(), **objective_record(), **extra}  # fmt: skip
@@ -352,9 +374,10 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     report("start (beamlet model)", start)
     projection.state = None
     budget, cap = beamlet_stop(args.beamlet_budget, args.beamlet_iterations)
+    rate = arc_rate(machine, angles, projection)
     final_tips, final_weights, log = optimize(
         plan, tips, weights, budget, lambda k: (0, 0), args.lr, projection,
-        log_every=100, keep_best=True, max_iterations=cap,
+        log_every=100, keep_best=True, max_iterations=cap, rate=rate,
     )  # fmt: skip
     plan.set_tips(final_tips)
     x, transmitted = plan.fluence(final_weights), plan.transmitted(final_weights)
@@ -392,7 +415,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
                "tail_drop": tail_drop(log[:, 0]),
                "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
                "machine": machine.name, "field": args.field, "air_margin": ctx["air_margin"],
-               "seed": args.seed, **collimator_record(), **objective_record(), **extra}  # fmt: skip
+               "seed": args.seed, **rate_record(rate), **collimator_record(),
+               **objective_record(), **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     suffix = "_beamlet" if args.leaf_model == "ideal" else "_beamlet_dlg"
     out = f"{name}{args.tag}{suffix}"
