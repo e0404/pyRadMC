@@ -80,16 +80,27 @@ TOP = 1.25  # of the prescription: the top of the DVHs' dose axis (the oesophagu
 HALF_VIEW = 13.0  # cm either side of the isocentre in the slices: both lungs, cord and heart
 # the dose maps (the person directing's convention): continuous jet, one window for every
 # plan with the prescription at 90 % of it so hot spots read alike, no wash below 15 % of
-# the prescription, isodose lines at 50, 80 and 100 % and the target's goals beyond those
+# the prescription, isodose lines at 30, 50, 80 and 100 % and the target's goals beyond
+# those, each in its level's colour on the wash (the person directing, 2026-11-08)
+CMAP = "jet"
+WASH_ALPHA = 0.6  # a lighter wash than the other figures' 0.85: the coloured lines stand out
 CUTOFF = 0.15  # the person directing: 10 % still showed too much low-dose bath
 PRESCRIPTION_AT = 0.9
-ISODOSES = (50.0, 80.0, 100.0)
+ISODOSES = (30.0, 50.0, 80.0, 100.0)
 BEV_GANTRY = 90.0  # the overview's beam's-eye views: the lateral beam (nearest)
 
 
 def isodose_levels(rx: float) -> list[float]:
     """Return the isodose lines in percent of ``rx``: ``ISODOSES`` and the target's hot limit."""
     return sorted({*ISODOSES, round(100.0 * TARGET_HOT[0] / rx, 1)})
+
+
+def isodose_colours(rx: float) -> list[tuple[float, ...]]:
+    """Return each isodose line's colour: its level's on the wash (``CMAP``, ``colour_window``)."""
+    from matplotlib import colormaps
+
+    low, top = colour_window(rx)
+    return [colormaps[CMAP]((p * rx / 100.0 - low) / (top - low)) for p in isodose_levels(rx)]
 
 
 def colour_window(rx: float) -> tuple[float, float]:
@@ -124,12 +135,14 @@ def slice_panel(ax, case, dose: np.ndarray, title: str):
     rx = case.prescription
     patient = np.any(list(case.structures.values()), axis=0)  # air's dose is noise (1/density)
     vmin, vmax = colour_window(rx)
-    im = map_panel(ax, case, wash(dose, rx, patient), title, cmap="jet", vmin=vmin, vmax=vmax)
+    im = map_panel(ax, case, wash(dose, rx, patient), title, cmap=CMAP, vmin=vmin, vmax=vmax,
+                   alpha=WASH_ALPHA)  # fmt: skip
     cut, _, xc, yc = on_plane(case, dose, "axial")
     inside = on_plane(case, patient, "axial")[0]
     lines = ax.contour(xc, yc, np.where(inside, cut, 0.0) * 100.0 / rx,
-                       levels=isodose_levels(rx), colors=INK, linewidths=0.7)  # fmt: skip
-    ax.clabel(lines, fmt="%g%%", fontsize=6, inline_spacing=2)
+                       levels=isodose_levels(rx), colors=isodose_colours(rx),
+                       linewidths=1.0)  # fmt: skip
+    ax.clabel(lines, fmt="%g%%", fontsize=6, inline_spacing=2, colors=INK)
     ax.set_xlim(max(case.iso[0] - HALF_VIEW, 0.0), min(case.iso[0] + HALF_VIEW, xc[-1] + xc[0]))
     return im
 
@@ -137,6 +150,7 @@ def slice_panel(ax, case, dose: np.ndarray, title: str):
 def colour_bar(fig, im, rx: float, **where) -> None:
     """Add the dose scale with the prescription marked, at ``PRESCRIPTION_AT`` of it."""
     bar = fig.colorbar(im, label="dose (Gy)", **where)
+    bar.solids.set_alpha(1.0)  # opaque, as the isodose lines are, not as light as the wash
     bar.ax.axhline(rx, color=INK, lw=1.2)
 
 

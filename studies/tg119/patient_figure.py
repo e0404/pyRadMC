@@ -49,12 +49,13 @@ def on_plane(
 
 
 def map_panel(ax, case, shown: np.ndarray, title: str, plane: str = "axial", zoom: bool = False,
-              cmap: str = "inferno", vmin: float = 0.0, vmax: float | None = None):  # fmt: skip
+              cmap: str = "inferno", vmin: float = 0.0, vmax: float | None = None,
+              alpha: float = 0.85):  # fmt: skip
     """Draw a wash over the CT with the target's and the organs' outlines."""
     hu, extent, xc, yc = on_plane(case, case.hu, plane)
     ax.imshow(hu, cmap="gray", vmin=-1000.0, vmax=800.0, extent=extent)
     wash, *_ = on_plane(case, shown, plane)
-    im = ax.imshow(wash, cmap=cmap, vmin=vmin, vmax=vmax, extent=extent, alpha=0.85)
+    im = ax.imshow(wash, cmap=cmap, vmin=vmin, vmax=vmax, extent=extent, alpha=alpha)
     for name, _ in ORGANS:
         if name not in case.structures:
             continue

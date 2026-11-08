@@ -164,11 +164,23 @@ def test_the_wash_leaves_out_doses_below_fifteen_percent_and_outside_the_patient
     assert shown[[1, 2]] == pytest.approx([9.0, 60.0])
 
 
-def test_isodoses_hold_50_80_100_and_the_targets_hot_limit():
+def test_isodoses_hold_30_50_80_100_and_the_targets_hot_limit():
     """Percent of the prescription, ascending: the target's 66 Gy limit is 110 % of 60 Gy."""
     from abstract_figures import isodose_levels
 
-    assert isodose_levels(60.0) == pytest.approx([50.0, 80.0, 100.0, 110.0])
+    assert isodose_levels(60.0) == pytest.approx([30.0, 50.0, 80.0, 100.0, 110.0])
+
+
+def test_each_isodose_line_takes_its_levels_colour_on_the_wash():
+    """The 100 % line is jet at 90 % of the window, the 30 % line jet at 27 %."""
+    from abstract_figures import isodose_colours
+    from matplotlib import colormaps
+
+    jet = colormaps["jet"]
+    colours = isodose_colours(60.0)
+    assert len(colours) == 5
+    np.testing.assert_allclose(colours[3], jet(0.9))
+    np.testing.assert_allclose(colours[0], jet(0.27))
 
 
 def test_the_prescription_sits_at_ninety_percent_of_the_colour_scale():
