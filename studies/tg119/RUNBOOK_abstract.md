@@ -161,7 +161,9 @@ layers half a leaf apart), 1.5 T on the turned head (`TG119_HEAD=unity`, Unity-l
 0.72 cm leaves travelling along the gantry axis, the field's direction, with tracking x
 diaphragms). `bash abstract_c_plans.sh <patient>` and `bash abstract_c_score.sh <patient>`
 write `abstract_c_plans.log`, `abstract_c_scores.log`, `abstract_c_report.txt` and
-`abstract_figure_c.png` with `abstract_figures_c/`. The beamlet DAO on the stacked MLC
+`abstract_figure_c.png` with `abstract_figures_c/` (the stacked layers in orange and
+violet, beam's-eye views of every plan); `bash abstract_c_reference.sh` is the 1THA210
+reference next to option A's (`results/1THA210/reference_c.log`). The beamlet DAO on the stacked MLC
 optimizes both layers' leaves with each layer's own DLG and transmission
 (`results/mlc_calibration_dual.json`); the turned head has its own calibration
 (`results/mlc_calibration_unity.json`). Both files come from `calibrate_mlc.py`

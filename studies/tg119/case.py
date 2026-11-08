@@ -781,9 +781,10 @@ def make_stack(case: Case, angle_deg: float, tips: np.ndarray,
     )
 
 
-def bev_coordinates(case: Case, points: np.ndarray, angle_deg: float) -> np.ndarray:
+def bev_coordinates(case: Case, points: np.ndarray, angle_deg: float,
+                    collimator: float = COLLIMATOR) -> np.ndarray:  # fmt: skip
     """Project engine-frame points through the focal spot onto the isocentre plane (u, v)."""
-    u, v, w = beam_axes(angle_deg)
+    u, v, w = beam_axes(angle_deg, collimator)
     d = points - focal_point(case, angle_deg)
     scale = SAD / (d @ w)
     return np.stack([(d @ u) * scale, (d @ v) * scale], axis=1)

@@ -30,36 +30,57 @@ def _case():
 
 
 def _plans(case, keys):
-    """Return noisy doses and a full arc of 5-row openings (isocentre cm) for ``keys``.
+    """Return noisy doses and full-arc apertures for ``keys``, as option C has them.
 
-    The 1.5 T plans have the turned head's 0.72 cm rows, as option C's do.
+    0 T on the stacked MLC, 1.5 T on the turned head: five 0.72 cm rows, tracking jaws.
     """
+    from apertures import aperture
+    from case import MACHINES
+
     rng = np.random.default_rng(3)
     base = np.where(case.structures["Target"], 60.0, 10.0)
     angles = np.arange(2.0, 360.0, 4.0)
-    rows = np.stack([np.full((len(angles), 5), -1.0), np.full((len(angles), 5), 1.5)], axis=-1)
     doses = {key: base * rng.uniform(0.95, 1.1, base.shape) for key in keys}
-    return doses, {key: (angles, rows * rng.uniform(0.5, 1.0, rows.shape),
-                         0.72 if key.endswith("15") else 0.5) for key in keys}  # fmt: skip
+    apertures = {}
+    for key in keys:
+        machine = MACHINES["y" if key.endswith("15") else "dual"]
+        n = 5 if key.endswith("15") else machine.n_pairs
+        scale = machine.to_mid[:1] if key.endswith("15") else machine.to_mid
+        tips = np.stack([np.full((len(angles), n), -1.0), np.full((len(angles), n), 1.5)], -1)
+        tips = tips * rng.uniform(0.5, 1.0, tips.shape) * scale[None, :, None]
+        turned = key.endswith("15")
+        apertures[key] = aperture(machine, angles, tips, 0.72 if turned else 0.5,
+                                  90.0 if turned else 0.0)  # fmt: skip
+    return doses, apertures
 
 
 def test_every_panel_is_written_and_the_line_plots_are_vector(tmp_path):
-    """Four plans: an overview, a slice per plan, and per field a DVH and two aperture plots."""
+    """Four plans: every panel written, line plots vector, the stacked layers coloured.
+
+    An overview, a slice and beam's-eye views per plan, per field a DVH and two polar
+    aperture plots.
+    """
     from abstract_figures import draw
+    from apertures import LAYER_COLOURS
 
     case = _case()
     doses, apertures = _plans(case, ("mc0", "b0", "mc15", "b15"))
     files = draw(case, doses, apertures, "test patient", tmp_path / "abstract_figure.png")
     names = {path.name for path in files}
     slices = {f"slice_{key}.{form}" for key in doses for form in ("pdf", "png")}
+    views = {f"bev_{key}.{form}" for key in doses for form in ("pdf", "svg")}
     lines = {f"{kind}_{field}.{form}" for kind in ("dvh", "area", "leaf")
              for field in ("0T", "1.5T") for form in ("pdf", "svg")}  # fmt: skip
-    assert names == {"abstract_figure.png", "abstract_figure.pdf"} | slices | lines
+    assert names == {"abstract_figure.png", "abstract_figure.pdf"} | slices | views | lines
     assert all(path.stat().st_size > 5_000 for path in files)
     for path in files:
         if path.suffix == ".svg":
             text = path.read_text(encoding="utf-8")
             assert "<path" in text and "<image" not in text, path.name  # vector, no bitmap
+    stacked = (tmp_path / "abstract_figures" / "leaf_0T.svg").read_text(encoding="utf-8")
+    single = (tmp_path / "abstract_figures" / "leaf_1.5T.svg").read_text(encoding="utf-8")
+    assert all(colour in stacked for colour in LAYER_COLOURS)
+    assert not any(colour in single for colour in LAYER_COLOURS)
 
 
 def test_missing_plans_are_left_out(tmp_path):
@@ -70,6 +91,7 @@ def test_missing_plans_are_left_out(tmp_path):
     doses, apertures = _plans(case, ("mc0",))
     names = {path.name for path in draw(case, doses, apertures, "test", tmp_path / "a.png")}
     assert "slice_mc0.pdf" in names and "dvh_0T.svg" in names and "leaf_0T.svg" in names
+    assert "bev_mc0.svg" in names
     assert not any("1.5T" in name or "b0" in name for name in names)
 
 
@@ -87,32 +109,49 @@ def test_each_plan_set_has_its_own_overview_and_panel_folder(tmp_path):
 
 def test_the_open_area_takes_the_heads_row_width():
     """The same 2 cm opening is 1.44 cm^2 on a 0.72 cm row."""
-    from abstract_figures import open_area
+    from apertures import open_area
 
     assert open_area(np.array([[[-1.0, 1.0]]]), width=0.72) == pytest.approx([1.44])
 
 
 def test_the_open_area_counts_the_open_rows_at_the_isocentre():
     """A 2 cm gap at the isocentre on a 0.5 cm row is 1 cm^2; a row below OPEN_GAP is shut."""
-    from abstract_figures import open_area
-    from case import LEAF_WIDTH, OPEN_GAP, TO_MID
+    from apertures import open_area
+    from case import OPEN_GAP, TO_MID
 
     openings = np.array([[[-1.0, 1.0], [0.0, 0.5 * OPEN_GAP / TO_MID]]])
-    assert open_area(openings) == pytest.approx([2.0 * LEAF_WIDTH])
+    assert open_area(openings, 0.5) == pytest.approx([1.0])
 
 
-def test_the_stacked_layers_open_area_is_their_overlap():
-    """Through the dual machine a row opens only where both its leaves are open."""
-    from abstract_figures import open_area
-    from case import LEAF_WIDTH, MACHINES, N_PAIRS
+def test_the_stacked_layers_rows_are_their_overlap():
+    """An aperture's rows through the dual machine are ``Machine.row_openings``'s."""
+    from apertures import aperture, open_area
+    from case import MACHINES, N_PAIRS
 
     dual = MACHINES["dual"]
-    tips = np.zeros((1, dual.n_pairs, 2))
-    n0 = dual.layers[0].n_pairs
-    tips[0, :n0] = np.array([-2.0, 2.0]) * dual.to_mid[:n0, None]
-    tips[0, n0:] = np.array([1.0, 4.0]) * dual.to_mid[n0:, None]
-    area = open_area(dual.row_openings(tips))
-    assert area == pytest.approx([N_PAIRS * 1.0 * LEAF_WIDTH])  # 1 cm of every row
+    rng = np.random.default_rng(8)
+    tips = np.sort(rng.uniform(-3.0, 3.0, (4, dual.n_pairs, 2)), axis=-1) * dual.to_mid[:, None]
+    ap = aperture(dual, np.arange(4.0), tips, 0.5)
+    assert [len(s) for s in ap.strips] == [layer.n_pairs for layer in dual.layers]
+    np.testing.assert_allclose(ap.rows, dual.row_openings(tips), atol=1e-12)
+    tips[0, : dual.layers[0].n_pairs] = np.array([-2.0, 2.0]) * dual.to_mid[0]
+    tips[0, dual.layers[0].n_pairs :] = np.array([1.0, 4.0]) * dual.to_mid[-1]
+    area = open_area(aperture(dual, np.arange(4.0), tips, 0.5).rows, 0.5)[0]
+    assert area == pytest.approx(N_PAIRS * 1.0 * 0.5)  # 1 cm of every row
+
+
+def test_the_apertures_jaws_are_the_machines():
+    """Machine y's tracking jaws in the beam's-eye view sit where the MC arm puts them."""
+    from apertures import aperture
+    from case import LEAF_WIDTH, MACHINES, N_PAIRS, TO_MID
+
+    y = MACHINES["y"]
+    tips = np.zeros((2, N_PAIRS, 2))
+    tips[0, 6:9] = np.array([-1.0, 2.0]) * TO_MID  # one segment open on rows 6-8, one shut
+    ap = aperture(y, np.array([0.0, 4.0]), tips, LEAF_WIDTH)
+    neg, pos = y.jaw_settings(tips)
+    to_mid = y.jaws[0].to_mid
+    np.testing.assert_allclose(ap.jaws, np.stack([neg[:, 0], pos[:, 0]], 1) / to_mid, atol=1e-12)
 
 
 def test_the_wash_leaves_out_doses_below_ten_percent_and_outside_the_patient():

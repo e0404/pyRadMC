@@ -8,10 +8,12 @@ seed 1 and the beamlet DAO, each at 0 T and 1.5 T, every plan at D95 = the presc
 on its own dose; the stored matRad class solutions are no plan reference and are left
 out. One DVH per field holds the target and the organs, the structures by colour and the
 methods by line style, with the limits of ``patient_report.py`` marked (the lungs' on
-lungs minus PTV). The apertures, per gantry angle on a polar axis: the open area at the
-isocentre, and the opening of the row through the isocentre, both from each row's opening
-through every layer (``Machine.row_openings``; the plan's own machine). ``key=plan``
-replaces a default plan name::
+lungs minus PTV). The apertures (``apertures.py``, each plan on its own machine and
+head), per gantry angle on a polar axis: the open area at the isocentre, and the row
+through the isocentre with every layer's leaves in its own colour; and beam's-eye views
+of every layer's leaf banks, the tracking jaws and the target's projection (one gantry
+angle in the overview, ``SNAPSHOTS`` in each plan's own file). ``key=plan`` replaces a
+default plan name::
 
     TG119_OBJECTIVES=1THA210 python abstract_figures.py mc0=arc_dly0_s1 b0=arc_bly0_beamlet_dlg
 """
@@ -24,23 +26,23 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from case import (
-    HEADS,
-    LEAF_WIDTH,
-    LIMITS_MINUS_TARGET,
-    MACHINES,
-    OBJECTIVES,
-    OPEN_GAP,
-    RESULTS,
-    TO_MID,
-    load_case,
+from apertures import (
+    SNAPSHOTS,
+    Aperture,
+    aperture,
+    area_panel,
+    bev_legend,
+    bev_panel,
+    leaf_panel,
+    nearest,
 )
+from case import HEADS, LIMITS_MINUS_TARGET, MACHINES, OBJECTIVES, RESULTS, load_case
 from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
 from patient_figure import map_panel, on_plane, scaled
 from patient_limits_figure import limits_on
 from patient_report import LIMITS, TARGET_HOT, saved_dose
-from report import INK, MUTED, dvh
+from report import INK, dvh
 
 # key prefix, label, line style: the method; the structures carry the colours
 METHODS = (("mc", "MC DAO", "-"), ("b", "beamlet DAO", "--"))
@@ -73,6 +75,7 @@ HALF_VIEW = 13.0  # cm either side of the isocentre in the slices: both lungs, c
 CUTOFF = 0.10
 PRESCRIPTION_AT = 0.9
 ISODOSES = (50.0, 80.0, 100.0)
+BEV_GANTRY = 90.0  # the overview's beam's-eye views: the lateral beam (nearest)
 
 
 def isodose_levels(rx: float) -> list[float]:
@@ -88,17 +91,6 @@ def colour_window(rx: float) -> tuple[float, float]:
 def wash(dose: np.ndarray, rx: float, patient: np.ndarray) -> np.ndarray:
     """Return ``dose`` where it is washed: in the patient and from ``CUTOFF`` of ``rx``."""
     return np.where(patient & (dose >= CUTOFF * rx), dose, np.nan)
-
-
-def open_area(openings: np.ndarray, width: float = LEAF_WIDTH) -> np.ndarray:
-    """Return each segment's open area (cm^2) from its rows' ``openings`` (isocentre cm).
-
-    ``width`` is a row's at the isocentre (the plan's head's). A row narrower than
-    ``OPEN_GAP`` is shut, as the tracking jaws read it; every open row lies inside the
-    jaws, which clear the opening's bounding box.
-    """
-    gap = openings[..., 1] - openings[..., 0]
-    return np.where(gap > OPEN_GAP / TO_MID, gap, 0.0).sum(axis=-1) * width
 
 
 def _organs(case) -> list[tuple[str, str, str, np.ndarray]]:
@@ -167,69 +159,12 @@ def dvh_panel(ax, case, plans: list[tuple[np.ndarray, str, str]], title: str) ->
               frameon=False)  # fmt: skip
 
 
-def _around(angles: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return gantry radians and values, closed on the first angle if the arc goes round."""
-    theta, values = np.radians(angles), np.asarray(values)
-    step = np.min(np.diff(angles)) if len(angles) > 1 else 360.0
-    if angles[-1] - angles[0] + step >= 360.0 - 1e-6:
-        theta, values = np.append(theta, theta[0] + 2.0 * np.pi), np.append(values, values[0])
-    return theta, values
-
-
-def _gantry(ax, title: str) -> None:
-    """Set a polar axis to gantry angles: 0 at the top, clockwise."""
-    ax.set_theta_zero_location("N"), ax.set_theta_direction(-1)
-    ax.set_title(title, fontsize=10, color=INK, pad=14)
-    ax.tick_params(labelsize=7, colors=INK)
-    ax.grid(alpha=0.3, lw=0.5)
-
-
-def area_panel(ax, apertures: list[tuple], title: str) -> None:
-    """Draw each plan's open area (cm^2) per gantry angle.
-
-    ``apertures`` holds ``(angles, openings, row width, label, style)``.
-    """
-    for angles, openings, width, label, style in apertures:
-        area = open_area(openings, width)
-        ax.plot(*_around(angles, area), color=INK, ls=style, lw=1.4,
-                label=f"{label}, mean {area.mean():.0f} cm²")  # fmt: skip
-    ax.set_ylim(0.0, None)
-    ax.yaxis.set_major_locator(plt.MaxNLocator(3))
-    ax.set_rlabel_position(202.5)  # the lower left, where the labels cross the fewest curves
-    _gantry(ax, title)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), fontsize=7, frameon=False)
-
-
-def leaf_panel(ax, apertures: list[tuple], title: str) -> None:
-    """Draw the opening of the row through the isocentre around a ring at the axis.
-
-    The ring, 1 cm beyond the widest edge, is the central axis; inward is the negative
-    edge, outward the positive, in cm at the isocentre. The opening is shaded, darker
-    where the plans agree.
-    """
-    rows = [openings[:, openings.shape[1] // 2] for _, openings, *_ in apertures]
-    ring = np.ceil(max(np.abs(row).max() for row in rows)) + 1.0
-    for row, (angles, _, _, label, style) in zip(rows, apertures, strict=True):
-        theta, lo = _around(angles, ring + row[:, 0])
-        hi = _around(angles, ring + row[:, 1])[1]
-        ax.fill_between(theta, lo, hi, color=INK, alpha=0.15, lw=0)
-        ax.plot(theta, lo, color=INK, ls=style, lw=1.2, label=label)
-        ax.plot(theta, hi, color=INK, ls=style, lw=1.2)
-    ax.plot(np.linspace(0.0, 2.0 * np.pi, 361), np.full(361, ring), color=MUTED, lw=0.7, ls=":")
-    ticks = np.array([1.0 - ring, 0.0, ring - 1.0])
-    ax.set_yticks(ring + ticks, [f"{t:+g} cm" if t else "axis" for t in ticks])
-    ax.set_ylim(0.0, 2.0 * ring)
-    ax.set_rlabel_position(202.5)
-    _gantry(ax, title)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), fontsize=7, frameon=False)
-
-
-def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarray, np.ndarray]],
-         title: str, out: Path) -> list[Path]:  # fmt: skip
+def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, Aperture], title: str,
+         out: Path) -> list[Path]:  # fmt: skip
     """Draw the overview ``out`` (and its PDF) and every panel alone; return the files.
 
-    ``doses`` and ``apertures`` (``(angles, row openings, row width)``, isocentre cm) are
-    keyed ``mc0``, ``b0``, ``mc15``, ``b15``; a missing key leaves its panels out. The
+    ``doses`` and ``apertures`` are keyed ``mc0``, ``b0``, ``mc15``, ``b15``; a missing
+    key leaves its panels out. The
     panels go to the folder named for ``out`` (``abstract_figure_c``: ``abstract_figures_c``).
     """
     rx = case.prescription
@@ -245,7 +180,7 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
 
     def panels(field: str, name: str):
         plans = _methods(field, doses)
-        shapes = [(*apertures[key], lab, style) for key, lab, style in _methods(field, apertures)]
+        shapes = [(apertures[key], lab, style) for key, lab, style in _methods(field, apertures)]
         return ([(doses[key], lab, style) for key, lab, style in plans], shapes,
                 (f"DVH, {name}", f"open area at the isocentre (cm²), {name}",
                  f"row through the isocentre, {name}"))  # fmt: skip
@@ -267,12 +202,18 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
                     fig = plt.figure(figsize=(4.6, 5.0))
                     draw_panel(fig.add_subplot(projection="polar"), shapes, heading)
                     save(fig, f"{kind}_{part}", VECTOR)
+        for key, ap in apertures.items():
+            fig, axes = plt.subplots(1, len(SNAPSHOTS), figsize=(3.6 * len(SNAPSHOTS), 4.0))
+            for ax, gantry in zip(axes, SNAPSHOTS, strict=True):
+                bev_panel(ax, case, ap, nearest(ap.angles, gantry), LABELS[key])
+            bev_legend(axes[len(SNAPSHOTS) // 2 - 1], [(ap, LABELS[key], "-")])
+            save(fig, f"bev_{key}", VECTOR)
 
         # the overview: 0 T in the left half, 1.5 T in the right, the same panels per row
-        fig = plt.figure(figsize=(18.0, 14.0))
-        grid = GridSpec(3, 5, figure=fig, width_ratios=[1.0] * 4 + [0.04],
-                        height_ratios=[0.8, 0.9, 1.0], left=0.04, right=0.96, top=0.93,
-                        bottom=0.05, hspace=0.3, wspace=0.28)  # fmt: skip
+        fig = plt.figure(figsize=(18.0, 18.0))
+        grid = GridSpec(4, 5, figure=fig, width_ratios=[1.0] * 4 + [0.04],
+                        height_ratios=[0.8, 0.9, 1.0, 0.8], left=0.04, right=0.96, top=0.945,
+                        bottom=0.05, hspace=0.32, wspace=0.28)  # fmt: skip
         fig.suptitle(title, color=INK, x=0.04, ha="left", fontsize=13)
         im = None
         for column, key in enumerate(LABELS):
@@ -292,6 +233,14 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
             for offset, draw_panel in enumerate((area_panel, leaf_panel) if shapes else ()):
                 ax = fig.add_subplot(grid[2, 2 * half + offset], projection="polar")
                 draw_panel(ax, shapes, titles[1 + offset])
+        shown = [(ap, LABELS[key], "-") for key, ap in apertures.items()]
+        for column, key in enumerate(LABELS):  # one gantry angle of every plan
+            if key in apertures:
+                ap = apertures[key]
+                ax = fig.add_subplot(grid[3, column])
+                bev_panel(ax, case, ap, nearest(ap.angles, BEV_GANTRY), LABELS[key])
+        if shown:
+            bev_legend(ax, shown)
         out = Path(out)
         for form in ("png", "pdf"):
             fig.savefig(out.with_suffix(f".{form}"), dpi=150 if form == "png" else 300)
@@ -325,7 +274,8 @@ def main() -> None:
         machines[key] = MACHINE_LABELS.get((head, machine.name), f"{machine.name} ({head})")
         with np.load(RESULTS / f"{name}.npz") as saved:
             angles, tips = saved["angles"], saved["final_tips"]
-        apertures[key] = (angles, machine.row_openings(tips), HEADS[head][1])
+        collimator, width = HEADS[head]
+        apertures[key] = aperture(machine, angles, tips, width, collimator)
     cc = case.structures[case.target].sum() * np.prod(case.grid.spacing)
     title = f"{OBJECTIVES}: target {cc:.0f} cc, plans at D95 = {case.prescription:.0f} Gy"
     for field, name, _ in FIELDS:
