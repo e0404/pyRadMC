@@ -147,3 +147,55 @@ def test_the_refinement_projects_on_the_runs_own_machine(tmp_path, monkeypatch):
     with pytest.raises(StopError):
         run.run_hybrid({"machine": dual}, args, "arc")
     assert seen["delta"].shape == seen["limit"].shape == (dual.n_pairs,)
+
+
+def test_the_default_beam_is_option_as_flattened_6_mv():
+    """6x is the Varian 6 MV fit, on the 7 MeV tables every earlier plan used."""
+    from case import BEAM, beam_parameters, xs_energy_limit
+
+    from pyradmc.geometry.spectrum import ALI_ROGERS_BEAMS
+
+    assert BEAM == "6x"
+    assert beam_parameters("6x") == ALI_ROGERS_BEAMS["varian-6mv"]
+    assert xs_energy_limit("6x") == 7.0
+
+
+def test_the_fff_beams_are_their_flattened_parents_refiltered():
+    """6x-fff drops the filter from Varian 6 MV; 7x-fff is Elekta 6 MV at Unity's endpoint.
+
+    Both keep their parent's target terms. 6x-fff is softer than 6x; 7x-fff's tables reach
+    above its endpoint.
+    """
+    from case import UNITY_BEAM, beam_parameters, beam_spectrum, xs_energy_limit
+
+    from pyradmc.geometry.spectrum import ALI_ROGERS_BEAMS
+
+    for name, parent in (("6x-fff", "varian-6mv"), ("7x-fff", "elekta-6mv")):
+        beam, flat = beam_parameters(name), ALI_ROGERS_BEAMS[parent]
+        assert (beam.c1, beam.c3, beam.c4) == (flat.c1, flat.c3, flat.c4)
+    six, flat = beam_parameters("6x-fff"), ALI_ROGERS_BEAMS["varian-6mv"]
+    assert six.e_e == flat.e_e and six.c2 < flat.c2
+    assert (beam_parameters("7x-fff").e_e, beam_parameters("7x-fff").c2) == UNITY_BEAM
+    assert xs_energy_limit("7x-fff") >= beam_spectrum("7x-fff").max_energy
+    assert beam_spectrum("6x-fff").mean_energy < beam_spectrum("6x").mean_energy
+
+
+def test_a_plan_of_another_beam_is_refused():
+    """The beam is recorded with the head and field; another beam's plan does not rescore."""
+    from case import check_collimator_field, collimator_record
+
+    record = collimator_record()
+    assert record["beam"] == "6x"
+    with pytest.raises(ValueError, match="beam"):
+        check_collimator_field({**record, "beam": "7x-fff"})
+
+
+def test_each_beam_has_its_own_calibration():
+    """A non-default beam's calibration sits beside the 6 MV one of the same collimator."""
+    from case import calibration_path
+
+    assert calibration_path("dual", beam="6x-fff").name == "mlc_calibration_dual_6x-fff.json"
+    assert calibration_path("y", head="unity", beam="7x-fff").name == (
+        "mlc_calibration_unity_7x-fff.json"
+    )
+    assert calibration_path("y", beam="6x").name == "mlc_calibration.json"

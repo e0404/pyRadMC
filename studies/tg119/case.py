@@ -55,6 +55,46 @@ TO_MID = 0.5 * sum(MLC_Z) / SAD  # isocentre plane -> MLC mid-plane scaling
 HEADS = {"standard": (0.0, 0.5), "unity": (90.0, 0.72)}
 HEAD = os.environ.get("TG119_HEAD", "standard")
 COLLIMATOR, LEAF_WIDTH = HEADS[HEAD]
+# The beam every script of a process plans with (``TG119_BEAM``, environment), as Ali-Rogers
+# parameters: "6x" the Varian 6 MV fit with its flattening filter (option A); "6x-fff" that
+# fit with the filter removed, as commissioned against Halcyon depth doses in
+# examples/commissioning_vsm_example.py (C2 = 3.25; TPR20,10 0.625 here, 0.620 measured on
+# a Halcyon); "7x-fff" a Unity-like beam: the Elekta 6 MV fit's target terms at the 7.4 MeV
+# electron energy of a Unity MC model (Friedel et al. 2019), its aluminium-equivalent
+# filtration (head and cryostat, which harden the FFF beam) fitted so that TPR20,10 is
+# Unity's 0.705 (Powers et al. 2022): C2 = 6.5 reads 0.7048 (beam_reference.py; removing
+# a flattening filter instead would need a 11 MeV endpoint). Both FFF beams keep a flat
+# fan: the off-axis fall-off is not modelled (the same in both arms).
+BEAM = os.environ.get("TG119_BEAM", "6x")
+UNITY_BEAM = (7.4, 6.5)  # 7x-fff's endpoint (MeV) and filtration C2 (see above)
+
+
+def beam_parameters(name: str):
+    """Return the Ali-Rogers parameters of a ``TG119_BEAM`` name."""
+    from pyradmc.geometry.spectrum import ALI_ROGERS_BEAMS
+
+    if name == "6x":
+        return ALI_ROGERS_BEAMS["varian-6mv"]
+    if name == "6x-fff":
+        return ALI_ROGERS_BEAMS["varian-6mv"]._replace(c2=3.25)
+    if name == "7x-fff":
+        flat = ALI_ROGERS_BEAMS["elekta-6mv"]
+        return flat._replace(e_e=UNITY_BEAM[0], c2=UNITY_BEAM[1])
+    raise ValueError(f"unknown beam {name!r}: 6x, 6x-fff or 7x-fff")
+
+
+def beam_spectrum(name: str = BEAM):
+    """Return the photon spectrum of a ``TG119_BEAM`` name."""
+    from pyradmc.geometry.spectrum import ali_rogers_mv
+
+    return ali_rogers_mv(beam_parameters(name))
+
+
+def xs_energy_limit(name: str = BEAM) -> float:
+    """Return the cross-section tables' top energy (MeV): 7, or above a harder beam's endpoint."""
+    return float(max(7.0, np.ceil(beam_spectrum(name).max_energy)))
+
+
 BIXEL = 0.5  # fluence-map bixel along the leaf travel, at the isocentre (cm)
 OBJECTIVES = os.environ.get("TG119_OBJECTIVES", "matrad")
 DEFAULT_FIELD = (12.0, 11.0)  # leaf travel x gantry axis, at the isocentre (cm)
@@ -229,17 +269,21 @@ CALIBRATION = HERE / "results" / "mlc_calibration.json"
 RESULTS = HERE / "results" if OBJECTIVES == "matrad" else HERE / "results" / OBJECTIVES
 
 
-def calibration_path(machine_name: str, head: str = HEAD) -> Path:
+def beam_reference_path(beam: str = BEAM) -> Path:
+    """Return a beam's quality and MU calibration (``beam_reference.py``)."""
+    return CALIBRATION.with_name(f"beam_{beam}.json")
+
+
+def calibration_path(machine_name: str, head: str = HEAD, beam: str = BEAM) -> Path:
     """Return the beamlet model's MLC calibration of a machine (``calibrate_mlc.py``).
 
     The single MLC's leaves are the same with or without jaws (``mlc``, ``xy``, ``y``);
-    the stacked layers and the turned head's leaves have their own.
+    the stacked layers, the turned head's leaves and every other beam have their own.
     """
-    if head != "standard":
-        return CALIBRATION.with_name(f"mlc_calibration_{head}.json")
-    if machine_name == "dual":
-        return CALIBRATION.with_name("mlc_calibration_dual.json")
-    return CALIBRATION
+    parts = [""]
+    parts += [head] if head != "standard" else ["dual"] if machine_name == "dual" else []
+    parts += [beam] if beam != "6x" else []
+    return CALIBRATION.with_name("mlc_calibration" + "_".join(parts) + ".json")
 
 
 @dataclass(frozen=True)
@@ -411,7 +455,7 @@ def dual_layer_edges(field_v: float) -> tuple[np.ndarray, np.ndarray]:
 
 def collimator_record() -> dict:
     """Return the entries a saved plan records its head and field in (see the check)."""
-    return {"collimator_field": [FIELD_U, FIELD_V], "head": HEAD}
+    return {"collimator_field": [FIELD_U, FIELD_V], "head": HEAD, "beam": BEAM}
 
 
 def check_collimator_field(info: dict) -> None:
@@ -419,6 +463,9 @@ def check_collimator_field(info: dict) -> None:
     head = info.get("head", "standard")
     if head != HEAD:
         raise ValueError(f"plan saved on the {head} head, this process has {HEAD} (TG119_HEAD)")
+    beam = info.get("beam", "6x")
+    if beam != BEAM:
+        raise ValueError(f"plan saved with the {beam} beam, this process has {BEAM} (TG119_BEAM)")
     saved = tuple(info.get("collimator_field", DEFAULT_FIELD))
     if not np.allclose(saved, (FIELD_U, FIELD_V)):
         raise ValueError(f"plan saved on a {saved} cm field, this process has "

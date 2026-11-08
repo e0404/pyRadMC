@@ -178,3 +178,24 @@ def test_the_prescription_sits_at_ninety_percent_of_the_colour_scale():
     low, top = colour_window(60.0)
     assert low == pytest.approx(0.0)
     assert 60.0 / top == pytest.approx(0.9)
+
+
+def test_deliveries_add_delivery_sinogram_and_metrics_files(tmp_path):
+    """With a delivery estimate: one per field (vector), a sinogram per plan, metrics.csv."""
+    from abstract_figures import draw
+    from delivery import DELIVERIES, schedule
+
+    case = _case()
+    doses, apertures = _plans(case, ("mc0", "b0", "mc15", "b15"))
+    machines = {"mc0": "ethos", "b0": "ethos", "mc15": "unity", "b15": "unity"}
+    deliveries = {}
+    for key, ap in apertures.items():
+        limits = DELIVERIES[machines[key]]
+        deliveries[key] = (schedule(ap, np.full(len(ap.angles), 2.0), limits), limits)
+    files = draw(case, doses, apertures, "test", tmp_path / "abstract_figure.png", deliveries)
+    names = {path.name for path in files}
+    assert {"delivery_0T.svg", "delivery_1.5T.pdf", "sinogram_mc0.png", "sinogram_b15.pdf",
+            "metrics.csv"} <= names  # fmt: skip
+    rows = (tmp_path / "abstract_figures" / "metrics.csv").read_text().splitlines()
+    assert len(rows) == 5 and rows[0].startswith("plan,machine,MU per fraction")
+    assert "<image" not in (tmp_path / "abstract_figures" / "delivery_0T.svg").read_text()

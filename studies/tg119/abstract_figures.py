@@ -37,9 +37,18 @@ from apertures import (
     nearest,
 )
 from case import HEADS, LIMITS_MINUS_TARGET, MACHINES, OBJECTIVES, RESULTS, load_case
+from delivery import (
+    Delivery,
+    delivery_of,
+    delivery_panels,
+    modulation,
+    schedule,
+    segment_mu,
+    sinogram_panels,
+)
 from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
-from patient_figure import map_panel, on_plane, scaled
+from patient_figure import map_panel, on_plane
 from patient_limits_figure import limits_on
 from patient_report import LIMITS, TARGET_HOT, saved_dose
 from report import INK, dvh
@@ -160,12 +169,15 @@ def dvh_panel(ax, case, plans: list[tuple[np.ndarray, str, str]], title: str) ->
 
 
 def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, Aperture], title: str,
-         out: Path) -> list[Path]:  # fmt: skip
+         out: Path,
+         deliveries: dict[str, tuple[dict, Delivery]] | None = None) -> list[Path]:  # fmt: skip
     """Draw the overview ``out`` (and its PDF) and every panel alone; return the files.
 
-    ``doses`` and ``apertures`` are keyed ``mc0``, ``b0``, ``mc15``, ``b15``; a missing
-    key leaves its panels out. The
-    panels go to the folder named for ``out`` (``abstract_figure_c``: ``abstract_figures_c``).
+    ``doses``, ``apertures`` and ``deliveries`` (``delivery.schedule``'s and the machine's
+    limits) are keyed ``mc0``, ``b0``, ``mc15``, ``b15``; a missing key leaves its panels
+    out. The panels go to the folder named for ``out`` (``abstract_figure_c``:
+    ``abstract_figures_c``); with ``deliveries``, also a delivery estimate per field, a
+    sinogram per plan and ``metrics.csv``.
     """
     rx = case.prescription
     folder = Path(out).parent / Path(out).stem.replace("abstract_figure", PANELS)
@@ -208,6 +220,22 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, Aperture], tit
                 bev_panel(ax, case, ap, nearest(ap.angles, gantry), LABELS[key])
             bev_legend(axes[len(SNAPSHOTS) // 2 - 1], [(ap, LABELS[key], "-")])
             save(fig, f"bev_{key}", VECTOR)
+        for field, _, part in FIELDS if deliveries else ():
+            shown = [(deliveries[key][0], lab, style) for key, lab, style in
+                     _methods(field, deliveries)]  # fmt: skip
+            if shown:
+                machine = next(deliveries[k][1] for k, *_ in _methods(field, deliveries))
+                fig, axes = plt.subplots(4, 1, figsize=(7.5, 8.0), sharex=True)
+                delivery_panels(axes, shown, machine)
+                save(fig, f"delivery_{part}", VECTOR)
+        for key, (plan, machine) in (deliveries or {}).items():
+            n = len(apertures[key].edges) + (2 if len(apertures[key].edges) > 1 else 1)
+            fig, axes = plt.subplots(n, 1, figsize=(7.5, 2.0 * n + 0.6), sharex=True)
+            sinogram_panels(axes, apertures[key], plan, f"{LABELS[key]}: leaf sinograms",
+                            machine.leaf_speed)  # fmt: skip
+            save(fig, f"sinogram_{key}", IMAGE)
+        if deliveries:
+            written.append(write_metrics(folder / "metrics.csv", apertures, deliveries))
 
         # the overview: 0 T in the left half, 1.5 T in the right, the same panels per row
         fig = plt.figure(figsize=(18.0, 18.0))
@@ -249,6 +277,22 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, Aperture], tit
     return written
 
 
+def write_metrics(path: Path, apertures: dict[str, Aperture],
+                  deliveries: dict[str, tuple[dict, Delivery]]) -> Path:  # fmt: skip
+    """Write each plan's MU, delivery estimate and aperture metrics to ``path`` (CSV)."""
+    columns = ("plan", "machine", "MU per fraction", "delivery (min)", "undeliverable sectors",
+               "mean open area (cm2)", "leaf travel (cm)", "small openings", "MCS")  # fmt: skip
+    lines = [",".join(columns)]
+    for key, (plan, machine) in deliveries.items():
+        m = modulation(apertures[key], plan["mu"])
+        lines.append(",".join([LABELS[key], machine.name, f"{plan['mu'].sum():.0f}",
+                               f"{plan['total'] / 60.0:.2f}", str(int((~plan["feasible"]).sum())),
+                               f"{m['mean_area']:.1f}", f"{m['leaf_travel']:.0f}",
+                               f"{m['small_openings']:.3f}", f"{m['mcs']:.3f}"]))  # fmt: skip
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def main() -> None:
     """Draw the patient's plans of a set that exist, ``key=plan`` overriding a default."""
     parser = argparse.ArgumentParser(description=main.__doc__)
@@ -262,27 +306,32 @@ def main() -> None:
             raise SystemExit(f"unknown plan {key!r}: one of {', '.join(names)}")
         names[key] = name
     case = load_case()
-    doses, apertures, machines = {}, {}, {}
+    doses, apertures, machines, deliveries = {}, {}, {}, {}
     for key, name in names.items():
         if not (RESULTS / f"{name}.npz").exists():
             print(f"no {name}: {key} left out")
             continue
-        doses[key] = scaled(case, saved_dose(name, case))
+        raw = saved_dose(name, case)
+        normalization = case.prescription / np.percentile(raw[case.structures[case.target]], 5)
+        doses[key] = raw * normalization  # as patient_figure.scaled
         with open(RESULTS / f"{name}.json") as f:
             info = json.load(f)
         head, machine = info.get("head", "standard"), MACHINES[info.get("machine", "mlc")]
         machines[key] = MACHINE_LABELS.get((head, machine.name), f"{machine.name} ({head})")
         with np.load(RESULTS / f"{name}.npz") as saved:
-            angles, tips = saved["angles"], saved["final_tips"]
+            angles, tips, weights = saved["angles"], saved["final_tips"], saved["final_weights"]
         collimator, width = HEADS[head]
         apertures[key] = aperture(machine, angles, tips, width, collimator)
+        limits = delivery_of(head, machine.name)
+        mu = segment_mu(weights, normalization, info.get("beam", "6x"))
+        deliveries[key] = (schedule(apertures[key], mu, limits), limits)
     cc = case.structures[case.target].sum() * np.prod(case.grid.spacing)
     title = f"{OBJECTIVES}: target {cc:.0f} cc, plans at D95 = {case.prescription:.0f} Gy"
     for field, name, _ in FIELDS:
         label = machines.get("mc" + field, machines.get("b" + field))
         title += f"; {name}: {label}" if label else ""
     out = RESULTS / f"{stem}.png"
-    files = draw(case, doses, apertures, title, out)
+    files = draw(case, doses, apertures, title, out, deliveries)
     print(f"wrote {out} (and .pdf), {len(files) - 2} panel files in {files[0].parent}")
 
 

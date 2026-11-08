@@ -35,9 +35,11 @@ from case import (
     FIELD_V,
     HEAD,
     MACHINES,
+    beam_spectrum,
     calibration_path,
     make_fan,
     make_stack,
+    xs_energy_limit,
 )
 
 from pyradmc.adapters.ct import grid_from_hu
@@ -105,7 +107,6 @@ def main() -> None:
     from pyradmc.data.tabulated.build import download_library
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
-    from pyradmc.geometry.spectrum import ali_rogers_mv
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--machine", choices=["mlc", "dual"], default="mlc",
@@ -122,11 +123,11 @@ def main() -> None:
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
-        e_max=7.0,
+        e_max=xs_energy_limit(),
     )
     xs = TabulatedCrossSections(data, geometry_densities=grid.max_density_by_material())
     engine = WarpEngine(grid=grid, cross_sections=xs, device="cuda:0")
-    spectrum = ali_rogers_mv("varian-6mv")
+    spectrum = beam_spectrum()
 
     layers = [None] if len(machine.layers) == 1 else list(range(len(machine.layers)))
     segments = {}

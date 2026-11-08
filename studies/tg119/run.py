@@ -40,6 +40,7 @@ from case import (
     RESULTS,
     TO_MID,
     avoiding_tips,
+    beam_spectrum,
     calibration_path,
     check_collimator_field,
     coarsen_case,
@@ -47,6 +48,7 @@ from case import (
     collimator_record,
     load_case,
     objective_record,
+    xs_energy_limit,
 )
 from plan import (
     LeafProjection,
@@ -669,14 +671,13 @@ def setup(args: argparse.Namespace) -> dict:
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
     from pyradmc.geometry.field import MagneticField
-    from pyradmc.geometry.spectrum import ali_rogers_mv
 
     t0 = time.perf_counter()
     case = load_case(air_margin=air_margin)
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
-        e_max=7.0,
+        e_max=xs_energy_limit(),
         **({} if args.ecut is None else {"ecut": args.ecut}),
     )
     if args.ct_coarsen > 1:
@@ -687,7 +688,7 @@ def setup(args: argparse.Namespace) -> dict:
     engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0", magnetic_field=field)
     if args.score_coarsen > 1:
         case = coarsen_case(case, args.score_coarsen)
-    ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": ali_rogers_mv("varian-6mv"),
+    ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": beam_spectrum(),
            "machine": MACHINES[args.machine], "air_margin": air_margin}  # fmt: skip
     print(f"TG119 on {case.grid.shape} voxels of {case.grid.spacing} cm, setup "
           f"{time.perf_counter() - t0:.1f} s", flush=True)  # fmt: skip
