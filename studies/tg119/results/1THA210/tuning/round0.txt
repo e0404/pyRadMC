@@ -1,0 +1,38 @@
+TG119 on (176, 79, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.8 s
+Warp 1.15.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.5
+   Devices:
+     "cpu"      : "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+     "cuda:0"   : "NVIDIA RTX A6000" (48 GiB, sm_86, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\wahln\AppData\Local\NVIDIA\warp\Cache\1.15.0
+Module pyradmc.backends.warp.kernels dec395c load on device 'cuda:0' took 494.51 ms  (cached)
+Module pyradmc.backends.warp.segments 74ca1ad load on device 'cuda:0' took 27.75 ms  (cached)
+  beamlet Dij: 9072 beamlets on 45 angles, 20,000 each: 10.6 s (100,423,213 nnz)
+Module gpu_fmo 3195396 load on device 'cuda:0' took 2.51 ms  (cached)
+Module gpu_dose 139824d load on device 'cuda:0' took 43.87 ms  (cached)
+1THA210: Dij 26 s, FMO 9 s (500 iterations); normalization factor 1.004
+objective (at D95 = prescription)                   share
+  Target       SquaredUnderdosing    60.0 Gy x    5000     0.2 %
+  Target       SquaredOverdosing     63.0 Gy x    2000     2.9 %
+  SpinalCord   SquaredOverdosing     30.0 Gy x    1000     0.0 %
+  Esophagus    SquaredOverdosing     30.0 Gy x     300     0.0 %
+  Heart        SquaredOverdosing     10.0 Gy x     300     0.0 %
+  Lungs        SquaredOverdosing     10.0 Gy x     300    92.8 %
+  BODY         SquaredOverdosing     30.0 Gy x     300     4.1 %
+                               limit                 matRad (PB)                         FMO
+target D95 (Gy)                                            60.00                       60.00
+target V60 Gy (%)                                          95.00                       95.00
+target D98 (Gy)                                            56.87                       59.85
+target D2 (Gy)                                             67.44                       63.78
+target CI (Paddick)                                         0.71                        0.92
+target V66 Gy (%)                2.5                     35.68 NO                      0.00 ok
+SpinalCord D0.03 cc (Gy)        50.5                      1.41 ok                     30.06 ok
+Esophagus D0.03 cc (Gy)         73.5                      2.10 ok                     30.40 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      0.40 ok                      4.38 ok
+Lungs-PTV V35 Gy (%)            33.0                      3.43 ok                      0.76 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.44 ok                      0.00 ok
+Lungs-PTV V5 Gy (%)             33.0                     11.64 ok                     18.84 ok
+Lungs-PTV mean (Gy)             18.0                      3.37 ok                      2.76 ok
+Heart V30 Gy (%)                30.0                      0.00 ok                      0.00 ok
