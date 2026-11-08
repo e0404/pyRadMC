@@ -3,7 +3,8 @@
 #     bash abstract_score.sh <patient> [seeds of the MC arm, default "1 2 3"]
 # Each plan at 2M/8M, then 8M/32M (--check), on fixed seeds of its own; then the limit
 # report of every plan at D95 = 60 Gy into results/<patient>/abstract_report.txt, and the
-# slices and DVHs of seed 1 and the baselines into results/<patient>/abstract_figure.png.
+# slices, DVHs and apertures of seed 1 and the baselines into results/<patient>/
+# abstract_figure.png and .pdf, each panel alone in results/<patient>/abstract_figures/.
 # Timing does not matter here, so it may share the machine; not with a timed run.
 cd "$(dirname "$0")" || exit 1
 PATIENT=${1:?usage: abstract_score.sh <patient> [seeds]}

@@ -35,7 +35,7 @@ clinical head.
 | Scoring | independent recompute at 2M/8M and 8M/32M histories per segment (`rescore.py`); the 32M dose is what the limits and figures read | quadratic losses are biased up by noise; **never quote a 1M or in-run score** |
 | Reported baseline stage | its MC recalculation (`final`), not the MC segment weights (`swo`) | re-weighting in MC overfits (worse on TG-119 and on 1THA210) |
 | MC DAO setting | `pipeline.py` 150+60 (8 deg stage, then 4 deg) | the runtime screen's default |
-| Grading (decided 2026-11-08) | clinical acceptance: the SynthRAD limits (`patient_report.py`), then the DVHs and an axial slice per plan (`abstract_figures.py`) looked at side by side; the loss is recorded, not used to rank plans | a lower loss can be a more modulated plan with hot spots, worse clinically than a smoother one; this is an initial abstract, not a benchmark. The stored matRad plans are class solutions on pencil beams: a baseline for the limits, never a plan reference; never claim a plan "beats" matRad |
+| Grading (decided 2026-11-08) | clinical acceptance: the SynthRAD limits (`patient_report.py`), then the DVHs, an axial slice per plan and the apertures (`abstract_figures.py`) looked at side by side; the loss is recorded, not used to rank plans | a lower loss can be a more modulated plan with hot spots, worse clinically than a smoother one; this is an initial abstract, not a benchmark. The stored matRad plans are class solutions on pencil beams: a baseline for the limits, never a plan reference; never claim a plan "beats" matRad |
 | Images | the figures are for judging the plans here; what goes into the abstract is the person directing's call | patient images have not been published so far |
 | Baseline length (decided 2026-11-08) | 1000 iterations (`--beamlet-iterations`, set in `abstract_plans.sh`), no wall-clock limit | a count does not depend on the machine's load; on 1THA210 every limit was met by 557 iterations and the beamlet loss settled by about 2000 |
 
@@ -116,13 +116,18 @@ timed. Never tune or score while `abstract_plans.sh` runs.
 
 **5. Score, per patient.** `bash abstract_score.sh <patient>` (may run when no timed run
 is going): `results/<patient>/abstract_scores.log`, `abstract_report.txt` and
-`abstract_figure.png` (slices and DVHs of the MC DAO's seed 1, the baselines and matRad).
-Look at the figure: say which plans meet every limit, and anything a table hides, such
-as a hot spot outside the target, an unusually spread low dose, or a large difference
-between 0 T and 1.5 T.
+`abstract_figure.png` and `.pdf`: the MC DAO's seed 1 and the baseline, 0 T on the left,
+1.5 T on the right; a slice per plan, one DVH per field (structures by colour, methods by
+line style), and per field two polar plots over the gantry angle: the open area and the
+leaf pair through the isocentre. Every panel is also on its own in
+`abstract_figures/` (line plots as PDF and SVG, slices as PDF and PNG). matRad is not
+drawn. Look at the figure: say which plans meet every limit, and anything a table hides,
+such as a hot spot outside the target, an unusually spread low dose, a large difference
+between 0 T and 1.5 T, or apertures that differ much between the two methods.
 
 **6. Report back** per patient: the commit, `abstract_plans.log`, `abstract_scores.log`,
-`abstract_report.txt`, `abstract_figure.png`, `objectives/<patient>.json`, and the tuning
+`abstract_report.txt`, `abstract_figure.png` and `abstract_figures/`,
+`objectives/<patient>.json`, and the tuning
 rounds' tables. Keep the `.npz` plans; they go to TOPAS.
 
 ## Patients (decided 2026-11-08)

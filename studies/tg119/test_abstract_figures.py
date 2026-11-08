@@ -1,4 +1,4 @@
-"""The abstract's per-patient figure (``python -m pytest studies/tg119``)."""
+"""The abstract's per-patient figures (``python -m pytest studies/tg119``)."""
 
 import matplotlib
 import numpy as np
@@ -29,19 +29,63 @@ def _case():
                 prescription=60.0, whole=whole)  # fmt: skip
 
 
-def test_the_figure_draws_every_plan_and_skips_missing_organs(tmp_path):
-    """Five plans, the oesophagus absent: slices and DVHs render to the named file."""
+def _plans(case, keys):
+    """Return noisy doses and a full arc of 5-row apertures for the plans ``keys``."""
+    rng = np.random.default_rng(3)
+    base = np.where(case.structures["Target"], 60.0, 10.0)
+    angles = np.arange(2.0, 360.0, 4.0)
+    tips = np.stack([np.full((len(angles), 5), -1.0), np.full((len(angles), 5), 1.5)], axis=-1)
+    doses = {key: base * rng.uniform(0.95, 1.1, base.shape) for key in keys}
+    return doses, {key: (angles, tips * rng.uniform(0.5, 1.0, tips.shape)) for key in keys}
+
+
+def test_every_panel_is_written_and_the_line_plots_are_vector(tmp_path):
+    """Four plans: an overview, a slice per plan, and per field a DVH and two aperture plots."""
     from abstract_figures import draw
 
     case = _case()
-    rng = np.random.default_rng(3)
-    base = np.where(case.structures["Target"], 60.0, 10.0)
-    doses = {key: base * rng.uniform(0.95, 1.1, base.shape)
-             for key in ("matrad", "mc0", "b0", "mc15", "b15")}  # fmt: skip
-    out = tmp_path / "abstract_figure.png"
-    organs = draw(case, doses, "test patient", out)
-    assert out.stat().st_size > 10_000
-    assert organs == ["Target", "Lungs", "Heart", "SpinalCord"]
+    doses, apertures = _plans(case, ("mc0", "b0", "mc15", "b15"))
+    files = draw(case, doses, apertures, "test patient", tmp_path / "abstract_figure.png")
+    names = {path.name for path in files}
+    slices = {f"slice_{key}.{form}" for key in doses for form in ("pdf", "png")}
+    lines = {f"{kind}_{field}.{form}" for kind in ("dvh", "area", "leaf")
+             for field in ("0T", "1.5T") for form in ("pdf", "svg")}  # fmt: skip
+    assert names == {"abstract_figure.png", "abstract_figure.pdf"} | slices | lines
+    assert all(path.stat().st_size > 5_000 for path in files)
+    for path in files:
+        if path.suffix == ".svg":
+            text = path.read_text(encoding="utf-8")
+            assert "<path" in text and "<image" not in text, path.name  # vector, no bitmap
+
+
+def test_missing_plans_are_left_out(tmp_path):
+    """Only the plans given are drawn: no 1.5 T plan, no 1.5 T panels."""
+    from abstract_figures import draw
+
+    case = _case()
+    doses, apertures = _plans(case, ("mc0",))
+    names = {path.name for path in draw(case, doses, apertures, "test", tmp_path / "a.png")}
+    assert "slice_mc0.pdf" in names and "dvh_0T.svg" in names and "leaf_0T.svg" in names
+    assert not any("1.5T" in name or "b0" in name for name in names)
+
+
+def test_the_open_area_counts_the_open_rows_at_the_isocentre():
+    """A 2 cm gap at the isocentre on a 0.5 cm row is 1 cm^2; a pair below OPEN_GAP is shut."""
+    from abstract_figures import open_area
+    from case import LEAF_WIDTH, OPEN_GAP, TO_MID
+
+    tips = np.array([[[-1.0 * TO_MID, 1.0 * TO_MID], [0.0, 0.5 * OPEN_GAP]]])
+    assert open_area(tips) == pytest.approx([2.0 * LEAF_WIDTH])
+
+
+def test_the_wash_leaves_out_doses_below_ten_percent_and_outside_the_patient():
+    """At 60 Gy, 5 Gy is not washed, 6 Gy is; air never is."""
+    from abstract_figures import wash
+
+    dose = np.array([5.0, 6.0, 60.0, 60.0])
+    shown = wash(dose, 60.0, np.array([True, True, True, False]))
+    assert np.isnan(shown[[0, 3]]).all()
+    assert shown[[1, 2]] == pytest.approx([6.0, 60.0])
 
 
 def test_isodoses_hold_50_80_100_and_the_targets_hot_limit():
@@ -58,14 +102,3 @@ def test_the_prescription_sits_at_ninety_percent_of_the_colour_scale():
     low, top = colour_window(60.0)
     assert low == pytest.approx(0.0)
     assert 60.0 / top == pytest.approx(0.9)
-
-
-def test_missing_plans_are_left_out(tmp_path):
-    """Only the plans given are drawn; the stored plan alone still makes a figure."""
-    from abstract_figures import draw
-
-    case = _case()
-    dose = np.where(case.structures["Target"], 60.0, 10.0)
-    out = tmp_path / "only_matrad.png"
-    draw(case, {"matrad": dose}, "test patient", out)
-    assert out.exists()
