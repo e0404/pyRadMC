@@ -143,7 +143,7 @@ def delivery_panels(axes, plans: list[tuple[dict, str, str]], machine: Delivery)
         for plan, name, style in plans:
             values = plan[key] / plan["spacing"] if key == "mu" else plan[key]
             ax.step(plan["angles"], values, where="mid", color=INK, ls=style, lw=1.1,
-                    label=f"{name}: {plan['total'] / 60.0:.1f} min, "
+                    label=f"{name}: {plan['total'] / 60.0:.2f} min, "
                           f"{plan['mu'].sum():.0f} MU")  # fmt: skip
             for angle in plan["angles"][~plan["feasible"]]:
                 ax.axvspan(angle - 0.5 * plan["spacing"], angle + 0.5 * plan["spacing"],
