@@ -1,0 +1,38 @@
+TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 11.7 s
+Warp 1.15.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.5
+   Devices:
+     "cpu"      : "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+     "cuda:0"   : "NVIDIA RTX A6000" (48 GiB, sm_86, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\wahln\AppData\Local\NVIDIA\warp\Cache\1.15.0
+Module pyradmc.backends.warp.kernels dec395c load on device 'cuda:0' took 541.02 ms  (cached)
+Module pyradmc.backends.warp.segments 74ca1ad load on device 'cuda:0' took 29.74 ms  (cached)
+Traceback (most recent call last):
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 180, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 144, in main
+    dij = cached_dij(RESULTS / "tune_dij.npz", key, build)
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 59, in cached_dij
+    dij = build()
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 138, in build
+    dij, wall = fmo.beamlet_dij(ctx["engine"], source, args.histories, seed=args.seed)
+                ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\fmo.py", line 83, in beamlet_dij
+    dij = engine.run_dij(source, n_histories_per_beamlet=n_per_beamlet, n_batches=2, seed=seed,
+                         correlated=False)  # fmt: skip
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\pyradmc\backends\warp\engine.py", line 1725, in run_dij
+    return assembler.finalize(
+           ~~~~~~~~~~~~~~~~~~^
+        energy_emitted=run.energy_emitted,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+        energy_unscored=run.energy_unscored,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\pyradmc\scoring\dij.py", line 432, in finalize
+    dose=np.concatenate(self._dose) if self._dose else empty,
+         ~~~~~~~~~~~~~~^^^^^^^^^^^^
+numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.39 GiB for an array with shape (321078148,) and data type float64

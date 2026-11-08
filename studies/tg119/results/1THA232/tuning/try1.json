@@ -1,0 +1,9 @@
+{"objectives": [
+ ["Target", "SquaredUnderdosing", 60.0, 5000],
+ ["Target", "SquaredOverdosing", 62.0, 8000],
+ ["SpinalCord", "SquaredOverdosing", 30.0, 1000],
+ ["Esophagus", "SquaredOverdosing", 30.0, 300],
+ ["Heart", "SquaredOverdosing", 10.0, 300],
+ ["Lungs", "SquaredOverdosing", 5.0, 500],
+ ["BODY", "SquaredOverdosing", 30.0, 300]
+]}
