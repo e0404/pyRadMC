@@ -106,6 +106,9 @@ Runtimes: the MC DAO's is its `elapsed` line (setup included, scoring excluded).
 baseline's is the sum of `beamlet_build`, `dij`, `field_columns` and `dao_wall` in its
 JSON; its `elapsed` also holds the MC segment weights, which are not reported.
 
+To go faster, tune patient n+1 (step 3) while patient n scores (step 5): neither is
+timed. Never tune or score while `abstract_plans.sh` runs.
+
 **5. Score, per patient.** `bash abstract_score.sh <patient>` (may run when no timed run
 is going): `results/<patient>/abstract_scores.log` and `abstract_report.txt`.
 
@@ -113,20 +116,38 @@ is going): `results/<patient>/abstract_scores.log` and `abstract_report.txt`.
 `abstract_report.txt`, `objectives/<patient>.json`, and the tuning rounds' tables. Keep
 the `.npz` plans; they go to TOPAS.
 
+## Patients (decided 2026-11-08)
+
+At least five, ten if the pace allows, in this order; the first five already span the
+sizes, so stopping after any patient leaves a usable set. All are lung-like in
+`survey_synthrad.py` (at least 20 cc, at least 40 % in the lungs, cord, oesophagus,
+heart and lungs contoured); fields from `case.SYNTHRAD_FIELDS`.
+
+| # | patient | target | field (cm) | why |
+|---|---|---|---|---|
+| 1 | 1THA210 | 55 cc | 10.0 x 8.5 | the reference patient |
+| 2 | 1THA232 | 457 cc | 17.5 x 19.5 | large, stage III-like |
+| 3 | 2THA072 | 147 cc | 12.0 x 14.0 | middle; second centre |
+| 4 | 1THA225 | 200 cc | 12.5 x 11.0 | 89 % in lung: the hard V66/V5 case |
+| 5 | 2THB085 | 583 cc | 22.0 x 21.0 | the largest target |
+| 6 | 1THA233 | 24 cc | 8.5 x 7.0 | small, SBRT-sized |
+| 7 | 1THB116 | 232 cc | 15.0 x 14.5 | middle; cohort 1THB |
+| 8 | 2THC050 | 487 cc | 14.5 x 18.5 | large; cohort 2THC |
+| 9 | 1THA241 | 83 cc | 13.0 x 9.0 | small-middle, half in lung |
+| 10 | 1THB065 | 487 cc | 14.0 x 14.0 | large, 95 % in lung (low density) |
+
+The lungs' limits are read on **lungs minus PTV** (`case.limit_organs`; the report labels
+them `Lungs-PTV`); the objectives already were (overlapping voxels belong to the target).
+
 ## Open decisions (ask the person directing; defaults in brackets)
 
-1. **Patients** [none yet]. Candidates: `survey_synthrad.py` (lung-like: at least 20 cc,
-   at least 40 % in the lungs, cord, oesophagus, heart and lungs contoured), fields in
-   `case.SYNTHRAD_FIELDS`. Wanted: a size range up to stage III (about 450-580 cc).
-2. **Lung limits on the whole lung contour or on lungs minus target** [whole contour, as
-   `patient_report.py` does]. On 1THA232 the target fills 7.7 % of the lung contour, so
-   lung V60 <= 5 % is infeasible there by construction.
-3. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
-4. **Baseline budget** [600 s of DAO, as on TG-119; on 1THA210 its beamlet loss still fell
-   about 1 % per 150 s at 600 s]. A wall-clock budget depends on the host's load: the
-   laptop's reference got 557 iterations at 0 T while another test suite ran, 849 at
-   1.5 T without; an iteration budget would not.
-5. **Seeds** [MC DAO 3, beamlet DAO 1].
+1. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
+2. **Baseline budget**: decided, a fixed iteration count with no wall-clock limit
+   (`--beamlet-iterations`), so it no longer depends on the machine's load; its runtime
+   is the wall time those iterations took. The count is set in `abstract_plans.sh` once
+   measured; each baseline plan's log and JSON give `tail_drop`, the beamlet loss's fall
+   over its last fifth, to show it converged (report it if above 0.5 %).
+3. **Seeds** [MC DAO 3, beamlet DAO 1].
 
 ## Known traps
 

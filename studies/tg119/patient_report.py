@@ -3,8 +3,9 @@
 Reads ``final_dose_32M`` (``rescore.py --check``) of the named plans in ``RESULTS``, so
 ``TG119_OBJECTIVES`` picks the patient. Limits: the patient files' stored objectives, with the
 means and V5 of the challenge's table, whose V60 < 33 % differs from the files' V35 < 33 %,
-V60 < 5 %. The stored matRad plan is a class solution on pencil-beam beamlets, its own dose:
-a baseline for the limits, not a reference for plan quality. ``plan@reference`` scales a plan
+V60 < 5 %; the lungs' limits apply to lungs minus PTV. The stored matRad plan is a class
+solution on pencil-beam beamlets, its own dose: a baseline for the limits, not a reference
+for plan quality. ``plan@reference`` scales a plan
 with the factor of another dose, such as a true-CT recalculation of a plan normalized on its
 overridden PTV::
 
@@ -17,7 +18,14 @@ import json
 import sys
 
 import numpy as np
-from case import OBJECTIVES, RESULTS, crop_air, load_case, synthrad_stored_dose
+from case import (
+    LIMITS_MINUS_TARGET,
+    OBJECTIVES,
+    RESULTS,
+    crop_air,
+    load_case,
+    synthrad_stored_dose,
+)
 
 # organ, metric, limit; metrics: ("V", Gy) percent of the organ, ("D", cc), ("mean",)
 LIMITS = (
@@ -122,6 +130,7 @@ def limit_table(case, plans: dict[str, np.ndarray]) -> None:
     columns = [acceptance(d, case.whole, voxel_cc) for d in plans.values()]
     for rows in zip(*columns, strict=True):
         organ, label, _, limit, _ = rows[0]
+        organ += "-PTV" if organ in LIMITS_MINUS_TARGET else ""
         marks = " ".join(f"{r[2]:25.2f} {'ok' if r[4] else 'NO'}" for r in rows)
         print(f"{organ + ' ' + label:28s} {limit:7.1f} {marks}")
 
