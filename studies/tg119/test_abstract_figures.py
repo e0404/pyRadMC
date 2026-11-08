@@ -30,13 +30,17 @@ def _case():
 
 
 def _plans(case, keys):
-    """Return noisy doses and a full arc of 5-row apertures for the plans ``keys``."""
+    """Return noisy doses and a full arc of 5-row openings (isocentre cm) for ``keys``.
+
+    The 1.5 T plans have the turned head's 0.72 cm rows, as option C's do.
+    """
     rng = np.random.default_rng(3)
     base = np.where(case.structures["Target"], 60.0, 10.0)
     angles = np.arange(2.0, 360.0, 4.0)
-    tips = np.stack([np.full((len(angles), 5), -1.0), np.full((len(angles), 5), 1.5)], axis=-1)
+    rows = np.stack([np.full((len(angles), 5), -1.0), np.full((len(angles), 5), 1.5)], axis=-1)
     doses = {key: base * rng.uniform(0.95, 1.1, base.shape) for key in keys}
-    return doses, {key: (angles, tips * rng.uniform(0.5, 1.0, tips.shape)) for key in keys}
+    return doses, {key: (angles, rows * rng.uniform(0.5, 1.0, rows.shape),
+                         0.72 if key.endswith("15") else 0.5) for key in keys}  # fmt: skip
 
 
 def test_every_panel_is_written_and_the_line_plots_are_vector(tmp_path):
@@ -69,13 +73,46 @@ def test_missing_plans_are_left_out(tmp_path):
     assert not any("1.5T" in name or "b0" in name for name in names)
 
 
+def test_each_plan_set_has_its_own_overview_and_panel_folder(tmp_path):
+    """Option C's overview and panels sit beside option A's, not over them."""
+    from abstract_figures import SETS, draw
+
+    assert SETS["a"][0] == "abstract_figure" and SETS["c"][0] == "abstract_figure_c"
+    case = _case()
+    doses, apertures = _plans(case, ("mc0",))
+    folders = {path.parent.name for path in draw(case, doses, apertures, "test",
+                                                 tmp_path / "abstract_figure_c.png")}  # fmt: skip
+    assert folders == {tmp_path.name, "abstract_figures_c"}
+
+
+def test_the_open_area_takes_the_heads_row_width():
+    """The same 2 cm opening is 1.44 cm^2 on a 0.72 cm row."""
+    from abstract_figures import open_area
+
+    assert open_area(np.array([[[-1.0, 1.0]]]), width=0.72) == pytest.approx([1.44])
+
+
 def test_the_open_area_counts_the_open_rows_at_the_isocentre():
-    """A 2 cm gap at the isocentre on a 0.5 cm row is 1 cm^2; a pair below OPEN_GAP is shut."""
+    """A 2 cm gap at the isocentre on a 0.5 cm row is 1 cm^2; a row below OPEN_GAP is shut."""
     from abstract_figures import open_area
     from case import LEAF_WIDTH, OPEN_GAP, TO_MID
 
-    tips = np.array([[[-1.0 * TO_MID, 1.0 * TO_MID], [0.0, 0.5 * OPEN_GAP]]])
-    assert open_area(tips) == pytest.approx([2.0 * LEAF_WIDTH])
+    openings = np.array([[[-1.0, 1.0], [0.0, 0.5 * OPEN_GAP / TO_MID]]])
+    assert open_area(openings) == pytest.approx([2.0 * LEAF_WIDTH])
+
+
+def test_the_stacked_layers_open_area_is_their_overlap():
+    """Through the dual machine a row opens only where both its leaves are open."""
+    from abstract_figures import open_area
+    from case import LEAF_WIDTH, MACHINES, N_PAIRS
+
+    dual = MACHINES["dual"]
+    tips = np.zeros((1, dual.n_pairs, 2))
+    n0 = dual.layers[0].n_pairs
+    tips[0, :n0] = np.array([-2.0, 2.0]) * dual.to_mid[:n0, None]
+    tips[0, n0:] = np.array([1.0, 4.0]) * dual.to_mid[n0:, None]
+    area = open_area(dual.row_openings(tips))
+    assert area == pytest.approx([N_PAIRS * 1.0 * LEAF_WIDTH])  # 1 cm of every row
 
 
 def test_the_wash_leaves_out_doses_below_ten_percent_and_outside_the_patient():

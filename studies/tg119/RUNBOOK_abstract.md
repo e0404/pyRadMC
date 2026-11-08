@@ -153,6 +153,20 @@ heart and lungs contoured); fields from `case.SYNTHRAD_FIELDS`.
 The lungs' limits are read on **lungs minus PTV** (`case.limit_organs`; the report labels
 them `Lungs-PTV`); the objectives already were (overlapping voxels belong to the target).
 
+## Option C: other collimator heads (not yet released for production)
+
+The same patients, objectives and settings on two other generic heads, run only when the
+person directing releases them: 0 T on the stacked MLC (`dual`, Ethos-like: two 1 cm
+layers half a leaf apart), 1.5 T on the turned head (`TG119_HEAD=unity`, Unity-like:
+0.72 cm leaves travelling along the gantry axis, the field's direction, with tracking x
+diaphragms). `bash abstract_c_plans.sh <patient>` and `bash abstract_c_score.sh <patient>`
+write `abstract_c_plans.log`, `abstract_c_scores.log`, `abstract_c_report.txt` and
+`abstract_figure_c.png` with `abstract_figures_c/`. The beamlet DAO on the stacked MLC
+optimizes both layers' leaves with each layer's own DLG and transmission
+(`results/mlc_calibration_dual.json`); the turned head has its own calibration
+(`results/mlc_calibration_unity.json`). Both files come from `calibrate_mlc.py`
+(`--machine dual`; `TG119_HEAD=unity`) and must exist before the beamlet runs.
+
 ## Open decisions (ask the person directing; defaults in brackets)
 
 1. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
@@ -166,7 +180,7 @@ not a criterion.
 
 - `rescore.py` refuses a plan whose field or objectives differ from the patient's
   current ones: plans made before a field-table or objective-file change cannot be
-  rescored, on purpose.
+  rescored, on purpose. Likewise a plan of another head (`TG119_HEAD`).
 - In-run losses (`--evaluate`) and 1M scores are noise-dominated; on 1THA210 the
   baseline's 1M recalculation read twice its true loss.
 - A GPU timing is only valid with the clocks line unthrottled (`0x0` or `0x1`); a

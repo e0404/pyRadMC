@@ -146,3 +146,90 @@ def test_tail_drop_is_the_best_losses_fall_over_the_last_fifth():
     losses = np.r_[np.linspace(200.0, 100.0, 80), np.linspace(100.0, 99.0, 20)]
     losses[90] = 120.0  # a worse iterate does not count
     assert tail_drop(losses) == pytest.approx(0.01, rel=1e-3)
+
+
+TP, TD, DLG_P, DLG_D = 0.006, 0.004, 0.11, 0.15  # the stacked layers' own calibration
+
+
+def _stacked_tips(rng, dual):
+    """Two segments on the dual machine: random overlapping openings in both layers."""
+    tips = np.zeros((2, dual.n_pairs, 2))
+    centre = rng.uniform(-1.5, 1.5, (2, dual.n_pairs))
+    half = rng.uniform(0.7, 2.5, (2, dual.n_pairs))
+    scale = dual.to_mid[None, :]
+    tips[..., 0], tips[..., 1] = (centre - half) * scale, (centre + half) * scale
+    return tips
+
+
+def test_stacked_layers_with_one_layer_open_are_the_single_mlc():
+    """The distal layer parked open: the proximal layer's leaves alone, as rows of a single MLC."""
+    from beamlet_dao import StackedBeamletPlan
+
+    rng = np.random.default_rng(5)
+    case, layout, dij, _ = _model(rng)
+    field = sp.csc_matrix(dij.sum(axis=1))  # the open fan: every bixel's beamlet
+    dual = MACHINES["dual"]
+    tips = _stacked_tips(rng, dual)
+    proximal = np.arange(dual.layers[0].n_pairs)
+    distal = np.arange(dual.layers[0].n_pairs, dual.n_pairs)
+    tips[:, distal] = dual.limit[distal][:, None] * np.array([-1.0, 1.0])
+    weights, grad = np.array([1.3, 0.7]), rng.normal(size=N_VOX)
+    stacked = StackedBeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=field,
+                                 layers=((DLG_P, TP), (DLG_D, TD)), machine=dual)  # fmt: skip
+    got = _evaluate(stacked, tips, weights, grad)
+    over = dual.row_leaves()[0]  # each row's proximal leaf
+    ratio = TO_MID / dual.to_mid[over]
+    rows = tips[:, over] * ratio[None, :, None]
+    single = BeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=field, dlg=DLG_P,
+                         transmission=TP)  # fmt: skip
+    want = _evaluate(single, rows, weights, grad)
+    np.testing.assert_allclose(got[0], want[0], rtol=1e-10)
+    np.testing.assert_allclose(got[1], want[1], rtol=1e-10)
+    leaf = np.zeros_like(tips)
+    np.add.at(leaf, (slice(None), over), want[2] * ratio[None, :, None])
+    np.testing.assert_allclose(got[2][:, proximal], leaf[:, proximal], rtol=1e-10, atol=1e-14)
+    assert np.all(got[2][:, distal] == 0.0)  # an open layer's tips move no dose
+
+
+def test_the_stacked_tip_gradient_is_the_dose_derivative():
+    """Central differences of g . dose match the analytic gradient of every tip."""
+    from beamlet_dao import StackedBeamletPlan
+
+    rng = np.random.default_rng(6)
+    case, layout, dij, _ = _model(rng)
+    field = sp.csc_matrix(dij.sum(axis=1))
+    dual = MACHINES["dual"]
+    tips = _stacked_tips(rng, dual)
+    weights, grad = np.array([1.3, 0.7]), rng.normal(size=N_VOX)
+    plan = StackedBeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=field,
+                              layers=((DLG_P, TP), (DLG_D, TD)), machine=dual)  # fmt: skip
+    plan.set_tips(tips)
+    analytic = plan.tip_gradient(weights, grad)
+    eps = 1e-4  # piecewise linear: exact off the kinks, and 1e-6 drowns in round-off
+    numeric = np.zeros_like(tips)
+    for index in np.ndindex(tips.shape):
+        shifted = []
+        for sign in (1.0, -1.0):
+            t = tips.copy()
+            t[index] += sign * eps
+            plan.set_tips(t)
+            shifted.append(grad @ plan.dose(weights))
+        numeric[index] = (shifted[0] - shifted[1]) / (2.0 * eps)
+    assert np.abs(analytic).max() > 0.0
+    np.testing.assert_allclose(analytic, numeric, rtol=1e-5, atol=1e-8)
+
+
+def test_stacked_transmission_passes_both_layers():
+    """Every leaf shut: the field through both layers, T_P T_D of the open fan."""
+    from beamlet_dao import StackedBeamletPlan
+
+    rng = np.random.default_rng(7)
+    case, layout, dij, _ = _model(rng)
+    field = sp.csc_matrix(dij.sum(axis=1))
+    dual = MACHINES["dual"]
+    shut = np.broadcast_to(-dual.limit[None, :, None], (2, dual.n_pairs, 2))
+    plan = StackedBeamletPlan(case, dij, layout, [0.0], [0.0, 0.0], field=field,
+                              layers=((DLG_P, TP), (DLG_D, TD)), machine=dual)  # fmt: skip
+    plan.set_tips(shut)
+    np.testing.assert_allclose(plan.dose(np.array([1.0, 0.0])), TP * TD * field.toarray()[:, 0],
+                               rtol=1e-12)  # fmt: skip

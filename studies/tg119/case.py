@@ -10,7 +10,7 @@ z (so the body objective averages over the cropped body).
 ``TG119_OBJECTIVES`` (environment) picks the objectives every script of the study uses:
 ``matrad`` (default, the bundled ones above) or a set of ``OBJECTIVE_SETS``; a non-default
 set keeps its results in ``results/<set>/`` (``RESULTS``), the MLC calibration stays in
-``results/`` (``CALIBRATION``).
+``results/`` (``calibration_path``). ``TG119_HEAD`` picks the collimator head (``HEADS``).
 
 Machine: a 6 MV focal-spot fan (SAD 100 cm) through a tungsten MLC of ``N_PAIRS`` 5 mm
 leaf pairs (at the isocentre), no jaws; the fan is the MLC's field, ``FIELD_U`` along the
@@ -19,7 +19,8 @@ fixed field collimator. Leaves travel ``OVERTRAVEL`` beyond the fan's edge, wher
 pairs are parked: a closed pair's rounded tips leak a narrow stripe (up to ~20 % of the
 open dose), which stays out of the field there. ``MACHINES`` names the other collimator
 layouts (tracking jaws, staggered double-layer MLC): generic geometries with this
-tungsten and this fan, not models of a clinical head. The gantry
+tungsten and this fan, not models of a clinical head. The Unity-like head
+(``TG119_HEAD=unity``) turns the collimator 90 deg, with 0.72 cm leaves. The gantry
 rotates about the CT z axis through the target's centre of mass; gantry 0 enters
 anteriorly (from -y), 90 from the patient's left (+x).
 """
@@ -46,7 +47,14 @@ from pyradmc.scoring.grid import ScoringGrid
 SAD = 100.0  # focal spot to isocentre (cm)
 MLC_Z = (50.0, 56.0)  # tungsten slab, distance from the focal spot (cm)
 TO_MID = 0.5 * sum(MLC_Z) / SAD  # isocentre plane -> MLC mid-plane scaling
-LEAF_WIDTH = 0.5  # at the isocentre (cm)
+# The head every script of a process plans on (``TG119_HEAD``, environment): its collimator
+# angle (deg) and leaf width at the isocentre (cm). "unity" is a generic Unity-like head,
+# not a model of the clinical one: the collimator turned 90 deg, so the leaves travel along
+# the gantry axis (a 1.5 T field's direction) and machine "y"'s tracking jaws are its
+# diaphragms; its field is the patient's turned with it (``collimator_field``).
+HEADS = {"standard": (0.0, 0.5), "unity": (90.0, 0.72)}
+HEAD = os.environ.get("TG119_HEAD", "standard")
+COLLIMATOR, LEAF_WIDTH = HEADS[HEAD]
 BIXEL = 0.5  # fluence-map bixel along the leaf travel, at the isocentre (cm)
 OBJECTIVES = os.environ.get("TG119_OBJECTIVES", "matrad")
 DEFAULT_FIELD = (12.0, 11.0)  # leaf travel x gantry axis, at the isocentre (cm)
@@ -90,9 +98,17 @@ def field_size(half_u: float, half_v: float, margin: float = FIELD_MARGIN) -> tu
     return float(u), float(v)
 
 
-def collimator_field(name: str) -> tuple[float, float]:
-    """Return the field of the named case: its ``SYNTHRAD_FIELDS`` entry or the default."""
-    return SYNTHRAD_FIELDS.get(name, DEFAULT_FIELD)
+def collimator_field(name: str, head: str = HEAD) -> tuple[float, float]:
+    """Return the field of the named case: its ``SYNTHRAD_FIELDS`` entry or the default.
+
+    A turned head swaps the entry's axes: the leaves travel over its gantry-axis extent,
+    and its rotation-plane extent is rounded up to the head's whole leaves.
+    """
+    u, v = SYNTHRAD_FIELDS.get(name, DEFAULT_FIELD)
+    collimator, width = HEADS[head]
+    if not collimator:
+        return u, v
+    return v, float(width * np.ceil(u / width - 1e-9))
 
 
 FIELD_U, FIELD_V = collimator_field(OBJECTIVES)
@@ -211,6 +227,19 @@ SYNTHRAD_OVERRIDE_HU = os.environ.get("TG119_PTV_OVERRIDE_HU")
 HERE = Path(__file__).parent
 CALIBRATION = HERE / "results" / "mlc_calibration.json"
 RESULTS = HERE / "results" if OBJECTIVES == "matrad" else HERE / "results" / OBJECTIVES
+
+
+def calibration_path(machine_name: str, head: str = HEAD) -> Path:
+    """Return the beamlet model's MLC calibration of a machine (``calibrate_mlc.py``).
+
+    The single MLC's leaves are the same with or without jaws (``mlc``, ``xy``, ``y``);
+    the stacked layers and the turned head's leaves have their own.
+    """
+    if head != "standard":
+        return CALIBRATION.with_name(f"mlc_calibration_{head}.json")
+    if machine_name == "dual":
+        return CALIBRATION.with_name("mlc_calibration_dual.json")
+    return CALIBRATION
 
 
 @dataclass(frozen=True)
@@ -342,24 +371,54 @@ class Machine:
             out[..., i, 1] = np.where(any_open, pos * scale, -self.limit[i])
         return out
 
+    def row_leaves(self) -> np.ndarray:
+        """``(layers, N_PAIRS)``: the index into the tips of the leaf over each row, per layer."""
+        rows = np.asarray(SINGLE_LAYER.edges)
+        centres = 0.5 * (rows[:-1] + rows[1:])
+        out, start = [], 0
+        for layer in self.layers:
+            out.append(start + np.searchsorted(layer.edges, centres) - 1)
+            start += layer.n_pairs
+        return np.array(out)
+
+    def row_openings(self, tips: np.ndarray) -> np.ndarray:
+        """Return each row's opening through every layer, ``(..., rows, 2)`` isocentre cm.
+
+        The single MLC's rows are its pairs; through stacked layers a row is open where
+        its leaf in every layer is, and a row without overlap is shut at no width.
+        """
+        if self.layers == (SINGLE_LAYER,):
+            return tips / TO_MID
+        leaves = self.row_leaves()
+        through = tips[..., leaves, :] / self.to_mid[leaves][..., None]  # (..., layers, rows, 2)
+        neg = through[..., 0].max(axis=-2)
+        return np.stack([neg, np.maximum(through[..., 1].min(axis=-2), neg)], axis=-1)
+
 
 def dual_layer_edges(field_v: float) -> tuple[np.ndarray, np.ndarray]:
     """Strip edges (isocentre cm) of two 1 cm layers covering ``field_v``, half a leaf apart.
 
-    The distal layer has the fewest whole leaves centred on the axis that cover the
-    field; the proximal one a leaf more, shifted by half a leaf (12 and 11 on 11 cm).
+    The distal layer starts at the field's edge with the fewest whole leaves that cover
+    it, the proximal one half a leaf before it with a leaf more where needed, so every
+    0.5 cm row lies under one leaf of each (12 and 11 leaves on 11 cm, centred on the
+    axis for an even row count).
     """
-    n = int(np.ceil(field_v - 1e-9))
-    return np.arange(n + 2) - 0.5 * (n + 1), np.arange(n + 1) - 0.5 * n
+    low = -0.5 * field_v
+    distal = low + np.arange(int(np.ceil(field_v - 1e-9)) + 1)
+    proximal = low - 0.5 + np.arange(int(np.ceil(field_v + 0.5 - 1e-9)) + 1)
+    return proximal, distal
 
 
 def collimator_record() -> dict:
-    """Return the entry a saved plan records its field in (see :func:`check_collimator_field`)."""
-    return {"collimator_field": [FIELD_U, FIELD_V]}
+    """Return the entries a saved plan records its head and field in (see the check)."""
+    return {"collimator_field": [FIELD_U, FIELD_V], "head": HEAD}
 
 
 def check_collimator_field(info: dict) -> None:
-    """Raise unless a saved plan's field (default if unrecorded) is this process's field."""
+    """Raise unless a saved plan's head and field (defaults if unrecorded) are this process's."""
+    head = info.get("head", "standard")
+    if head != HEAD:
+        raise ValueError(f"plan saved on the {head} head, this process has {HEAD} (TG119_HEAD)")
     saved = tuple(info.get("collimator_field", DEFAULT_FIELD))
     if not np.allclose(saved, (FIELD_U, FIELD_V)):
         raise ValueError(f"plan saved on a {saved} cm field, this process has "
@@ -642,16 +701,21 @@ def voxel_centres(grid: VoxelGrid, mask: np.ndarray) -> np.ndarray:
     return (np.argwhere(mask) + 0.5) * np.asarray(grid.spacing)
 
 
-def beam_axes(angle_deg: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def beam_axes(angle_deg: float, collimator: float = COLLIMATOR) -> tuple[np.ndarray, ...]:
     """Return ``(u, v, w)`` of the beam at a gantry angle (rotation about +z).
 
     ``w`` points from the focal spot through the isocentre (0: +y, 90: -x), ``u`` is
-    the leaf travel, ``v`` the gantry axis; ``u x v = w``.
+    the leaf travel, ``v`` the leaf width; ``u x v = w``. Without a ``collimator`` turn
+    (deg, about ``w``) ``v`` is the gantry axis; turned 90 deg, ``u`` is.
     """
     a = np.radians(angle_deg)
     w = np.array([-np.sin(a), np.cos(a), 0.0])
     u = np.array([-np.cos(a), -np.sin(a), 0.0])
-    return u, np.array([0.0, 0.0, 1.0]), w
+    v = np.array([0.0, 0.0, 1.0])
+    if not collimator:
+        return u, v, w
+    c = np.radians(collimator)
+    return np.cos(c) * u + np.sin(c) * v, np.cos(c) * v - np.sin(c) * u, w
 
 
 def focal_point(case: Case, angle_deg: float) -> np.ndarray:
