@@ -1,0 +1,34 @@
+Warp 1.15.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.5
+   Devices:
+     "cpu"      : "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+     "cuda:0"   : "NVIDIA RTX A6000" (48 GiB, sm_86, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\wahln\AppData\Local\NVIDIA\warp\Cache\1.15.0
+Module gpu_fmo 3195396 load on device 'cuda:0' took 1.95 ms  (cached)
+Module gpu_dose 139824d load on device 'cuda:0' took 14.26 ms  (cached)
+2THA072: Dij 2 s, FMO 24 s (500 iterations); normalization factor 1.021
+objective (at D95 = prescription)                   share
+  Target       SquaredUnderdosing    60.0 Gy x    5000     0.4 %
+  Target       SquaredOverdosing     62.0 Gy x    6000    14.3 %
+  SpinalCord   SquaredOverdosing     30.0 Gy x    1000     0.1 %
+  Esophagus    SquaredOverdosing     30.0 Gy x     300     0.0 %
+  Heart        SquaredOverdosing     10.0 Gy x     300     0.1 %
+  Lungs        SquaredOverdosing      5.0 Gy x     500    84.2 %
+  BODY         SquaredOverdosing     30.0 Gy x     300     0.9 %
+                               limit                 matRad (PB)                         FMO
+target D95 (Gy)                                            60.00                       60.00
+target V60 Gy (%)                                          94.99                       94.99
+target D98 (Gy)                                            57.58                       59.48
+target D2 (Gy)                                             65.46                       64.21
+target CI (Paddick)                                         0.74                        0.93
+target V66 Gy (%)                2.5                      0.97 ok                      0.00 ok
+SpinalCord D0.03 cc (Gy)        50.5                     14.17 ok                     30.84 ok
+Esophagus D0.03 cc (Gy)         73.5                     22.34 ok                     32.46 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      3.05 ok                      6.47 ok
+Lungs-PTV V35 Gy (%)            33.0                      8.34 ok                      1.48 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.69 ok                      0.00 ok
+Lungs-PTV V5 Gy (%)             33.0                     30.88 ok                     40.48 NO
+Lungs-PTV mean (Gy)             18.0                      8.36 ok                      6.19 ok
+Heart V30 Gy (%)                30.0                      0.06 ok                      0.00 ok
