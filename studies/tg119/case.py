@@ -395,7 +395,7 @@ class Case:
     body: str = "BODY"
     prescription: float = PRESCRIPTION
     avoid_core: bool = True  # the start closes the leaves over the reported organ
-    whole: dict[str, np.ndarray] | None = None  # organs before overlaps: limits apply to these
+    whole: dict[str, np.ndarray] | None = None  # organs as the limits read them (limit_organs)
 
     @property
     def transport(self) -> dict:
@@ -534,6 +534,15 @@ def raise_density(hu: np.ndarray, mask: np.ndarray, value: float) -> np.ndarray:
     return np.where(mask & (hu < value), value, hu)
 
 
+LIMITS_MINUS_TARGET = ("Lungs",)  # organs whose limits apply outside the target (PTV)
+
+
+def limit_organs(whole: dict[str, np.ndarray], target: np.ndarray) -> dict[str, np.ndarray]:
+    """Return the organs as the limits read them: ``LIMITS_MINUS_TARGET`` without the target."""
+    return {organ: mask & ~target if organ in LIMITS_MINUS_TARGET else mask
+            for organ, mask in whole.items()}  # fmt: skip
+
+
 def load_synthrad(name: str, air_margin: float = 0.0) -> Case:
     """Load a SynthRAD patient on a 3 mm grid, the isocentre at the target's centre of mass."""
     hu, masks, resolution = _read_synthrad(name)
@@ -546,6 +555,7 @@ def load_synthrad(name: str, air_margin: float = 0.0) -> Case:
     if air_margin > 0.0:
         hu, structures = pad_air(hu, structures, spacing, air_margin)
         _, whole = pad_air(hu, whole, spacing, air_margin)
+    whole = limit_organs(whole, structures["Target"])
     grid = grid_from_hu(hu, spacing)
     iso = voxel_centres(grid, structures["Target"]).mean(axis=0)
     objectives = objective_terms(objective_spec(name), structures)

@@ -960,3 +960,15 @@ def test_limits_report_only_the_organs_a_patient_has():
     assert v35[2:] == (pytest.approx(40.0), 33.0, False)
     mean = next(row for row in rows if row[1] == "mean (Gy)")
     assert mean[2:] == (pytest.approx(16.0), 18.0, True)
+
+
+def test_lung_limits_exclude_the_target():
+    """The lungs' limits apply to lungs minus target; other organs keep their overlap."""
+    from case import limit_organs
+
+    target = np.r_[np.ones(3, dtype=bool), np.zeros(7, dtype=bool)]
+    whole = {"Lungs": np.ones(10, dtype=bool), "Esophagus": np.ones(10, dtype=bool)}
+    organs = limit_organs(whole, target)
+    assert organs["Lungs"].sum() == 7 and not organs["Lungs"][:3].any()
+    assert organs["Esophagus"].sum() == 10
+    assert whole["Lungs"].sum() == 10  # the caller's masks stay whole

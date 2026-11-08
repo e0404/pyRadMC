@@ -286,6 +286,17 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     return summary
 
 
+def beamlet_stop(budget: float, iterations: int | None) -> tuple[float, int | None]:
+    """Return the conventional DAO's ``(seconds, iterations)``: a cap lifts the wall clock."""
+    return (budget, None) if iterations is None else (np.inf, iterations)
+
+
+def tail_drop(losses: np.ndarray, fraction: float = 0.2) -> float:
+    """Return the relative fall of the best loss so far over the run's last ``fraction``."""
+    before = float(np.min(losses[: max(1, round((1.0 - fraction) * len(losses)))]))
+    return (before - float(np.min(losses))) / before
+
+
 def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -> dict:
     """Run the conventional route: DAO on a beamlet Dij, MC recalculation, MC weights.
 
@@ -322,9 +333,10 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     start = metrics(case, plan.dose(weights))
     report("start (beamlet model)", start)
     projection.state = None
+    budget, cap = beamlet_stop(args.beamlet_budget, args.beamlet_iterations)
     final_tips, final_weights, log = optimize(
-        plan, tips, weights, args.beamlet_budget, lambda k: (0, 0), args.lr, projection,
-        log_every=100, keep_best=True,
+        plan, tips, weights, budget, lambda k: (0, 0), args.lr, projection,
+        log_every=100, keep_best=True, max_iterations=cap,
     )  # fmt: skip
     plan.set_tips(final_tips)
     x, transmitted = plan.fluence(final_weights), plan.transmitted(final_weights)
@@ -347,7 +359,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     t_swo = time.perf_counter() - t1
     swo_dose, swo, _ = evaluate(mc, final_tips, swo_weights, args.evaluate)
     report(f"MC segment weights ({res.nit} it, {t_swo:.0f} s)", swo)
-    print(f"  {len(log)} iterations, median step {np.median(log[:, 3:].sum(axis=1)):.3f} s",
+    print(f"  {len(log)} iterations, median step {np.median(log[:, 3:].sum(axis=1)):.3f} s; "
+          f"beamlet loss fell {100 * tail_drop(log[:, 0]):.2f} % over the last fifth",
           flush=True)  # fmt: skip
     summary = {"setting": name, "segments": len(angles), "beamlets": len(layout),
                "leaf_model": args.leaf_model, "dlg": dlg, "transmission": transmission,
@@ -357,6 +370,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
                "final_in_sample": in_sample, "final_out_of_sample": out_of_sample,
                "final": final, "swo": swo, "segment_weights": t_swo, "iterations": len(log),
                "dao_wall": float(log[:, 3:].sum()), "evaluation": t_eval,
+               "beamlet_budget": args.beamlet_budget, "iteration_cap": args.beamlet_iterations,
+               "tail_drop": tail_drop(log[:, 0]),
                "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
                "machine": machine.name, "field": args.field, "air_margin": ctx["air_margin"],
                "seed": args.seed, **collimator_record(), **objective_record(), **extra}  # fmt: skip
@@ -596,6 +611,8 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--beamlet-budget", type=float, default=600.0,
                         help="conventional DAO seconds (after its Dij)")  # fmt: skip
+    parser.add_argument("--beamlet-iterations", type=int, default=None,
+                        help="conventional DAO iterations, replacing its budget")  # fmt: skip
     parser.add_argument("--score-coarsen", type=int, default=1,
                         help="dose and objective on voxels this many times larger")  # fmt: skip
     parser.add_argument("--ct-coarsen", type=int, default=1,

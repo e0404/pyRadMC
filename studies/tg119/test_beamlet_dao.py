@@ -129,3 +129,20 @@ def test_the_model_refuses_collimators_it_does_not_have(name):
     with pytest.raises(ValueError, match="single MLC"):
         BeamletPlan(case, dij, layout, [0.0], [0.0], field=sp.csc_matrix(rows), dlg=DLG,
                     transmission=T, machine=MACHINES[name])  # fmt: skip
+
+
+def test_an_iteration_budget_lifts_the_wall_clock_one():
+    """``--beamlet-iterations`` runs that many steps whatever the time; without, the budget."""
+    from run import beamlet_stop
+
+    assert beamlet_stop(600.0, None) == (600.0, None)
+    assert beamlet_stop(600.0, 2000) == (np.inf, 2000)
+
+
+def test_tail_drop_is_the_best_losses_fall_over_the_last_fifth():
+    """The best loss so far: 100 at 80 % of the run, 99 at its end, so 1 %."""
+    from run import tail_drop
+
+    losses = np.r_[np.linspace(200.0, 100.0, 80), np.linspace(100.0, 99.0, 20)]
+    losses[90] = 120.0  # a worse iterate does not count
+    assert tail_drop(losses) == pytest.approx(0.01, rel=1e-3)
