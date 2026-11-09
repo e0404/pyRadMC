@@ -166,9 +166,11 @@ class SegmentPlan:
     def gradient_box(self, grad_dose: np.ndarray) -> tuple[np.ndarray, ScoringGrid | None]:
         """Crop the objective gradient to a box around its nonzero voxels; return its grid too.
 
-        Each edge of a contraction folds a dense map of the scoring grid, the gradient's
-        main cost once histories are few; voxels of zero weight add nothing to it, so
-        the box returns the same contraction. Kept while the voxels stay inside.
+        Voxels of zero weight add nothing to a contraction, so the box returns the same
+        one (up to the rebinned grid's scoring geometry, ~3e-5 of the largest value).
+        It paid off with the engine's dense fold, a map per edge over the scoring grid;
+        the default deposit fold costs about the same on the full grid, so the box is
+        now merely harmless. Kept while the voxels stay inside.
         """
         if self.case.scoring is not None or not np.any(grad_dose):
             return grad_dose, self.case.scoring
