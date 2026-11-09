@@ -228,7 +228,8 @@ def check_objective_row(row) -> None:
 
     A volume must lie in 0 to 100 % (pyRadPlan's own bound, checked before any run).
     """
-    names = OBJECTIVE_PARAMETERS.get(row[1]) if len(row) > 1 else None
+    known = len(row) > 1 and isinstance(row[1], str)  # a list from JSON is no kind's name
+    names = OBJECTIVE_PARAMETERS.get(row[1]) if known else None
     if names is None or len(row) != len(names) + 3:
         raise ValueError(f"objective row {list(row)}: [structure, kind, dose, priority] for a "
                          f"kind of {SQUARED_KINDS}, [structure, kind, dose, volume %, priority] "

@@ -53,6 +53,7 @@ def test_objective_terms_build_pyradplans_dvh_objects():
         ("Target", "MaxDVH", 20.0, 300.0),  # no volume
         ("Target", "SquaredOverdosing", 63.0, 50.0, 2000.0),  # a volume it has no use for
         ("Target", "MeanDose", 20.0, 300.0),  # not a kind of the study
+        ("Target", ["MaxDVH"], 20.0, 30.0, 300.0),  # a kind that is no name (a JSON list)
     ],
 )
 def test_objective_terms_refuse_malformed_rows(row):
