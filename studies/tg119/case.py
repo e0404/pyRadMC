@@ -164,8 +164,9 @@ PRESCRIPTION = 50.0  # Gy, the target objective's reference
 JAW_MARGIN = 0.5  # tracking jaws clear the opening by this, at the isocentre (cm): one row
 OPEN_GAP = 0.01  # mid-plane cm; a pair closer than this counts as closed when tracking
 
-# (structure, pyRadPlan objective class, its dose parameter (Gy), priority); "matrad" is
-# the bundled set as pyRadPlan builds it
+# (structure, pyRadPlan objective class, its dose parameter (Gy), priority), a DVH class
+# with its volume (%) before the priority (OBJECTIVE_PARAMETERS); "matrad" is the bundled
+# set as pyRadPlan builds it
 OBJECTIVE_SETS = {
     "matrad": None,
     # tuned on a 9-beam FMO so TG-119's C-shape goals hold at D95 = 50 Gy (study notes)
@@ -198,24 +199,71 @@ def synthrad_objectives(target_overdose: float | None, base: tuple = SYNTHRAD_OB
     if target_overdose is None:
         return base
     overdose = ("Target", "SquaredOverdosing")
-    return tuple((s, kind, dose, target_overdose if (s, kind) == overdose else priority)
-                 for s, kind, dose, priority in base)  # fmt: skip
+    return tuple((*row[:-1], target_overdose) if tuple(row[:2]) == overdose else row
+                 for row in base)  # fmt: skip
+
+
+# An objective row is ``(structure, kind, *parameters, priority)``, its parameters those of
+# the kind's pyRadPlan class in constructor order (Gy, and percent of the structure's
+# volume): four fields for the squared kinds, five for the DVH kinds, e.g.
+# ``("Lungs", "MaxDVH", 20.0, 30.0, 300.0)``: at most 30 % of the lungs above 20 Gy.
+# pyRadPlan's definitions (optimization/objectives/_max_dvh.py, _min_dvh.py, matRad's):
+# with q the dose quantile at 1 - v / 100 (linear interpolation of the sorted doses),
+# MaxDVH penalizes (d - d_ref)^2 on the voxels in [d_ref, q], MinDVH on those in
+# [q, d_ref]; summed, over the structure's voxel count, times the priority.
+OBJECTIVE_PARAMETERS = {
+    "SquaredDeviation": ("d_ref",),
+    "SquaredOverdosing": ("d_max",),
+    "SquaredUnderdosing": ("d_min",),
+    "MaxDVH": ("d", "v_max"),
+    "MinDVH": ("d", "v_min"),
+}
+VOLUME_PARAMETERS = ("v_max", "v_min")  # percent, 0 to 100
+SQUARED_KINDS = tuple(k for k, v in OBJECTIVE_PARAMETERS.items() if len(v) == 1)
+DVH_KINDS = tuple(k for k, v in OBJECTIVE_PARAMETERS.items() if len(v) == 2)
+
+
+def check_objective_row(row) -> None:
+    """Raise ``ValueError`` unless ``row`` is a known kind with that kind's field count.
+
+    A volume must lie in 0 to 100 % (pyRadPlan's own bound, checked before any run).
+    """
+    names = OBJECTIVE_PARAMETERS.get(row[1]) if len(row) > 1 else None
+    if names is None or len(row) != len(names) + 3:
+        raise ValueError(f"objective row {list(row)}: [structure, kind, dose, priority] for a "
+                         f"kind of {SQUARED_KINDS}, [structure, kind, dose, volume %, priority] "
+                         f"for {DVH_KINDS}")  # fmt: skip
+    for name, value in zip(names, row[2:-1], strict=True):
+        if name in VOLUME_PARAMETERS and not 0.0 <= float(value) <= 100.0:
+            raise ValueError(f"objective row {list(row)}: volume {value} outside 0 to 100 %")
+
+
+def objective_object(row):
+    """Build the pyRadPlan objective of one row (``OBJECTIVE_PARAMETERS``), checked first."""
+    from pyRadPlan.optimization import objectives as module
+
+    check_objective_row(row)
+    kind, values, priority = row[1], row[2:-1], row[-1]
+    names = OBJECTIVE_PARAMETERS[kind]
+    return getattr(module, kind)(**dict(zip(names, values, strict=True)), priority=priority)
 
 
 SYNTHRAD_TARGET_OVERDOSE = os.environ.get("TG119_TARGET_OVERDOSE_PRIORITY")
 # a patient's tuned objectives (``tune.py --save``): ``{"objectives": [[structure, kind,
-# dose, priority], ...]}`` in ``objectives/<patient>.json``, replacing SYNTHRAD_OBJECTIVES
+# dose, priority], [structure, "MaxDVH", dose, volume %, priority], ...]}`` (rows as in
+# OBJECTIVE_PARAMETERS) in ``objectives/<patient>.json``, replacing SYNTHRAD_OBJECTIVES
 OBJECTIVE_DIR = Path(__file__).parent / "objectives"
 # "0": ignore the tuned files (the reference run's class solution, whatever is tuned)
 USE_TUNED_OBJECTIVES = os.environ.get("TG119_TUNED_OBJECTIVES", "1") != "0"
 
 
 def objective_spec(name: str, tuned: bool = True) -> tuple | None:
-    """Return the ``(structure, kind, dose, priority)`` rows of a case's objectives.
+    """Return the objective rows of a case (``OBJECTIVE_PARAMETERS``), as tuples.
 
-    A patient's tuned file if there is one (``tuned``) or the class solution, with the
-    target overdose priority of ``TG119_TARGET_OVERDOSE_PRIORITY`` if set; a TG-119 set of
-    ``OBJECTIVE_SETS`` (``None``: pyRadPlan's bundled ones).
+    Rows are ``(structure, kind, dose, priority)``, a DVH kind's ``(structure, kind, dose,
+    volume %, priority)``. A patient's tuned file if there is one (``tuned``) or the class
+    solution, with the target overdose priority of ``TG119_TARGET_OVERDOSE_PRIORITY`` if
+    set; a TG-119 set of ``OBJECTIVE_SETS`` (``None``: pyRadPlan's bundled ones).
     """
     if not SYNTHRAD_NAME.fullmatch(name):
         return OBJECTIVE_SETS[name]
@@ -228,14 +276,14 @@ def objective_spec(name: str, tuned: bool = True) -> tuple | None:
 
 
 def objective_terms(spec: tuple, structures: dict[str, np.ndarray]) -> list:
-    """``(structure, pyRadPlan objective)`` of each row whose structure is present."""
-    from pyRadPlan.optimization import objectives as module
+    """``(structure, pyRadPlan objective)`` of each row whose structure is present.
 
-    key = {"SquaredDeviation": "d_ref", "SquaredOverdosing": "d_max",
-           "SquaredUnderdosing": "d_min"}  # fmt: skip
-    return [(s, getattr(module, kind)(**{key[kind]: dose, "priority": priority}))
-            for s, kind, dose, priority in spec
-            if s in structures and structures[s].any()]  # fmt: skip
+    Every row is checked (``check_objective_row``), present or not.
+    """
+    for row in spec:
+        check_objective_row(row)
+    return [(row[0], objective_object(row)) for row in spec
+            if row[0] in structures and structures[row[0]].any()]  # fmt: skip
 
 
 def objective_record(name: str = OBJECTIVES) -> dict:
@@ -509,7 +557,12 @@ class Case:
         return {} if self.ecut is None else {"ecut": self.ecut}
 
     def objective(self, dose: np.ndarray) -> tuple[float, np.ndarray]:
-        """Sum priority x f(dose in the structure), and its gradient w.r.t. the dose (Gy)."""
+        """Sum priority x f(dose in the structure), and its gradient w.r.t. the dose (Gy).
+
+        ``f`` and its gradient are the pyRadPlan objects' own ``compute_objective`` and
+        ``compute_gradient``, every kind alike (a DVH kind's gradient holds the quantile
+        fixed: the penalized voxels are set by their ranks, constant between ties).
+        """
         loss, grad = 0.0, np.zeros_like(dose)
         for name, obj in self.objectives:
             mask = self.structures[name]
@@ -732,15 +785,10 @@ def coarsen_case(case: Case, factor: int) -> Case:
 
 def _objectives(cst, name: str) -> list:
     """``(structure, objective)`` pairs of the named set (``OBJECTIVE_SETS``)."""
-    from pyRadPlan.optimization import objectives as module
-
     spec = OBJECTIVE_SETS[name]
     if spec is None:
         return [(v.name, obj) for v in cst.vois for obj in v.objectives]
-    key = {"SquaredDeviation": "d_ref", "SquaredOverdosing": "d_max",
-           "SquaredUnderdosing": "d_min"}  # fmt: skip
-    return [(s, getattr(module, kind)(**{key[kind]: dose, "priority": priority}))
-            for s, kind, dose, priority in spec]  # fmt: skip
+    return [(row[0], objective_object(row)) for row in spec]
 
 
 def voxel_centres(grid: VoxelGrid, mask: np.ndarray) -> np.ndarray:

@@ -60,6 +60,34 @@ def test_a_candidate_file_reads_as_objective_rows(tmp_path):
         read_candidate(path)
 
 
+def test_a_candidate_file_takes_dvh_rows(tmp_path):
+    """A DVH row has five fields, the volume (%) before the priority; its kind decides."""
+    import json
+
+    from tune import read_candidate
+
+    path = tmp_path / "candidate.json"
+    rows = [["Target", "MinDVH", 60, 95, 5000], ["Target", "SquaredOverdosing", 63, 2000],
+            ["Lungs", "MaxDVH", 20, 30.5, 300]]  # fmt: skip
+    path.write_text(json.dumps({"objectives": rows}))
+    assert read_candidate(path) == (("Target", "MinDVH", 60.0, 95.0, 5000.0),
+                                    ("Target", "SquaredOverdosing", 63.0, 2000.0),
+                                    ("Lungs", "MaxDVH", 20.0, 30.5, 300.0))  # fmt: skip
+    for bad in (["Lungs", "MaxDVH", 20, 300], ["Target", "SquaredOverdosing", 63, 5, 2000],
+                ["Lungs", "MaxDVH", 20, 130, 300], ["Lungs", "MinDVH", 20, -1, 300]):  # fmt: skip
+        path.write_text(json.dumps({"objectives": [bad]}))
+        with pytest.raises(ValueError, match="objective row"):
+            read_candidate(path)
+
+
+def test_term_lines_name_each_rows_parameters():
+    """The share table prints a DVH row's volume next to its dose."""
+    from tune import row_label
+
+    assert row_label(("Target", "SquaredOverdosing", 63.0, 2000.0)) == " 63.0 Gy         x    2000"
+    assert row_label(("Lungs", "MaxDVH", 20.0, 30.0, 300.0)) == " 20.0 Gy  30.0 % x     300"
+
+
 def test_dvh_curves_fall_from_the_whole_organ_to_none():
     """Cumulative: 100 % at 0 Gy, the hottest voxel's share just below its dose, 0 % above."""
     from tune import dvh

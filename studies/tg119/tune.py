@@ -15,7 +15,13 @@ The FMO runs on ``--device`` (``gpu_fmo``: the Dij and the objective on the GPU;
 ``fmo.fmo`` with scipy alone). It has no leaves: it shows what the objectives ask for, not
 what an arc delivers.
 A candidate file has the objective files' format, ``{"objectives": [[structure, kind,
-dose, priority], ...]}``; without ``--objectives`` the patient's current set is used::
+dose, priority], ...]}``, for a kind of ``SquaredDeviation`` / ``SquaredOverdosing`` /
+``SquaredUnderdosing``; a ``MaxDVH`` / ``MinDVH`` row has the volume (percent) before the
+priority, ``[structure, "MaxDVH", dose, volume, priority]`` (pyRadPlan's ``d``, ``v_max``
+/ ``v_min``, ``priority``): ``["Lungs", "MaxDVH", 20, 30, 300]`` asks for at most 30 %
+of the lungs at 20 Gy or more, ``["Target", "MinDVH", 60, 95, 5000]`` for at least 95 %
+of the target at 60 Gy (``case.OBJECTIVE_PARAMETERS``). Without ``--objectives`` the
+patient's current set is used::
 
     TG119_OBJECTIVES=1THA232 TG119_PTV_OVERRIDE_HU=0 python tune.py --objectives try.json
     TG119_OBJECTIVES=1THA232 TG119_PTV_OVERRIDE_HU=0 python tune.py --objectives try.json --save
@@ -35,9 +41,11 @@ import numpy as np
 import scipy.sparse as sp
 from case import (
     OBJECTIVE_DIR,
+    OBJECTIVE_PARAMETERS,
     OBJECTIVES,
     RESULTS,
     SYNTHRAD_OVERRIDE_HU,
+    check_objective_row,
     collimator_record,
     load_case,
     objective_spec,
@@ -46,7 +54,7 @@ from case import (
 )
 from patient_report import limit_table, normalized
 
-KINDS = ("SquaredDeviation", "SquaredOverdosing", "SquaredUnderdosing")
+KINDS = tuple(OBJECTIVE_PARAMETERS)
 
 
 def cached_dij(path: Path, key: dict, build) -> sp.csc_matrix:
@@ -71,12 +79,21 @@ def term_losses(case, dose: np.ndarray) -> list[tuple[str, str, float]]:
 
 
 def read_candidate(path: Path) -> tuple:
-    """Return the ``(structure, kind, dose, priority)`` rows of an objective file."""
+    """Return the rows of an objective file: ``(structure, kind, dose, [volume %,] priority)``.
+
+    Four fields for a squared kind, five for ``MaxDVH`` / ``MinDVH``; a row of a kind not in
+    ``KINDS``, of the wrong length or with a volume outside 0 to 100 % is refused.
+    """
     rows = json.loads(Path(path).read_text())["objectives"]
     for row in rows:
-        if len(row) != 4 or row[1] not in KINDS:
-            raise ValueError(f"objective row {row}: [structure, kind of {KINDS}, dose, priority]")
-    return tuple((str(s), str(kind), float(d), float(p)) for s, kind, d, p in rows)
+        check_objective_row(row)
+    return tuple((str(row[0]), str(row[1]), *(float(x) for x in row[2:])) for row in rows)
+
+
+def row_label(row) -> str:
+    """Format a row's dose, volume (DVH kinds; else blank) and priority for the share table."""
+    volume = f"{row[3]:5.1f} %" if len(row) == 5 else " " * 7
+    return f"{row[2]:5.1f} Gy {volume} x {row[-1]:7.0f}"
 
 
 def dvh(values: np.ndarray, doses: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -160,9 +177,9 @@ def main() -> None:
     terms = term_losses(tuning, scaled)
     total = sum(v for _, _, v in terms)
     present = [r for r in spec if r[0] in case.structures and case.structures[r[0]].any()]
-    for (name, kind, value), (_, _, gy, priority) in zip(terms, present, strict=True):
+    for (name, kind, value), row in zip(terms, present, strict=True):
         share = 100.0 * value / total
-        print(f"  {name:12s} {kind:20s} {gy:5.1f} Gy x {priority:7.0f} {share:7.1f} %")
+        print(f"  {name:12s} {kind:20s} {row_label(row)} {share:7.1f} %")
     plans = {"FMO": scaled}
     if air_margin == 0.0:  # the stored plan is on the grid without air
         stored = synthrad_stored_dose(OBJECTIVES)
