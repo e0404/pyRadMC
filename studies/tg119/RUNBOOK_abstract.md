@@ -92,6 +92,25 @@ python tune.py --objectives try.json        # a candidate; about a minute per ro
 python tune.py --objectives try.json --save # keeps it as objectives/<patient>.json
 ```
 
+A candidate is `{"objectives": [rows]}`. A squared row is `[structure, kind, dose_Gy,
+priority]` (`SquaredDeviation`, `SquaredOverdosing`, `SquaredUnderdosing`); a DVH row
+has the volume in percent before the priority, `[structure, kind, dose_Gy, volume_%,
+priority]`, as pyRadPlan's `MaxDVH(d, v_max)` / `MinDVH(d, v_min)`:
+
+```json
+{"objectives": [["Target", "MinDVH", 60, 95, 5000],
+                ["Target", "SquaredOverdosing", 63, 2000],
+                ["Lungs", "MaxDVH", 20, 30, 300]]}
+```
+
+`["Lungs", "MaxDVH", 20, 30, 300]` asks for V20 <= 30 %: it penalizes, squared, the lung
+voxels between 20 Gy and the lungs' 70th-percentile dose, so it stops once at most the
+hottest 30 % lie above 20 Gy. `MinDVH` mirrors it for coverage: `["Target", "MinDVH", 60,
+95, 5000]` penalizes target voxels between the 5th-percentile dose and 60 Gy (V60 >= 95 %).
+They are matRad's DVH objectives (pyRadPlan's classes): not convex, and the voxels beyond
+the quantile are left alone, so pair a `MaxDVH` with a squared overdose of the same organ
+if its hot spots matter. Both run on the host and on the device (FMO and DAO loop).
+
 Each round prints each objective's share of the loss, the limit table (stored matRad
 plan beside the FMO), and writes `results/<patient>/tune_dvh.png`. The FMO has no
 leaves: it shows what the objectives ask for, and an arc delivers less. Aim for the
