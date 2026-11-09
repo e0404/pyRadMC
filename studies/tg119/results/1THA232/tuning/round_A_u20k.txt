@@ -1,0 +1,37 @@
+Warp 1.15.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.5
+   Devices:
+     "cpu"      : "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+     "cuda:0"   : "NVIDIA RTX A6000" (48 GiB, sm_86, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\wahln\AppData\Local\NVIDIA\warp\Cache\1.15.0
+Module gpu_fmo 3195396 load on device 'cuda:0' took 1.94 ms  (cached)
+Module gpu_dose 139824d load on device 'cuda:0' took 33.65 ms  (cached)
+1THA232: Dij 2 s, FMO 36 s (500 iterations); normalization factor 1.012
+objective (at D95 = prescription)                   share
+  Target       SquaredUnderdosing    60.0 Gy x   20000     2.0 %
+  Target       SquaredOverdosing     62.0 Gy x    6000    11.5 %
+  SpinalCord   SquaredOverdosing     30.0 Gy x    1000     0.0 %
+  SpinalCord   SquaredOverdosing      0.0 Gy x      50     2.3 %
+  Esophagus    SquaredOverdosing     30.0 Gy x     300     5.1 %
+  Heart        SquaredOverdosing     10.0 Gy x     300    22.6 %
+  Lungs        SquaredOverdosing     20.0 Gy x     300    23.6 %
+  Lungs        SquaredOverdosing      0.0 Gy x      50    29.1 %
+  BODY         SquaredOverdosing     30.0 Gy x     300     3.9 %
+                               limit                 matRad (PB)                         FMO
+target D95 (Gy)                                            60.00                       60.00
+target V60 Gy (%)                                          94.99                       94.99
+target D98 (Gy)                                            55.97                       59.56
+target D2 (Gy)                                             67.05                       64.72
+target CI (Paddick)                                         0.87                        0.91
+target V66 Gy (%)                2.5                     12.44 NO                      0.31 ok
+SpinalCord D0.03 cc (Gy)        50.5                     25.34 ok                     12.91 ok
+Esophagus D0.03 cc (Gy)         73.5                     68.09 ok                     67.17 ok
+Esophagus V60 Gy (%)            15.3                      7.41 ok                      8.19 ok
+Esophagus mean (Gy)             30.6                     18.45 ok                     19.48 ok
+Lungs-PTV V35 Gy (%)            33.0                     11.13 ok                      4.81 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.67 ok                      0.05 ok
+Lungs-PTV V5 Gy (%)             33.0                     63.33 NO                     71.00 NO
+Lungs-PTV mean (Gy)             18.0                     14.50 ok                     12.65 ok
+Heart V30 Gy (%)                30.0                     13.90 ok                      3.63 ok
+saved -> C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\objectives\1THA232.json
