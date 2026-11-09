@@ -21,7 +21,9 @@ import warp as wp
 from case import Case
 from plan import SegmentPlan
 from pyRadPlan.optimization.objectives import (
+    MaxDVH,
     MeanDose,
+    MinDVH,
     SquaredDeviation,
     SquaredOverdosing,
     SquaredUnderdosing,
@@ -301,8 +303,131 @@ def test_objective_mirrors_an_empty_structure_as_nan(device):
     assert np.all(np.abs(got - grad) <= gradient_bound(case, dose))
 
 
+def dvh_case(shape=(9, 8, 7)) -> Case:
+    """Both DVH kinds next to squared ones, overlapping, on structures of 1 to all voxels."""
+    rng = np.random.default_rng(13)
+    body = np.ones(shape, dtype=bool)
+    target = np.zeros(shape, dtype=bool)
+    target[2:6, 2:6, 1:5] = True
+    ring = rng.uniform(size=shape) < 0.3
+    point = np.zeros(shape, dtype=bool)
+    point[4, 4, 4] = True
+    objectives = [
+        ("target", MinDVH(d=50.0, v_min=95.0, priority=1000.0)),
+        ("target", SquaredOverdosing(d_max=55.0, priority=200.0)),
+        ("target", MaxDVH(d=53.0, v_max=10.0, priority=50.0)),
+        ("body", MaxDVH(d=20.0, v_max=30.0, priority=100.0)),
+        ("ring", MinDVH(d=25.0, v_min=37.5, priority=7.0)),
+        ("ring", SquaredDeviation(d_ref=22.0, priority=3.0)),
+        ("point", MaxDVH(d=10.0, v_max=50.0, priority=2.0)),
+    ]
+    return Case(grid=SimpleNamespace(shape=shape), hu=None, iso=None,
+                structures={"target": target, "body": body, "ring": ring, "point": point},
+                objectives=objectives)  # fmt: skip
+
+
+def assert_matches_host(case: Case, dose: np.ndarray, device) -> None:
+    """Device loss within the float64 sum bound of the host's; gradient voxel by voxel."""
+    from gpu_dose import DeviceObjective
+
+    loss, grad = case.objective(dose)
+    got_loss, got_grad = DeviceObjective(case, device=device)(dose.ravel())
+    n_max = max(int(case.structures[s].sum()) for s, _ in case.objectives)
+    assert got_loss == pytest.approx(loss, rel=2 * n_max * EPS, abs=0.0)
+    got = got_grad.numpy().reshape(case.grid.shape)
+    assert np.all(np.abs(got - grad) <= gradient_bound(case, dose))
+
+
+def test_dvh_objective_matches_the_case_objective(device):
+    """MaxDVH / MinDVH on the device: pyRadPlan's loss and gradient, signed doses and ties."""
+    case = dvh_case()
+    rng = np.random.default_rng(14)
+    for trial in range(4):
+        dose = rng.uniform(-1.0, 60.0, case.grid.shape)
+        if trial >= 2:  # ties everywhere, at the quantiles too
+            dose = np.round(dose / 5.0) * 5.0
+        assert_matches_host(case, dose, device)
+    _, grad = case.objective(dose)
+    assert np.count_nonzero(grad) > 50
+
+
+def _line(doses, *objectives) -> Case:
+    doses = np.asarray(doses, dtype=np.float64)
+    mask = np.ones((doses.size, 1, 1), dtype=bool)
+    return Case(grid=SimpleNamespace(shape=mask.shape), hu=None, iso=None,
+                structures={"s": mask}, objectives=[("s", o) for o in objectives])  # fmt: skip
+
+
+SPREAD = np.linspace(5.0, 45.0, 21)  # 21 doses: the 1 - v / 100 quantiles at 0, 5, ... 100 %
+EDGES = {
+    "volume 0 %": (SPREAD, MaxDVH(d=20.0, v_max=0.0), MinDVH(d=30.0, v_min=0.0)),
+    "volume 100 %": (SPREAD, MaxDVH(d=4.0, v_max=100.0), MinDVH(d=30.0, v_min=100.0)),
+    "100 %, minimum above d": (SPREAD + 20.0, MaxDVH(d=10.0, v_max=100.0)),
+    "0 %, maximum below d": (SPREAD, MinDVH(d=50.0, v_min=0.0)),
+    "all below d": (SPREAD, MaxDVH(d=60.0, v_max=30.0), MinDVH(d=60.0, v_min=30.0)),
+    "all above d": (SPREAD, MaxDVH(d=1.0, v_max=30.0), MinDVH(d=1.0, v_min=30.0)),
+    # whole positions: q is a voxel's own dose (25, 35 Gy), and that voxel counts
+    "quantile on a dose": (SPREAD, MaxDVH(d=20.0, v_max=50.0), MinDVH(d=40.0, v_min=25.0)),
+    "one voxel": ([12.0], MaxDVH(d=10.0, v_max=40.0), MinDVH(d=15.0, v_min=40.0)),
+    "all tied": (np.full(17, 30.0), MaxDVH(d=20.0, v_max=30.0), MinDVH(d=40.0, v_min=60.0)),
+    # pyRadPlan interpolates between equal doses: 21.7 (1 - w) + 21.7 w rounds to
+    # 21.699999999999996 at w = 0.83, so the tied voxels all sit above the quantile
+    "tie rounding off": ([16.7] + [21.7] * 9, MaxDVH(d=20.0, v_max=13.0)),
+}
+
+
+@pytest.mark.parametrize("edge", list(EDGES))
+def test_dvh_edge_cases_follow_pyradplan(device, edge):
+    """Volume 0 / 100 %, doses all on one side, quantile on a dose, ties: as on the host."""
+    doses, *objectives = EDGES[edge]
+    assert_matches_host(_line(doses, *objectives), np.asarray(doses, float).reshape(-1, 1, 1),
+                        device)  # fmt: skip
+
+
+def test_dvh_quirks_are_pyradplans():
+    """The edge behaviour the device reproduces, pinned on the host so a change is seen.
+
+    MaxDVH at 100 %: the quantile is the minimum, so the coldest voxels are penalized when
+    they exceed ``d`` (a limit on the whole volume, not none). Ties can sit wholly above an
+    interpolated quantile, so the tied voxels drop out together.
+    """
+    doses, over = EDGES["100 %, minimum above d"]
+    loss, grad = _line(doses, over).objective(doses.reshape(-1, 1, 1))
+    assert loss == pytest.approx((doses[0] - 10.0) ** 2 / doses.size, rel=1e-14)
+    assert np.count_nonzero(grad) == 1
+    doses, tied = EDGES["tie rounding off"]
+    assert _line(doses, tied).objective(np.reshape(doses, (-1, 1, 1)))[0] == 0.0
+
+
+def test_dvh_objective_is_bit_reproducible(device):
+    """The sort and the fixed-order sums: one device repeats itself exactly."""
+    from gpu_dose import DeviceObjective
+
+    case = dvh_case()
+    dose = np.random.default_rng(15).uniform(0.0, 60.0, int(np.prod(case.grid.shape)))
+    objective = DeviceObjective(case, device=device)
+    first_loss, first_grad = objective(dose)
+    first_grad = first_grad.numpy().copy()
+    again_loss, again_grad = DeviceObjective(case, device=device)(dose)
+    assert first_loss == again_loss
+    np.testing.assert_array_equal(again_grad.numpy(), first_grad)
+
+
+def test_dvh_objective_refuses_an_empty_structure():
+    """The host quantile of no doses raises (pyRadPlan); the device refuses the term up front."""
+    from gpu_dose import DeviceObjective
+
+    case = dvh_case()
+    case.structures["empty"] = np.zeros(case.grid.shape, dtype=bool)
+    case.objectives.append(("empty", MaxDVH(d=1.0, v_max=5.0)))
+    with pytest.raises(IndexError):
+        case.objective(np.zeros(case.grid.shape))
+    with pytest.raises(ValueError, match="empty"):
+        DeviceObjective(case, device="cpu")
+
+
 def test_objective_rejects_kinds_it_does_not_implement():
-    """Anything but the three squared objectives is refused, not silently mis-evaluated."""
+    """Anything but the squared and DVH objectives is refused, not silently mis-evaluated."""
     from gpu_dose import DeviceObjective
 
     case = synthetic_case()
