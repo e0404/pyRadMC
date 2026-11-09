@@ -67,3 +67,23 @@ def test_dvh_curves_fall_from_the_whole_organ_to_none():
     doses, volume = dvh(np.array([10.0, 20.0, 30.0, 40.0]), np.linspace(0.0, 50.0, 6))
     np.testing.assert_allclose(volume, [100.0, 100.0, 75.0, 50.0, 25.0, 0.0])
     assert doses[0] == 0.0
+
+
+def test_the_beamlet_dij_is_scaled_without_a_second_copy():
+    """The engine's nonzeros become the matrix's, scaled in place: one array, not two.
+
+    A second float64 copy of every nonzero (2.4 GiB on 1THA232's tuning Dij) failed to
+    allocate once on a 64 GB host.
+    """
+    from types import SimpleNamespace
+
+    import fmo
+
+    dose = np.array([1.0, 2.0, 3.0])
+    run = SimpleNamespace(dose=dose, indices=np.array([0, 1, 1]), indptr=np.array([0, 1, 3]),
+                          n_voxels=2, n_beamlets=2)  # fmt: skip
+    engine = SimpleNamespace(run_dij=lambda *a, **k: run)
+    unit = fmo.BIXEL * (fmo.LEAF_EDGES[1] - fmo.LEAF_EDGES[0]) / fmo.TO_MID * fmo.DOSE_UNIT
+    dij, _ = fmo.beamlet_dij(engine, None, 10, seed=1)
+    assert np.shares_memory(dij.data, dose)
+    np.testing.assert_array_equal(dij.toarray(), [[unit, 0.0], [0.0, 5.0 * unit]])
