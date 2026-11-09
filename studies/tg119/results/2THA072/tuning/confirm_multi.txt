@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 139, in <module>
+    main()
+    ~~~~^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 100, in main
+    plans[name] = normalized(saved_dose(plan, case), saved_dose(reference, case), target, rx)
+                             ~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 87, in saved_dose
+    dose = saved["final_dose_32M"].astype(float).reshape(nx + pad[0], ny + pad[1], nz)
+           ~~~~~^^^^^^^^^^^^^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\.venv\Lib\site-packages\numpy\lib\_npyio_impl.py", line 243, in __getitem__
+    raise KeyError(f"{key} is not a file in the archive") from None
+KeyError: 'final_dose_32M is not a file in the archive'

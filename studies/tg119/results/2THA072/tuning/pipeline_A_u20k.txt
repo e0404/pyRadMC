@@ -1,0 +1,45 @@
+TG119 on (195, 125, 155) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.1 s
+Warp 1.15.0 initialized:
+   CUDA Toolkit 12.9, Driver 13.5
+   Devices:
+     "cpu"      : "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+     "cuda:0"   : "NVIDIA RTX A6000" (48 GiB, sm_86, mempool enabled)
+   Kernel cache:
+     \\?\C:\Users\wahln\AppData\Local\NVIDIA\warp\Cache\1.15.0
+Module pyradmc.backends.warp.kernels dec395c load on device 'cuda:0' took 125.29 ms  (cached)
+Module pyradmc.backends.warp.segments 74ca1ad load on device 'cuda:0' took 3.35 ms  (cached)
+  start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+  MC segment weights (34 it, 6 s) loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+  DAO: 45 segments, 2520 leaf edges, 20000 s budget
+Module gpu_dose 139824d load on device 'cuda:0' took 1.70 ms  (cached)
+Module pyradmc.backends.warp.dij 6640b1f load on device 'cuda:0' took 3.85 ms  (cached)
+Module pyradmc.backends.warp.aperture 0ea3be6 load on device 'cuda:0' took 5.97 ms  (cached)
+Module gpu_projection be89c30 load on device 'cuda:0' took 6.27 ms  (cached)
+  iteration    1: loss  59882.645   2,000,000 histories/segment   step 0.030 cm   forward  1.98 s   gradient  0.89 s   step 0.025 s   (     3 s)
+  iteration   10: loss  65331.179   2,000,000 histories/segment   step 0.030 cm   forward  0.31 s   gradient  0.77 s   step 0.008 s   (    13 s)
+  iteration   20: loss  51534.649   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.006 s   (    24 s)
+  iteration   30: loss  49453.466   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.010 s   (    34 s)
+  iteration   40: loss  49102.835   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.77 s   step 0.007 s   (    45 s)
+  iteration   50: loss  48454.766   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.77 s   step 0.006 s   (    56 s)
+  iteration   60: loss  47787.945   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.008 s   (    67 s)
+  iteration   70: loss  47102.808   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.006 s   (    78 s)
+  iteration   80: loss  46402.951   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.011 s   (    89 s)
+  iteration   90: loss  45750.310   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.005 s   (   100 s)
+  iteration  100: loss  45196.268   2,000,000 histories/segment   step 0.030 cm   forward  0.30 s   gradient  0.78 s   step 0.003 s   (   111 s)
+  secant (all): line minimum at 0.53 of the step, late half 1.41
+  secant (tips): line minimum at 1.23 of the step, late half 1.46
+  after MC DAO                 loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+  100 iterations, median forward 0.30 s, gradient 0.78 s, projection 0.006 s; evaluation 0.0 s
+arc_A_u20k_i (90, 28, 2) 138.14023852151624
+  MC DAO from arc_A_u20k_i: lr 0.03, weight lr 0.05, forward 8,000,000 -> 8,000,000
+  start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+  DAO: 90 segments, 5040 leaf edges, 20000 s budget
+Module gpu_projection a2fcd13 load on device 'cuda:0' took 6.34 ms  (cached)
+  iteration    1: loss  36372.029   8,000,000 histories/segment   step 0.030 cm   forward 13.54 s   gradient  1.47 s   step 0.035 s   (    15 s)
+  iteration   10: loss  43012.967   8,000,000 histories/segment   step 0.030 cm   forward  0.74 s   gradient  1.41 s   step 0.006 s   (    35 s)
+  iteration   20: loss  39558.700   8,000,000 histories/segment   step 0.030 cm   forward  0.75 s   gradient  1.40 s   step 0.006 s   (    56 s)
+  iteration   30: loss  36448.600   8,000,000 histories/segment   step 0.030 cm   forward  0.74 s   gradient  1.41 s   step 0.010 s   (    78 s)
+  secant (all): line minimum at 0.48 of the step, late half 0.48
+  secant (tips): line minimum at 0.74 of the step, late half 0.93
+  after MC DAO                 loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+  30 iterations, median forward 0.74 s, gradient 1.41 s, projection 0.008 s; evaluation 0.0 s
