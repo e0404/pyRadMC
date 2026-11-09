@@ -32,11 +32,12 @@ clinical head.
 |---|---|---|
 | Density | `TG119_PTV_OVERRIDE_HU=0`: PTV voxels below 0 HU raised to 0 HU | the target moves within its PTV; normalizing on a lung rim overcompensates |
 | Normalization | D95 = 60 Gy on the target, on each plan's own dose | the class solution's prescription |
-| Scoring | independent recompute at 2M/8M and 8M/32M histories per segment, loss extrapolated (`rescore.py`) | quadratic losses are biased up by noise; **never quote a 1M or in-run score** |
+| Scoring | independent recompute at 2M/8M and 8M/32M histories per segment (`rescore.py`); the 32M dose is what the limits and figures read | quadratic losses are biased up by noise; **never quote a 1M or in-run score** |
 | Reported baseline stage | its MC recalculation (`final`), not the MC segment weights (`swo`) | re-weighting in MC overfits (worse on TG-119 and on 1THA210) |
 | MC DAO setting | `pipeline.py` 150+60 (8 deg stage, then 4 deg) | the runtime screen's default |
-| Grading | the SynthRAD limits only (`patient_report.py`) | the stored matRad plans are class solutions on pencil beams: a baseline for the limits, never a plan reference; never claim a plan "beats" matRad |
-| Images | DVHs and tables only | patient images are not published |
+| Grading (decided 2026-11-08) | clinical acceptance: the SynthRAD limits (`patient_report.py`), then the DVHs, an axial slice per plan and the apertures (`abstract_figures.py`) looked at side by side; the loss is recorded, not used to rank plans | a lower loss can be a more modulated plan with hot spots, worse clinically than a smoother one; this is an initial abstract, not a benchmark. The stored matRad plans are class solutions on pencil beams: a baseline for the limits, never a plan reference; never claim a plan "beats" matRad |
+| Images | the figures are for judging the plans here; what goes into the abstract is the person directing's call | patient images have not been published so far |
+| Baseline length (decided 2026-11-08) | 1000 iterations (`--beamlet-iterations`, set in `abstract_plans.sh`), no wall-clock limit | a count does not depend on the machine's load; on 1THA210 every limit was met by 557 iterations and the beamlet loss settled by about 2000 |
 
 ## Setup on the PC
 
@@ -114,11 +115,20 @@ To go faster, tune patient n+1 (step 3) while patient n scores (step 5): neither
 timed. Never tune or score while `abstract_plans.sh` runs.
 
 **5. Score, per patient.** `bash abstract_score.sh <patient>` (may run when no timed run
-is going): `results/<patient>/abstract_scores.log` and `abstract_report.txt`.
+is going): `results/<patient>/abstract_scores.log`, `abstract_report.txt` and
+`abstract_figure.png` and `.pdf`: the MC DAO's seed 1 and the baseline, 0 T on the left,
+1.5 T on the right; a slice per plan, one DVH per field (structures by colour, methods by
+line style), and per field two polar plots over the gantry angle: the open area and the
+leaf pair through the isocentre. Every panel is also on its own in
+`abstract_figures/` (line plots as PDF and SVG, slices as PDF and PNG). matRad is not
+drawn. Look at the figure: say which plans meet every limit, and anything a table hides,
+such as a hot spot outside the target, an unusually spread low dose, a large difference
+between 0 T and 1.5 T, or apertures that differ much between the two methods.
 
 **6. Report back** per patient: the commit, `abstract_plans.log`, `abstract_scores.log`,
-`abstract_report.txt`, `objectives/<patient>.json`, and the tuning rounds' tables. Keep
-the `.npz` plans; they go to TOPAS.
+`abstract_report.txt`, `abstract_figure.png` and `abstract_figures/`,
+`objectives/<patient>.json`, and the tuning
+rounds' tables. Keep the `.npz` plans; they go to TOPAS.
 
 ## Patients (decided 2026-11-08)
 
@@ -146,12 +156,11 @@ them `Lungs-PTV`); the objectives already were (overlapping voxels belong to the
 ## Open decisions (ask the person directing; defaults in brackets)
 
 1. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
-2. **Baseline budget**: decided, a fixed iteration count with no wall-clock limit
-   (`--beamlet-iterations`), so it no longer depends on the machine's load; its runtime
-   is the wall time those iterations took. The count is set in `abstract_plans.sh` once
-   measured; each baseline plan's log and JSON give `tail_drop`, the beamlet loss's fall
-   over its last fifth, to show it converged (report it if above 0.5 %).
-3. **Seeds** [MC DAO 3, beamlet DAO 1].
+2. **Seeds** [MC DAO 3, beamlet DAO 1].
+
+The baseline's runtime is the wall time its 1000 iterations took (step 4). Its log and
+JSON also give `tail_drop`, the beamlet loss's fall over its last fifth; it is recorded,
+not a criterion.
 
 ## Known traps
 

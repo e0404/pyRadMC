@@ -56,6 +56,8 @@ def map_panel(ax, case, shown: np.ndarray, title: str, plane: str = "axial", zoo
     wash, *_ = on_plane(case, shown, plane)
     im = ax.imshow(wash, cmap=cmap, vmin=vmin, vmax=vmax, extent=extent, alpha=0.85)
     for name, _ in ORGANS:
+        if name not in case.structures:
+            continue
         mask, *_ = on_plane(case, case.structures[name], plane)
         if mask.any():
             line = (1.2, "white") if name == case.target else (0.5, "#c3c2b7")
