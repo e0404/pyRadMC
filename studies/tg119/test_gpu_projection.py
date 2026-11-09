@@ -176,3 +176,26 @@ def test_no_travel_limit_only_clips_and_uncrosses(device):
         DeviceLeafProjection(3, None, device=device)(y), project(y.copy())
     )
     assert DeviceLeafProjection.max_travel(y) == LeafProjection.max_travel(y)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_travel_caps_per_interval_bind_on_both_projections(device):
+    """Caps per pair and interval tighten the travel; both projections agree; None lifts them."""
+    rng = np.random.default_rng(13)
+    limit, delta = np.array([3.0, 4.0, 5.0]), np.array([0.6, 0.6, 0.6])
+    caps = rng.uniform(0.05, 0.8, size=(3, N_CP - 1))
+    y = rng.normal(scale=3.0, size=(N_CP, 3, 2))
+    metric = adam_metric(rng, y.shape)
+    gpu = DeviceLeafProjection(N_CP, delta, limit=limit, tol=1e-9, device=device)
+    cpu = LeafProjection(N_CP, delta, limit=limit, tol=1e-9)
+    for projection in (gpu, cpu):
+        projection.cap_travel(caps)
+    x, x_cpu = gpu(y, metric), cpu(y, metric)
+    allowed = np.minimum(delta[:, None], caps).T  # (intervals, pairs)
+    assert np.all(np.abs(np.diff(x, axis=0)).max(axis=2) <= allowed + 1e-9 + ROUNDING)
+    np.testing.assert_allclose(x, x_cpu, atol=1e-6)
+    for projection in (gpu, cpu):
+        projection.cap_travel(None)
+    fresh = LeafProjection(N_CP, delta, limit=limit, tol=1e-9)(y, metric)
+    np.testing.assert_allclose(gpu(y, metric), fresh, atol=1e-6)
+    np.testing.assert_allclose(cpu(y, metric), fresh, atol=1e-6)

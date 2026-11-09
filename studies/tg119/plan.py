@@ -166,9 +166,11 @@ class SegmentPlan:
     def gradient_box(self, grad_dose: np.ndarray) -> tuple[np.ndarray, ScoringGrid | None]:
         """Crop the objective gradient to a box around its nonzero voxels; return its grid too.
 
-        Each edge of a contraction folds a dense map of the scoring grid, the gradient's
-        main cost once histories are few; voxels of zero weight add nothing to it, so
-        the box returns the same contraction. Kept while the voxels stay inside.
+        Voxels of zero weight add nothing to a contraction, so the box returns the same
+        one (up to the rebinned grid's scoring geometry, ~3e-5 of the largest value).
+        It paid off with the engine's dense fold, a map per edge over the scoring grid;
+        the default deposit fold costs about the same on the full grid, so the box is
+        now merely harmless. Kept while the voxels stay inside.
         """
         if self.case.scoring is not None or not np.any(grad_dose):
             return grad_dose, self.case.scoring
@@ -325,6 +327,23 @@ class LeafProjection:
         x = u / s
         return project(np.stack([x[:, :a].T, x[:, a:].T], axis=-1), self.limit)
 
+    def cap_travel(self, caps: np.ndarray | None) -> None:
+        """Bound each interval's travel by ``caps`` as well, ``(pairs, n_cp - 1)`` mid-plane cm.
+
+        A fixed dose rate makes the travel a segment's MU allow a cap per interval
+        (``delivery.RateLimit``); ``None`` lifts the caps. Only the bounds change: the
+        factorization holds and the warm state is re-clipped by the next iteration.
+        """
+        a = self.n_cp
+        travel = np.broadcast_to(self.delta, (len(self.lo),))[:, None] * np.ones((1, a - 1))
+        if caps is not None:
+            travel = np.minimum(travel, caps)
+        n = len(travel)
+        self.lo = np.concatenate([np.broadcast_to(self.lo[:, : 3 * a], (n, 3 * a)),
+                                  -travel, -travel], axis=1)  # fmt: skip
+        self.hi = np.concatenate([np.broadcast_to(self.hi[:, : 3 * a], (n, 3 * a)),
+                                  travel, travel], axis=1)  # fmt: skip
+
     @staticmethod
     def max_travel(tips: np.ndarray) -> float:
         """Largest tip travel between consecutive control points (mid-plane cm)."""
@@ -358,7 +377,8 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              search: dict | None = None, trace: list | None = None,
              secant: list | None = None, stationary: dict | None = None,
              dose_average: float | None = None, dose_filter=None,
-             dose_steps: dict | None = None, device: bool = False):  # fmt: skip
+             dose_steps: dict | None = None, device: bool = False,
+             rate=None):  # fmt: skip
     """Projected Adam on tips (mid-plane cm) and weights for ``budget`` seconds.
 
     Step ``lr`` on the tips (mid-plane cm; a constant or ``lr(k)``) and ``weight_lr``
@@ -418,6 +438,12 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     only the loss, ``D^T g`` and the tip gradient cross to the host. Needs ``dose_steps``;
     excludes ``dose_filter``. ``projection`` may be a ``gpu_projection.DeviceLeafProjection``
     independently of it.
+
+    ``rate`` (a ``delivery.RateLimit``, for a fixed dose rate) keeps every iterate
+    deliverable: the weights are held at its minimum or above, and each interval's travel
+    is capped by its segment's weight (``projection.cap_travel``) before the tips are
+    projected, the start included. The set is convex, so line-search trials and averaged
+    iterates stay in it.
     """
     if dose_steps is not None and (search is not None or dose_average is not None):
         raise ValueError("dose steps exclude a line search and dose averaging")
@@ -432,6 +458,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         device_box = DeviceGradientBox(plan.case, on)
         targets, signs = step_targets(plan.n_segments)
     m_t, v_t = np.zeros_like(tips), np.zeros_like(tips)
+    if rate is not None:
+        weights = np.maximum(weights, rate.min_weight)
+        projection.cap_travel(rate.caps(weights))
+        tips = projection(tips)
     m_w, v_w = np.zeros_like(weights), np.zeros_like(weights)
     beta1, beta2, eps = 0.9, 0.999, 1e-12
     log, k, spent = [], 0, 0.0
@@ -520,10 +550,13 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
             v += (1 - beta2) * g * g
         metric = np.sqrt(v_t / (1 - beta2**k)) + eps
         step = (lr(k) if callable(lr) else lr) * scale * decay["tips"]
-        new_tips = projection(tips - step * (m_t / (1 - beta1**k)) / metric, metric)
         step_w = (weight_lr * scale * decay["weights"] * (m_w / (1 - beta1**k))
                   / (np.sqrt(v_w / (1 - beta2**k)) + eps))  # fmt: skip
         new_weights = weights if k <= weight_hold else np.maximum(weights * (1.0 - step_w), 0.0)
+        if rate is not None:  # the tips' caps follow the weights they will be delivered with
+            new_weights = np.maximum(new_weights, rate.min_weight)
+            projection.cap_travel(rate.caps(new_weights))
+        new_tips = projection(tips - step * (m_t / (1 - beta1**k)) / metric, metric)
         if search is None:
             tips, weights = new_tips, new_weights
         else:

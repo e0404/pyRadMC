@@ -8,44 +8,67 @@ seed 1 and the beamlet DAO, each at 0 T and 1.5 T, every plan at D95 = the presc
 on its own dose; the stored matRad class solutions are no plan reference and are left
 out. One DVH per field holds the target and the organs, the structures by colour and the
 methods by line style, with the limits of ``patient_report.py`` marked (the lungs' on
-lungs minus PTV). The apertures, per gantry angle on a polar axis: the open area at the
-isocentre, and the tips of the leaf pair through the isocentre. Both read single-layer
-machines (``mlc``, ``y``) only. ``key=plan`` replaces a default plan name::
+lungs minus PTV). The apertures (``apertures.py``, each plan on its own machine and
+head), per gantry angle on a polar axis: the open area at the isocentre, and the row
+through the isocentre with every layer's leaves in its own colour; and beam's-eye views
+of every layer's leaf banks, the tracking jaws and the target's projection (one gantry
+angle in the overview, ``SNAPSHOTS`` in each plan's own file). ``key=plan`` replaces a
+default plan name::
 
     TG119_OBJECTIVES=1THA210 python abstract_figures.py mc0=arc_dly0_s1 b0=arc_bly0_beamlet_dlg
 """
 
 from __future__ import annotations
 
-import sys
+import argparse
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from case import (
-    LEAF_WIDTH,
-    LIMITS_MINUS_TARGET,
-    OBJECTIVES,
-    OPEN_GAP,
-    RESULTS,
-    TIP_LIMIT,
-    TO_MID,
-    load_case,
+from apertures import (
+    SNAPSHOTS,
+    Aperture,
+    aperture,
+    area_panel,
+    bev_legend,
+    bev_panel,
+    leaf_panel,
+    nearest,
+)
+from case import HEADS, LIMITS_MINUS_TARGET, MACHINES, OBJECTIVES, RESULTS, load_case
+from delivery import (
+    Delivery,
+    delivery_of,
+    delivery_panels,
+    modulation,
+    schedule,
+    segment_mu,
+    sinogram_panels,
 )
 from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
-from patient_figure import map_panel, on_plane, scaled
+from patient_figure import map_panel, on_plane
 from patient_limits_figure import limits_on
 from patient_report import LIMITS, TARGET_HOT, saved_dose
-from report import INK, MUTED, dvh
+from report import INK, dvh
 
 # key prefix, label, line style: the method; the structures carry the colours
 METHODS = (("mc", "MC DAO", "-"), ("b", "beamlet DAO", "--"))
 FIELDS = (("0", "0 T", "0T"), ("15", "1.5 T", "1.5T"))  # key suffix, label, file name part
 LABELS = {m + field: f"{label}, {name}" for field, name, _ in FIELDS
           for m, label, _ in METHODS}  # fmt: skip
-DEFAULT_NAMES = {"mc0": "arc_m0_s1", "b0": "arc_b0_beamlet_dlg", "mc15": "arc_m15_s1",
-                 "b15": "arc_b15_beamlet_dlg"}  # fmt: skip
+# the plan sets: option A (machine y at both fields) and C (the stacked MLC at 0 T, the
+# turned head at 1.5 T), each with its overview's name; its panels go to the "figures" folder
+SETS = {
+    "a": ("abstract_figure", {"mc0": "arc_m0_s1", "b0": "arc_b0_beamlet_dlg",
+                              "mc15": "arc_m15_s1", "b15": "arc_b15_beamlet_dlg"}),
+    "c": ("abstract_figure_c", {"mc0": "arc_c0_s1", "b0": "arc_cb0_beamlet_dlg",
+                                "mc15": "arc_c15_s1", "b15": "arc_cb15_beamlet_dlg"}),
+}  # fmt: skip
+MACHINE_LABELS = {("standard", "mlc"): "x MLC", ("standard", "y"): "x MLC, tracking y jaws",
+                  ("standard", "dual"): "stacked MLC", ("unity", "y"): "turned MLC, x diaphragms",
+                  ("unity", "mlc"): "turned MLC"}  # fmt: skip
 # the reference palette's red, blue, yellow and aqua and ink; deutan red/aqua is 6.9, below
 # the 8 target, so the legend names every structure (and the target's curve is its own shape)
 ORGANS = (("Target", "PTV", "#e34948"), ("Lungs", "lungs", "#2a78d6"),
@@ -56,17 +79,28 @@ VECTOR, IMAGE = ("pdf", "svg"), ("pdf", "png")  # line plots; slices (an image u
 TOP = 1.25  # of the prescription: the top of the DVHs' dose axis (the oesophagus' 73.5 Gy)
 HALF_VIEW = 13.0  # cm either side of the isocentre in the slices: both lungs, cord and heart
 # the dose maps (the person directing's convention): continuous jet, one window for every
-# plan with the prescription at 90 % of it so hot spots read alike, no wash below 10 % of
-# the prescription, isodose lines at 50, 80 and 100 % and the target's goals beyond those
-CUTOFF = 0.10
+# plan with the prescription at 90 % of it so hot spots read alike, no wash below 15 % of
+# the prescription, isodose lines at 30, 50, 80 and 100 % and the target's goals beyond
+# those, each in its level's colour on the wash (the person directing, 2026-11-08)
+CMAP = "jet"
+WASH_ALPHA = 0.6  # a lighter wash than the other figures' 0.85: the coloured lines stand out
+CUTOFF = 0.15  # the person directing: 10 % still showed too much low-dose bath
 PRESCRIPTION_AT = 0.9
-ISODOSES = (50.0, 80.0, 100.0)
-RING = TIP_LIMIT / TO_MID + 1.0  # cm: the leaf plot's radius of the central axis
+ISODOSES = (30.0, 50.0, 80.0, 100.0)
+BEV_GANTRY = 90.0  # the overview's beam's-eye views: the lateral beam (nearest)
 
 
 def isodose_levels(rx: float) -> list[float]:
     """Return the isodose lines in percent of ``rx``: ``ISODOSES`` and the target's hot limit."""
     return sorted({*ISODOSES, round(100.0 * TARGET_HOT[0] / rx, 1)})
+
+
+def isodose_colours(rx: float) -> list[tuple[float, ...]]:
+    """Return each isodose line's colour: its level's on the wash (``CMAP``, ``colour_window``)."""
+    from matplotlib import colormaps
+
+    low, top = colour_window(rx)
+    return [colormaps[CMAP]((p * rx / 100.0 - low) / (top - low)) for p in isodose_levels(rx)]
 
 
 def colour_window(rx: float) -> tuple[float, float]:
@@ -77,16 +111,6 @@ def colour_window(rx: float) -> tuple[float, float]:
 def wash(dose: np.ndarray, rx: float, patient: np.ndarray) -> np.ndarray:
     """Return ``dose`` where it is washed: in the patient and from ``CUTOFF`` of ``rx``."""
     return np.where(patient & (dose >= CUTOFF * rx), dose, np.nan)
-
-
-def open_area(tips: np.ndarray) -> np.ndarray:
-    """Return each segment's open area at the isocentre (cm^2) from mid-plane ``tips``.
-
-    A pair closer than ``OPEN_GAP`` is shut, as the tracking jaws read it; every open row
-    lies inside the jaws, which clear the opening's bounding box.
-    """
-    gap = tips[..., 1] - tips[..., 0]
-    return np.where(gap > OPEN_GAP, gap, 0.0).sum(axis=-1) / TO_MID * LEAF_WIDTH
 
 
 def _organs(case) -> list[tuple[str, str, str, np.ndarray]]:
@@ -111,12 +135,14 @@ def slice_panel(ax, case, dose: np.ndarray, title: str):
     rx = case.prescription
     patient = np.any(list(case.structures.values()), axis=0)  # air's dose is noise (1/density)
     vmin, vmax = colour_window(rx)
-    im = map_panel(ax, case, wash(dose, rx, patient), title, cmap="jet", vmin=vmin, vmax=vmax)
+    im = map_panel(ax, case, wash(dose, rx, patient), title, cmap=CMAP, vmin=vmin, vmax=vmax,
+                   alpha=WASH_ALPHA)  # fmt: skip
     cut, _, xc, yc = on_plane(case, dose, "axial")
     inside = on_plane(case, patient, "axial")[0]
     lines = ax.contour(xc, yc, np.where(inside, cut, 0.0) * 100.0 / rx,
-                       levels=isodose_levels(rx), colors=INK, linewidths=0.7)  # fmt: skip
-    ax.clabel(lines, fmt="%g%%", fontsize=6, inline_spacing=2)
+                       levels=isodose_levels(rx), colors=isodose_colours(rx),
+                       linewidths=1.0)  # fmt: skip
+    ax.clabel(lines, fmt="%g%%", fontsize=6, inline_spacing=2, colors=INK)
     ax.set_xlim(max(case.iso[0] - HALF_VIEW, 0.0), min(case.iso[0] + HALF_VIEW, xc[-1] + xc[0]))
     return im
 
@@ -124,6 +150,7 @@ def slice_panel(ax, case, dose: np.ndarray, title: str):
 def colour_bar(fig, im, rx: float, **where) -> None:
     """Add the dose scale with the prescription marked, at ``PRESCRIPTION_AT`` of it."""
     bar = fig.colorbar(im, label="dose (Gy)", **where)
+    bar.solids.set_alpha(1.0)  # opaque, as the isodose lines are, not as light as the wash
     bar.ax.axhline(rx, color=INK, lw=1.2)
 
 
@@ -155,68 +182,19 @@ def dvh_panel(ax, case, plans: list[tuple[np.ndarray, str, str]], title: str) ->
               frameon=False)  # fmt: skip
 
 
-def _around(angles: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return gantry radians and values, closed on the first angle if the arc goes round."""
-    theta, values = np.radians(angles), np.asarray(values)
-    step = np.min(np.diff(angles)) if len(angles) > 1 else 360.0
-    if angles[-1] - angles[0] + step >= 360.0 - 1e-6:
-        theta, values = np.append(theta, theta[0] + 2.0 * np.pi), np.append(values, values[0])
-    return theta, values
-
-
-def _gantry(ax, title: str) -> None:
-    """Set a polar axis to gantry angles: 0 at the top, clockwise."""
-    ax.set_theta_zero_location("N"), ax.set_theta_direction(-1)
-    ax.set_title(title, fontsize=10, color=INK, pad=14)
-    ax.tick_params(labelsize=7, colors=INK)
-    ax.grid(alpha=0.3, lw=0.5)
-
-
-def area_panel(ax, apertures: list[tuple[np.ndarray, np.ndarray, str, str]], title: str) -> None:
-    """Draw each plan's open area (cm^2) per gantry angle; ``(angles, tips, label, style)``."""
-    for angles, tips, label, style in apertures:
-        area = open_area(tips)
-        ax.plot(*_around(angles, area), color=INK, ls=style, lw=1.4,
-                label=f"{label}, mean {area.mean():.0f} cm²")  # fmt: skip
-    ax.set_ylim(0.0, None)
-    ax.yaxis.set_major_locator(plt.MaxNLocator(3))
-    ax.set_rlabel_position(202.5)  # the lower left, where the labels cross the fewest curves
-    _gantry(ax, title)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), fontsize=7, frameon=False)
-
-
-def leaf_panel(ax, apertures: list[tuple[np.ndarray, np.ndarray, str, str]], title: str) -> None:
-    """Draw the tips of the leaf pair through the isocentre around a ring at the axis.
-
-    Radius ``RING`` is the central axis; inward is the negative tip, outward the positive,
-    in cm at the isocentre. The opening is shaded, darker where the plans agree.
-    """
-    for angles, tips, label, style in apertures:
-        row = tips[:, tips.shape[1] // 2] / TO_MID
-        theta, lo = _around(angles, RING + row[:, 0])
-        hi = _around(angles, RING + row[:, 1])[1]
-        ax.fill_between(theta, lo, hi, color=INK, alpha=0.15, lw=0)
-        ax.plot(theta, lo, color=INK, ls=style, lw=1.2, label=label)
-        ax.plot(theta, hi, color=INK, ls=style, lw=1.2)
-    ax.plot(np.linspace(0.0, 2.0 * np.pi, 361), np.full(361, RING), color=MUTED, lw=0.7, ls=":")
-    reach = np.floor(RING - 1.0)
-    ticks = np.array([-reach, 0.0, reach])
-    ax.set_yticks(RING + ticks, [f"{t:+g} cm" if t else "axis" for t in ticks])
-    ax.set_ylim(0.0, 2.0 * RING)
-    ax.set_rlabel_position(202.5)
-    _gantry(ax, title)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06), fontsize=7, frameon=False)
-
-
-def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarray, np.ndarray]],
-         title: str, out: Path) -> list[Path]:  # fmt: skip
+def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, Aperture], title: str,
+         out: Path,
+         deliveries: dict[str, tuple[dict, Delivery]] | None = None) -> list[Path]:  # fmt: skip
     """Draw the overview ``out`` (and its PDF) and every panel alone; return the files.
 
-    ``doses`` and ``apertures`` (``(angles, tips)``) are keyed ``mc0``, ``b0``, ``mc15``,
-    ``b15``; a missing key leaves its panels out.
+    ``doses``, ``apertures`` and ``deliveries`` (``delivery.schedule``'s and the machine's
+    limits) are keyed ``mc0``, ``b0``, ``mc15``, ``b15``; a missing key leaves its panels
+    out. The panels go to the folder named for ``out`` (``abstract_figure_c``:
+    ``abstract_figures_c``); with ``deliveries``, also a delivery estimate per field, a
+    sinogram per plan and ``metrics.csv``.
     """
     rx = case.prescription
-    folder = Path(out).parent / PANELS
+    folder = Path(out).parent / Path(out).stem.replace("abstract_figure", PANELS)
     folder.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
@@ -228,10 +206,10 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
 
     def panels(field: str, name: str):
         plans = _methods(field, doses)
-        shapes = [(*apertures[key], lab, style) for key, lab, style in _methods(field, apertures)]
+        shapes = [(apertures[key], lab, style) for key, lab, style in _methods(field, apertures)]
         return ([(doses[key], lab, style) for key, lab, style in plans], shapes,
                 (f"DVH, {name}", f"open area at the isocentre (cm²), {name}",
-                 f"leaf pair through the isocentre, {name}"))  # fmt: skip
+                 f"row through the isocentre, {name}"))  # fmt: skip
 
     with plt.rc_context({"pdf.fonttype": 42, "svg.fonttype": "none"}):  # editable text
         for key, dose in doses.items():
@@ -250,12 +228,34 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
                     fig = plt.figure(figsize=(4.6, 5.0))
                     draw_panel(fig.add_subplot(projection="polar"), shapes, heading)
                     save(fig, f"{kind}_{part}", VECTOR)
+        for key, ap in apertures.items():
+            fig, axes = plt.subplots(1, len(SNAPSHOTS), figsize=(3.6 * len(SNAPSHOTS), 4.0))
+            for ax, gantry in zip(axes, SNAPSHOTS, strict=True):
+                bev_panel(ax, case, ap, nearest(ap.angles, gantry), LABELS[key])
+            bev_legend(axes[len(SNAPSHOTS) // 2 - 1], [(ap, LABELS[key], "-")])
+            save(fig, f"bev_{key}", VECTOR)
+        for field, _, part in FIELDS if deliveries else ():
+            shown = [(deliveries[key][0], lab, style) for key, lab, style in
+                     _methods(field, deliveries)]  # fmt: skip
+            if shown:
+                machine = next(deliveries[k][1] for k, *_ in _methods(field, deliveries))
+                fig, axes = plt.subplots(4, 1, figsize=(7.5, 8.0), sharex=True)
+                delivery_panels(axes, shown, machine)
+                save(fig, f"delivery_{part}", VECTOR)
+        for key, (plan, machine) in (deliveries or {}).items():
+            n = len(apertures[key].edges) + (2 if len(apertures[key].edges) > 1 else 1)
+            fig, axes = plt.subplots(n, 1, figsize=(7.5, 2.0 * n + 0.6), sharex=True)
+            sinogram_panels(axes, apertures[key], plan, f"{LABELS[key]}: leaf sinograms",
+                            machine.leaf_speed)  # fmt: skip
+            save(fig, f"sinogram_{key}", IMAGE)
+        if deliveries:
+            written.append(write_metrics(folder / "metrics.csv", apertures, deliveries))
 
         # the overview: 0 T in the left half, 1.5 T in the right, the same panels per row
-        fig = plt.figure(figsize=(18.0, 14.0))
-        grid = GridSpec(3, 5, figure=fig, width_ratios=[1.0] * 4 + [0.04],
-                        height_ratios=[0.8, 0.9, 1.0], left=0.04, right=0.96, top=0.93,
-                        bottom=0.05, hspace=0.3, wspace=0.28)  # fmt: skip
+        fig = plt.figure(figsize=(18.0, 18.0))
+        grid = GridSpec(4, 5, figure=fig, width_ratios=[1.0] * 4 + [0.04],
+                        height_ratios=[0.8, 0.9, 1.0, 0.8], left=0.04, right=0.96, top=0.945,
+                        bottom=0.05, hspace=0.32, wspace=0.28)  # fmt: skip
         fig.suptitle(title, color=INK, x=0.04, ha="left", fontsize=13)
         im = None
         for column, key in enumerate(LABELS):
@@ -275,6 +275,14 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
             for offset, draw_panel in enumerate((area_panel, leaf_panel) if shapes else ()):
                 ax = fig.add_subplot(grid[2, 2 * half + offset], projection="polar")
                 draw_panel(ax, shapes, titles[1 + offset])
+        shown = [(ap, LABELS[key], "-") for key, ap in apertures.items()]
+        for column, key in enumerate(LABELS):  # one gantry angle of every plan
+            if key in apertures:
+                ap = apertures[key]
+                ax = fig.add_subplot(grid[3, column])
+                bev_panel(ax, case, ap, nearest(ap.angles, BEV_GANTRY), LABELS[key])
+        if shown:
+            bev_legend(ax, shown)
         out = Path(out)
         for form in ("png", "pdf"):
             fig.savefig(out.with_suffix(f".{form}"), dpi=150 if form == "png" else 300)
@@ -283,28 +291,62 @@ def draw(case, doses: dict[str, np.ndarray], apertures: dict[str, tuple[np.ndarr
     return written
 
 
+def write_metrics(path: Path, apertures: dict[str, Aperture],
+                  deliveries: dict[str, tuple[dict, Delivery]]) -> Path:  # fmt: skip
+    """Write each plan's MU, delivery estimate and aperture metrics to ``path`` (CSV)."""
+    columns = ("plan", "machine", "MU per fraction", "delivery (min)", "undeliverable sectors",
+               "mean open area (cm2)", "leaf travel (cm)", "small openings", "MCS")  # fmt: skip
+    lines = [",".join(columns)]
+    for key, (plan, machine) in deliveries.items():
+        m = modulation(apertures[key], plan["mu"])
+        lines.append(",".join([LABELS[key], machine.name, f"{plan['mu'].sum():.0f}",
+                               f"{plan['total'] / 60.0:.2f}", str(int((~plan["feasible"]).sum())),
+                               f"{m['mean_area']:.1f}", f"{m['leaf_travel']:.0f}",
+                               f"{m['small_openings']:.3f}", f"{m['mcs']:.3f}"]))  # fmt: skip
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def main() -> None:
-    """Draw the patient's abstract plans that exist, ``key=plan`` overriding a default."""
-    names = dict(DEFAULT_NAMES)
-    for arg in sys.argv[1:]:
+    """Draw the patient's plans of a set that exist, ``key=plan`` overriding a default."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--set", choices=tuple(SETS), default="a", help="the plan set")
+    parser.add_argument("plans", nargs="*", help="key=plan replacing a default plan name")
+    args = parser.parse_args()
+    stem, names = SETS[args.set][0], dict(SETS[args.set][1])
+    for arg in args.plans:
         key, _, name = arg.partition("=")
         if key not in names:
             raise SystemExit(f"unknown plan {key!r}: one of {', '.join(names)}")
         names[key] = name
     case = load_case()
-    doses, apertures = {}, {}
+    doses, apertures, machines, deliveries = {}, {}, {}, {}
     for key, name in names.items():
         if not (RESULTS / f"{name}.npz").exists():
             print(f"no {name}: {key} left out")
             continue
-        doses[key] = scaled(case, saved_dose(name, case))
+        raw = saved_dose(name, case)
+        normalization = case.prescription / np.percentile(raw[case.structures[case.target]], 5)
+        doses[key] = raw * normalization  # as patient_figure.scaled
+        with open(RESULTS / f"{name}.json") as f:
+            info = json.load(f)
+        head, machine = info.get("head", "standard"), MACHINES[info.get("machine", "mlc")]
+        machines[key] = MACHINE_LABELS.get((head, machine.name), f"{machine.name} ({head})")
         with np.load(RESULTS / f"{name}.npz") as saved:
-            apertures[key] = (saved["angles"], saved["final_tips"])
+            angles, tips, weights = saved["angles"], saved["final_tips"], saved["final_weights"]
+        collimator, width = HEADS[head]
+        apertures[key] = aperture(machine, angles, tips, width, collimator)
+        limits = delivery_of(head, machine.name)
+        mu = segment_mu(weights, normalization, info.get("beam", "6x"))
+        deliveries[key] = (schedule(apertures[key], mu, limits), limits)
     cc = case.structures[case.target].sum() * np.prod(case.grid.spacing)
     title = f"{OBJECTIVES}: target {cc:.0f} cc, plans at D95 = {case.prescription:.0f} Gy"
-    out = RESULTS / "abstract_figure.png"
-    files = draw(case, doses, apertures, title, out)
-    print(f"wrote {out} (and .pdf), {len(files) - 2} panel files in {out.parent / PANELS}")
+    for field, name, _ in FIELDS:
+        label = machines.get("mc" + field, machines.get("b" + field))
+        title += f"; {name}: {label}" if label else ""
+    out = RESULTS / f"{stem}.png"
+    files = draw(case, doses, apertures, title, out, deliveries)
+    print(f"wrote {out} (and .pdf), {len(files) - 2} panel files in {files[0].parent}")
 
 
 if __name__ == "__main__":

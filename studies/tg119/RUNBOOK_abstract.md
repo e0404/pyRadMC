@@ -92,6 +92,25 @@ python tune.py --objectives try.json        # a candidate; about a minute per ro
 python tune.py --objectives try.json --save # keeps it as objectives/<patient>.json
 ```
 
+A candidate is `{"objectives": [rows]}`. A squared row is `[structure, kind, dose_Gy,
+priority]` (`SquaredDeviation`, `SquaredOverdosing`, `SquaredUnderdosing`); a DVH row
+has the volume in percent before the priority, `[structure, kind, dose_Gy, volume_%,
+priority]`, as pyRadPlan's `MaxDVH(d, v_max)` / `MinDVH(d, v_min)`:
+
+```json
+{"objectives": [["Target", "MinDVH", 60, 95, 5000],
+                ["Target", "SquaredOverdosing", 63, 2000],
+                ["Lungs", "MaxDVH", 20, 30, 300]]}
+```
+
+`["Lungs", "MaxDVH", 20, 30, 300]` asks for V20 <= 30 %: it penalizes, squared, the lung
+voxels between 20 Gy and the lungs' 70th-percentile dose, so it stops once at most the
+hottest 30 % lie above 20 Gy. `MinDVH` mirrors it for coverage: `["Target", "MinDVH", 60,
+95, 5000]` penalizes target voxels between the 5th-percentile dose and 60 Gy (V60 >= 95 %).
+They are matRad's DVH objectives (pyRadPlan's classes): not convex, and the voxels beyond
+the quantile are left alone, so pair a `MaxDVH` with a squared overdose of the same organ
+if its hot spots matter. Both run on the host and on the device (FMO and DAO loop).
+
 Each round prints each objective's share of the loss, the limit table (stored matRad
 plan beside the FMO), and writes `results/<patient>/tune_dvh.png`. The FMO has no
 leaves: it shows what the objectives ask for, and an arc delivers less. Aim for the
@@ -153,6 +172,22 @@ heart and lungs contoured); fields from `case.SYNTHRAD_FIELDS`.
 The lungs' limits are read on **lungs minus PTV** (`case.limit_organs`; the report labels
 them `Lungs-PTV`); the objectives already were (overlapping voxels belong to the target).
 
+## Option C: other collimator heads (not yet released for production)
+
+The same patients, objectives and settings on two other generic heads, run only when the
+person directing releases them: 0 T on the stacked MLC (`dual`, Ethos-like: two 1 cm
+layers half a leaf apart), 1.5 T on the turned head (`TG119_HEAD=unity`, Unity-like:
+0.72 cm leaves travelling along the gantry axis, the field's direction, with tracking x
+diaphragms). `bash abstract_c_plans.sh <patient>` and `bash abstract_c_score.sh <patient>`
+write `abstract_c_plans.log`, `abstract_c_scores.log`, `abstract_c_report.txt` and
+`abstract_figure_c.png` with `abstract_figures_c/` (the stacked layers in orange and
+violet, beam's-eye views of every plan); `bash abstract_c_reference.sh` is the 1THA210
+reference next to option A's (`results/1THA210/reference_c.log`). The beamlet DAO on the stacked MLC
+optimizes both layers' leaves with each layer's own DLG and transmission
+(`results/mlc_calibration_dual.json`); the turned head has its own calibration
+(`results/mlc_calibration_unity.json`). Both files come from `calibrate_mlc.py`
+(`--machine dual`; `TG119_HEAD=unity`) and must exist before the beamlet runs.
+
 ## Open decisions (ask the person directing; defaults in brackets)
 
 1. **1.5 T objectives** [the 0 T tuned set, so the field is the only change].
@@ -166,7 +201,7 @@ not a criterion.
 
 - `rescore.py` refuses a plan whose field or objectives differ from the patient's
   current ones: plans made before a field-table or objective-file change cannot be
-  rescored, on purpose.
+  rescored, on purpose. Likewise a plan of another head (`TG119_HEAD`).
 - In-run losses (`--evaluate`) and 1M scores are noise-dominated; on 1THA210 the
   baseline's 1M recalculation read twice its true loss.
 - A GPU timing is only valid with the clocks line unthrottled (`0x0` or `0x1`); a

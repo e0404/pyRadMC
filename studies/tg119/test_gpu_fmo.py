@@ -84,6 +84,30 @@ def _case(n_vox: int) -> Case:
                 prescription=60.0)  # fmt: skip
 
 
+def test_device_fmo_takes_dvh_rows(device):
+    """MinDVH / MaxDVH rows run on the device; the loss it reports is the host's at its x.
+
+    The DVH objectives are not convex, so the two solvers' paths are not compared; what
+    is checked is that the device objective inside the FMO is ``Case.objective``.
+    """
+    from gpu_fmo import fmo_device
+
+    rng = np.random.default_rng(3)
+    dij = _dij(rng, density=0.2)
+    case = _case(dij.shape[0])
+    spec = (("Target", "MinDVH", 60.0, 95.0, 5000.0),
+            ("Target", "MaxDVH", 64.0, 5.0, 2000.0),
+            ("Organ", "MaxDVH", 10.0, 30.0, 300.0),
+            ("BODY", "SquaredOverdosing", 30.0, 100.0))  # fmt: skip
+    case.objectives = objective_terms(spec, case.structures)
+    on = fmo_device(case, dij, device, max_iter=30)
+    host_loss, _ = case.objective((dij.astype(np.float64) @ on.x).reshape(case.grid.shape))
+    assert on.fun == pytest.approx(host_loss, rel=1e-9)
+    n = dij.shape[1]
+    x0 = np.full(n, case.prescription / (dij.astype(np.float64) @ np.ones(n))[100:200].mean())
+    assert on.fun < case.objective((dij.astype(np.float64) @ x0).reshape(case.grid.shape))[0]
+
+
 def test_device_fmo_reaches_the_host_fmos_optimum(device):
     """Same start, bounds and solver as ``fmo.fmo``: the same convex optimum."""
     import fmo

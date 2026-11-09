@@ -84,9 +84,9 @@ def beamlet_dij(engine, source, n_per_beamlet: int, seed: int) -> tuple[sp.csc_m
                          correlated=False)  # fmt: skip
     wall = time.perf_counter() - t0
     unit = BIXEL * (LEAF_EDGES[1] - LEAF_EDGES[0]) / TO_MID * DOSE_UNIT  # x bixel area
-    dij = sp.csc_matrix(
-        (dij.dose * unit, dij.indices, dij.indptr), shape=(dij.n_voxels, dij.n_beamlets)
-    )
+    dose = dij.dose
+    dose *= unit  # in place: a second copy of every nonzero failed once (2.4 GiB, 1THA232)
+    dij = sp.csc_matrix((dose, dij.indices, dij.indptr), shape=(dij.n_voxels, dij.n_beamlets))
     return dij, wall
 
 

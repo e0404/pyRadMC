@@ -26,7 +26,14 @@ import argparse
 import json
 
 import numpy as np
-from case import MACHINES, check_collimator_field, check_objective_spec, load_case
+from case import (
+    MACHINES,
+    beam_spectrum,
+    check_collimator_field,
+    check_objective_spec,
+    load_case,
+    xs_energy_limit,
+)
 from plan import SegmentPlan
 from run import RESULTS, metrics
 
@@ -55,12 +62,11 @@ def main() -> None:
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
     from pyradmc.geometry.field import MagneticField
-    from pyradmc.geometry.spectrum import ali_rogers_mv
 
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
-        e_max=7.0,
+        e_max=xs_energy_limit(),
     )
     setups = {}
 
@@ -77,7 +83,7 @@ def main() -> None:
             setups[field, air_margin] = (case, xs, engine)
         return setups[field, air_margin]
 
-    spectrum = ali_rogers_mv("varian-6mv")
+    spectrum = beam_spectrum()
     arms = tuple(STAGES) if args.arm == "all" else (args.arm,)
     for setting, arm in [(s, a) for s in args.settings for a in arms]:
         suffix, stages = STAGES[arm]

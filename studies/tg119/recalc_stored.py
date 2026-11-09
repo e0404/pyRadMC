@@ -21,10 +21,12 @@ from case import (
     RESULTS,
     SYNTHRAD_ROOT,
     TIP_LIMIT,
+    beam_spectrum,
     load_case,
     make_fan,
     make_stack,
     synthrad_stored_dose,
+    xs_energy_limit,
 )
 
 from pyradmc.geometry.segments import SegmentedFanSource
@@ -74,13 +76,12 @@ def main() -> None:
     from pyradmc.data.tabulated.build import download_library
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
-    from pyradmc.geometry.spectrum import ali_rogers_mv
 
     case = load_case()
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
-        e_max=7.0,
+        e_max=xs_energy_limit(),
     )
     xs = TabulatedCrossSections(data, geometry_densities=case.grid.max_density_by_material())
     engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0", exterior_air=None)
@@ -91,7 +92,7 @@ def main() -> None:
     bixels = stored_bixels(np.atleast_1d(saved["stf"]))
     print(f"{len(bixels)} bixels, |u| <= {np.abs(bixels[:, 1]).max():.2f}, "
           f"|v| <= {np.abs(bixels[:, 2]).max():.2f} cm", flush=True)  # fmt: skip
-    fans = source(case, xs, ali_rogers_mv("varian-6mv"), bixels, width)
+    fans = source(case, xs, beam_spectrum(), bixels, width)
     stored = synthrad_stored_dose(OBJECTIVES)
     target = case.structures[case.target]
     results = {}

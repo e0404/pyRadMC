@@ -10,7 +10,7 @@ z (so the body objective averages over the cropped body).
 ``TG119_OBJECTIVES`` (environment) picks the objectives every script of the study uses:
 ``matrad`` (default, the bundled ones above) or a set of ``OBJECTIVE_SETS``; a non-default
 set keeps its results in ``results/<set>/`` (``RESULTS``), the MLC calibration stays in
-``results/`` (``CALIBRATION``).
+``results/`` (``calibration_path``). ``TG119_HEAD`` picks the collimator head (``HEADS``).
 
 Machine: a 6 MV focal-spot fan (SAD 100 cm) through a tungsten MLC of ``N_PAIRS`` 5 mm
 leaf pairs (at the isocentre), no jaws; the fan is the MLC's field, ``FIELD_U`` along the
@@ -19,7 +19,8 @@ fixed field collimator. Leaves travel ``OVERTRAVEL`` beyond the fan's edge, wher
 pairs are parked: a closed pair's rounded tips leak a narrow stripe (up to ~20 % of the
 open dose), which stays out of the field there. ``MACHINES`` names the other collimator
 layouts (tracking jaws, staggered double-layer MLC): generic geometries with this
-tungsten and this fan, not models of a clinical head. The gantry
+tungsten and this fan, not models of a clinical head. The Unity-like head
+(``TG119_HEAD=unity``) turns the collimator 90 deg, with 0.72 cm leaves. The gantry
 rotates about the CT z axis through the target's centre of mass; gantry 0 enters
 anteriorly (from -y), 90 from the patient's left (+x).
 """
@@ -46,7 +47,54 @@ from pyradmc.scoring.grid import ScoringGrid
 SAD = 100.0  # focal spot to isocentre (cm)
 MLC_Z = (50.0, 56.0)  # tungsten slab, distance from the focal spot (cm)
 TO_MID = 0.5 * sum(MLC_Z) / SAD  # isocentre plane -> MLC mid-plane scaling
-LEAF_WIDTH = 0.5  # at the isocentre (cm)
+# The head every script of a process plans on (``TG119_HEAD``, environment): its collimator
+# angle (deg) and leaf width at the isocentre (cm). "unity" is a generic Unity-like head,
+# not a model of the clinical one: the collimator turned 90 deg, so the leaves travel along
+# the gantry axis (a 1.5 T field's direction) and machine "y"'s tracking jaws are its
+# diaphragms; its field is the patient's turned with it (``collimator_field``).
+HEADS = {"standard": (0.0, 0.5), "unity": (90.0, 0.72)}
+HEAD = os.environ.get("TG119_HEAD", "standard")
+COLLIMATOR, LEAF_WIDTH = HEADS[HEAD]
+# The beam every script of a process plans with (``TG119_BEAM``, environment), as Ali-Rogers
+# parameters: "6x" the Varian 6 MV fit with its flattening filter (option A); "6x-fff" that
+# fit with the filter removed, as commissioned against Halcyon depth doses in
+# examples/commissioning_vsm_example.py (C2 = 3.25; TPR20,10 0.625 here, 0.620 measured on
+# a Halcyon); "7x-fff" a Unity-like beam: the Elekta 6 MV fit's target terms at the 7.4 MeV
+# electron energy of a Unity MC model (Friedel et al. 2019), its aluminium-equivalent
+# filtration (head and cryostat, which harden the FFF beam) fitted so that TPR20,10 is
+# Unity's 0.705 (Powers et al. 2022): C2 = 6.5 reads 0.7048 (beam_reference.py; removing
+# a flattening filter instead would need a 11 MeV endpoint). Both FFF beams keep a flat
+# fan: the off-axis fall-off is not modelled (the same in both arms).
+BEAM = os.environ.get("TG119_BEAM", "6x")
+UNITY_BEAM = (7.4, 6.5)  # 7x-fff's endpoint (MeV) and filtration C2 (see above)
+
+
+def beam_parameters(name: str):
+    """Return the Ali-Rogers parameters of a ``TG119_BEAM`` name."""
+    from pyradmc.geometry.spectrum import ALI_ROGERS_BEAMS
+
+    if name == "6x":
+        return ALI_ROGERS_BEAMS["varian-6mv"]
+    if name == "6x-fff":
+        return ALI_ROGERS_BEAMS["varian-6mv"]._replace(c2=3.25)
+    if name == "7x-fff":
+        flat = ALI_ROGERS_BEAMS["elekta-6mv"]
+        return flat._replace(e_e=UNITY_BEAM[0], c2=UNITY_BEAM[1])
+    raise ValueError(f"unknown beam {name!r}: 6x, 6x-fff or 7x-fff")
+
+
+def beam_spectrum(name: str = BEAM):
+    """Return the photon spectrum of a ``TG119_BEAM`` name."""
+    from pyradmc.geometry.spectrum import ali_rogers_mv
+
+    return ali_rogers_mv(beam_parameters(name))
+
+
+def xs_energy_limit(name: str = BEAM) -> float:
+    """Return the cross-section tables' top energy (MeV): 7, or above a harder beam's endpoint."""
+    return float(max(7.0, np.ceil(beam_spectrum(name).max_energy)))
+
+
 BIXEL = 0.5  # fluence-map bixel along the leaf travel, at the isocentre (cm)
 OBJECTIVES = os.environ.get("TG119_OBJECTIVES", "matrad")
 DEFAULT_FIELD = (12.0, 11.0)  # leaf travel x gantry axis, at the isocentre (cm)
@@ -90,9 +138,17 @@ def field_size(half_u: float, half_v: float, margin: float = FIELD_MARGIN) -> tu
     return float(u), float(v)
 
 
-def collimator_field(name: str) -> tuple[float, float]:
-    """Return the field of the named case: its ``SYNTHRAD_FIELDS`` entry or the default."""
-    return SYNTHRAD_FIELDS.get(name, DEFAULT_FIELD)
+def collimator_field(name: str, head: str = HEAD) -> tuple[float, float]:
+    """Return the field of the named case: its ``SYNTHRAD_FIELDS`` entry or the default.
+
+    A turned head swaps the entry's axes: the leaves travel over its gantry-axis extent,
+    and its rotation-plane extent is rounded up to the head's whole leaves.
+    """
+    u, v = SYNTHRAD_FIELDS.get(name, DEFAULT_FIELD)
+    collimator, width = HEADS[head]
+    if not collimator:
+        return u, v
+    return v, float(width * np.ceil(u / width - 1e-9))
 
 
 FIELD_U, FIELD_V = collimator_field(OBJECTIVES)
@@ -108,8 +164,9 @@ PRESCRIPTION = 50.0  # Gy, the target objective's reference
 JAW_MARGIN = 0.5  # tracking jaws clear the opening by this, at the isocentre (cm): one row
 OPEN_GAP = 0.01  # mid-plane cm; a pair closer than this counts as closed when tracking
 
-# (structure, pyRadPlan objective class, its dose parameter (Gy), priority); "matrad" is
-# the bundled set as pyRadPlan builds it
+# (structure, pyRadPlan objective class, its dose parameter (Gy), priority), a DVH class
+# with its volume (%) before the priority (OBJECTIVE_PARAMETERS); "matrad" is the bundled
+# set as pyRadPlan builds it
 OBJECTIVE_SETS = {
     "matrad": None,
     # tuned on a 9-beam FMO so TG-119's C-shape goals hold at D95 = 50 Gy (study notes)
@@ -142,24 +199,72 @@ def synthrad_objectives(target_overdose: float | None, base: tuple = SYNTHRAD_OB
     if target_overdose is None:
         return base
     overdose = ("Target", "SquaredOverdosing")
-    return tuple((s, kind, dose, target_overdose if (s, kind) == overdose else priority)
-                 for s, kind, dose, priority in base)  # fmt: skip
+    return tuple((*row[:-1], target_overdose) if tuple(row[:2]) == overdose else row
+                 for row in base)  # fmt: skip
+
+
+# An objective row is ``(structure, kind, *parameters, priority)``, its parameters those of
+# the kind's pyRadPlan class in constructor order (Gy, and percent of the structure's
+# volume): four fields for the squared kinds, five for the DVH kinds, e.g.
+# ``("Lungs", "MaxDVH", 20.0, 30.0, 300.0)``: at most 30 % of the lungs above 20 Gy.
+# pyRadPlan's definitions (optimization/objectives/_max_dvh.py, _min_dvh.py, matRad's):
+# with q the dose quantile at 1 - v / 100 (linear interpolation of the sorted doses),
+# MaxDVH penalizes (d - d_ref)^2 on the voxels in [d_ref, q], MinDVH on those in
+# [q, d_ref]; summed, over the structure's voxel count, times the priority.
+OBJECTIVE_PARAMETERS = {
+    "SquaredDeviation": ("d_ref",),
+    "SquaredOverdosing": ("d_max",),
+    "SquaredUnderdosing": ("d_min",),
+    "MaxDVH": ("d", "v_max"),
+    "MinDVH": ("d", "v_min"),
+}
+VOLUME_PARAMETERS = ("v_max", "v_min")  # percent, 0 to 100
+SQUARED_KINDS = tuple(k for k, v in OBJECTIVE_PARAMETERS.items() if len(v) == 1)
+DVH_KINDS = tuple(k for k, v in OBJECTIVE_PARAMETERS.items() if len(v) == 2)
+
+
+def check_objective_row(row) -> None:
+    """Raise ``ValueError`` unless ``row`` is a known kind with that kind's field count.
+
+    A volume must lie in 0 to 100 % (pyRadPlan's own bound, checked before any run).
+    """
+    known = len(row) > 1 and isinstance(row[1], str)  # a list from JSON is no kind's name
+    names = OBJECTIVE_PARAMETERS.get(row[1]) if known else None
+    if names is None or len(row) != len(names) + 3:
+        raise ValueError(f"objective row {list(row)}: [structure, kind, dose, priority] for a "
+                         f"kind of {SQUARED_KINDS}, [structure, kind, dose, volume %, priority] "
+                         f"for {DVH_KINDS}")  # fmt: skip
+    for name, value in zip(names, row[2:-1], strict=True):
+        if name in VOLUME_PARAMETERS and not 0.0 <= float(value) <= 100.0:
+            raise ValueError(f"objective row {list(row)}: volume {value} outside 0 to 100 %")
+
+
+def objective_object(row):
+    """Build the pyRadPlan objective of one row (``OBJECTIVE_PARAMETERS``), checked first."""
+    from pyRadPlan.optimization import objectives as module
+
+    check_objective_row(row)
+    kind, values, priority = row[1], row[2:-1], row[-1]
+    names = OBJECTIVE_PARAMETERS[kind]
+    return getattr(module, kind)(**dict(zip(names, values, strict=True)), priority=priority)
 
 
 SYNTHRAD_TARGET_OVERDOSE = os.environ.get("TG119_TARGET_OVERDOSE_PRIORITY")
 # a patient's tuned objectives (``tune.py --save``): ``{"objectives": [[structure, kind,
-# dose, priority], ...]}`` in ``objectives/<patient>.json``, replacing SYNTHRAD_OBJECTIVES
+# dose, priority], [structure, "MaxDVH", dose, volume %, priority], ...]}`` (rows as in
+# OBJECTIVE_PARAMETERS) in ``objectives/<patient>.json``, replacing SYNTHRAD_OBJECTIVES
 OBJECTIVE_DIR = Path(__file__).parent / "objectives"
 # "0": ignore the tuned files (the reference run's class solution, whatever is tuned)
 USE_TUNED_OBJECTIVES = os.environ.get("TG119_TUNED_OBJECTIVES", "1") != "0"
 
 
 def objective_spec(name: str, tuned: bool = True) -> tuple | None:
-    """Return the ``(structure, kind, dose, priority)`` rows of a case's objectives.
+    """Return the objective rows of a case (``OBJECTIVE_PARAMETERS``), as tuples.
 
-    A patient's tuned file if there is one (``tuned``) or the class solution, with the
-    target overdose priority of ``TG119_TARGET_OVERDOSE_PRIORITY`` if set; a TG-119 set of
-    ``OBJECTIVE_SETS`` (``None``: pyRadPlan's bundled ones).
+    Rows are ``(structure, kind, dose, priority)``, a DVH kind's ``(structure, kind, dose,
+    volume %, priority)``. A patient's tuned file if there is one (``tuned``) or the class
+    solution, with the target overdose priority of ``TG119_TARGET_OVERDOSE_PRIORITY`` if
+    set; a TG-119 set of ``OBJECTIVE_SETS`` (``None``: pyRadPlan's bundled ones).
     """
     if not SYNTHRAD_NAME.fullmatch(name):
         return OBJECTIVE_SETS[name]
@@ -172,14 +277,14 @@ def objective_spec(name: str, tuned: bool = True) -> tuple | None:
 
 
 def objective_terms(spec: tuple, structures: dict[str, np.ndarray]) -> list:
-    """``(structure, pyRadPlan objective)`` of each row whose structure is present."""
-    from pyRadPlan.optimization import objectives as module
+    """``(structure, pyRadPlan objective)`` of each row whose structure is present.
 
-    key = {"SquaredDeviation": "d_ref", "SquaredOverdosing": "d_max",
-           "SquaredUnderdosing": "d_min"}  # fmt: skip
-    return [(s, getattr(module, kind)(**{key[kind]: dose, "priority": priority}))
-            for s, kind, dose, priority in spec
-            if s in structures and structures[s].any()]  # fmt: skip
+    Every row is checked (``check_objective_row``), present or not.
+    """
+    for row in spec:
+        check_objective_row(row)
+    return [(row[0], objective_object(row)) for row in spec
+            if row[0] in structures and structures[row[0]].any()]  # fmt: skip
 
 
 def objective_record(name: str = OBJECTIVES) -> dict:
@@ -211,6 +316,23 @@ SYNTHRAD_OVERRIDE_HU = os.environ.get("TG119_PTV_OVERRIDE_HU")
 HERE = Path(__file__).parent
 CALIBRATION = HERE / "results" / "mlc_calibration.json"
 RESULTS = HERE / "results" if OBJECTIVES == "matrad" else HERE / "results" / OBJECTIVES
+
+
+def beam_reference_path(beam: str = BEAM) -> Path:
+    """Return a beam's quality and MU calibration (``beam_reference.py``)."""
+    return CALIBRATION.with_name(f"beam_{beam}.json")
+
+
+def calibration_path(machine_name: str, head: str = HEAD, beam: str = BEAM) -> Path:
+    """Return the beamlet model's MLC calibration of a machine (``calibrate_mlc.py``).
+
+    The single MLC's leaves are the same with or without jaws (``mlc``, ``xy``, ``y``);
+    the stacked layers, the turned head's leaves and every other beam have their own.
+    """
+    parts = [""]
+    parts += [head] if head != "standard" else ["dual"] if machine_name == "dual" else []
+    parts += [beam] if beam != "6x" else []
+    return CALIBRATION.with_name("mlc_calibration" + "_".join(parts) + ".json")
 
 
 @dataclass(frozen=True)
@@ -342,24 +464,57 @@ class Machine:
             out[..., i, 1] = np.where(any_open, pos * scale, -self.limit[i])
         return out
 
+    def row_leaves(self) -> np.ndarray:
+        """``(layers, N_PAIRS)``: the index into the tips of the leaf over each row, per layer."""
+        rows = np.asarray(SINGLE_LAYER.edges)
+        centres = 0.5 * (rows[:-1] + rows[1:])
+        out, start = [], 0
+        for layer in self.layers:
+            out.append(start + np.searchsorted(layer.edges, centres) - 1)
+            start += layer.n_pairs
+        return np.array(out)
+
+    def row_openings(self, tips: np.ndarray) -> np.ndarray:
+        """Return each row's opening through every layer, ``(..., rows, 2)`` isocentre cm.
+
+        The single MLC's rows are its pairs; through stacked layers a row is open where
+        its leaf in every layer is, and a row without overlap is shut at no width.
+        """
+        if self.layers == (SINGLE_LAYER,):
+            return tips / TO_MID
+        leaves = self.row_leaves()
+        through = tips[..., leaves, :] / self.to_mid[leaves][..., None]  # (..., layers, rows, 2)
+        neg = through[..., 0].max(axis=-2)
+        return np.stack([neg, np.maximum(through[..., 1].min(axis=-2), neg)], axis=-1)
+
 
 def dual_layer_edges(field_v: float) -> tuple[np.ndarray, np.ndarray]:
     """Strip edges (isocentre cm) of two 1 cm layers covering ``field_v``, half a leaf apart.
 
-    The distal layer has the fewest whole leaves centred on the axis that cover the
-    field; the proximal one a leaf more, shifted by half a leaf (12 and 11 on 11 cm).
+    The distal layer starts at the field's edge with the fewest whole leaves that cover
+    it, the proximal one half a leaf before it with a leaf more where needed, so every
+    0.5 cm row lies under one leaf of each (12 and 11 leaves on 11 cm, centred on the
+    axis for an even row count).
     """
-    n = int(np.ceil(field_v - 1e-9))
-    return np.arange(n + 2) - 0.5 * (n + 1), np.arange(n + 1) - 0.5 * n
+    low = -0.5 * field_v
+    distal = low + np.arange(int(np.ceil(field_v - 1e-9)) + 1)
+    proximal = low - 0.5 + np.arange(int(np.ceil(field_v + 0.5 - 1e-9)) + 1)
+    return proximal, distal
 
 
 def collimator_record() -> dict:
-    """Return the entry a saved plan records its field in (see :func:`check_collimator_field`)."""
-    return {"collimator_field": [FIELD_U, FIELD_V]}
+    """Return the entries a saved plan records its head and field in (see the check)."""
+    return {"collimator_field": [FIELD_U, FIELD_V], "head": HEAD, "beam": BEAM}
 
 
 def check_collimator_field(info: dict) -> None:
-    """Raise unless a saved plan's field (default if unrecorded) is this process's field."""
+    """Raise unless a saved plan's head and field (defaults if unrecorded) are this process's."""
+    head = info.get("head", "standard")
+    if head != HEAD:
+        raise ValueError(f"plan saved on the {head} head, this process has {HEAD} (TG119_HEAD)")
+    beam = info.get("beam", "6x")
+    if beam != BEAM:
+        raise ValueError(f"plan saved with the {beam} beam, this process has {BEAM} (TG119_BEAM)")
     saved = tuple(info.get("collimator_field", DEFAULT_FIELD))
     if not np.allclose(saved, (FIELD_U, FIELD_V)):
         raise ValueError(f"plan saved on a {saved} cm field, this process has "
@@ -403,7 +558,12 @@ class Case:
         return {} if self.ecut is None else {"ecut": self.ecut}
 
     def objective(self, dose: np.ndarray) -> tuple[float, np.ndarray]:
-        """Sum priority x f(dose in the structure), and its gradient w.r.t. the dose (Gy)."""
+        """Sum priority x f(dose in the structure), and its gradient w.r.t. the dose (Gy).
+
+        ``f`` and its gradient are the pyRadPlan objects' own ``compute_objective`` and
+        ``compute_gradient``, every kind alike (a DVH kind's gradient holds the quantile
+        fixed: the penalized voxels are set by their ranks, constant between ties).
+        """
         loss, grad = 0.0, np.zeros_like(dose)
         for name, obj in self.objectives:
             mask = self.structures[name]
@@ -626,15 +786,10 @@ def coarsen_case(case: Case, factor: int) -> Case:
 
 def _objectives(cst, name: str) -> list:
     """``(structure, objective)`` pairs of the named set (``OBJECTIVE_SETS``)."""
-    from pyRadPlan.optimization import objectives as module
-
     spec = OBJECTIVE_SETS[name]
     if spec is None:
         return [(v.name, obj) for v in cst.vois for obj in v.objectives]
-    key = {"SquaredDeviation": "d_ref", "SquaredOverdosing": "d_max",
-           "SquaredUnderdosing": "d_min"}  # fmt: skip
-    return [(s, getattr(module, kind)(**{key[kind]: dose, "priority": priority}))
-            for s, kind, dose, priority in spec]  # fmt: skip
+    return [(row[0], objective_object(row)) for row in spec]
 
 
 def voxel_centres(grid: VoxelGrid, mask: np.ndarray) -> np.ndarray:
@@ -642,16 +797,21 @@ def voxel_centres(grid: VoxelGrid, mask: np.ndarray) -> np.ndarray:
     return (np.argwhere(mask) + 0.5) * np.asarray(grid.spacing)
 
 
-def beam_axes(angle_deg: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def beam_axes(angle_deg: float, collimator: float = COLLIMATOR) -> tuple[np.ndarray, ...]:
     """Return ``(u, v, w)`` of the beam at a gantry angle (rotation about +z).
 
     ``w`` points from the focal spot through the isocentre (0: +y, 90: -x), ``u`` is
-    the leaf travel, ``v`` the gantry axis; ``u x v = w``.
+    the leaf travel, ``v`` the leaf width; ``u x v = w``. Without a ``collimator`` turn
+    (deg, about ``w``) ``v`` is the gantry axis; turned 90 deg, ``u`` is.
     """
     a = np.radians(angle_deg)
     w = np.array([-np.sin(a), np.cos(a), 0.0])
     u = np.array([-np.cos(a), -np.sin(a), 0.0])
-    return u, np.array([0.0, 0.0, 1.0]), w
+    v = np.array([0.0, 0.0, 1.0])
+    if not collimator:
+        return u, v, w
+    c = np.radians(collimator)
+    return np.cos(c) * u + np.sin(c) * v, np.cos(c) * v - np.sin(c) * u, w
 
 
 def focal_point(case: Case, angle_deg: float) -> np.ndarray:
@@ -717,9 +877,10 @@ def make_stack(case: Case, angle_deg: float, tips: np.ndarray,
     )
 
 
-def bev_coordinates(case: Case, points: np.ndarray, angle_deg: float) -> np.ndarray:
+def bev_coordinates(case: Case, points: np.ndarray, angle_deg: float,
+                    collimator: float = COLLIMATOR) -> np.ndarray:  # fmt: skip
     """Project engine-frame points through the focal spot onto the isocentre plane (u, v)."""
-    u, v, w = beam_axes(angle_deg)
+    u, v, w = beam_axes(angle_deg, collimator)
     d = points - focal_point(case, angle_deg)
     scale = SAD / (d @ w)
     return np.stack([(d @ u) * scale, (d @ v) * scale], axis=1)

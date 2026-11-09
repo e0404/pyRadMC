@@ -18,6 +18,11 @@ Tracking jaws across the leaf travel (``machine`` ``y``) sit where the MC arm pu
 transmitted field count by the row's fraction inside the jaw opening, so the open-field
 columns are then per row. The jaws' own transmission is neglected (a shadowed row's
 leaves are shut too), and, as in the MC arm, the jaws are held fixed in the gradient.
+
+The stacked layers (machine ``dual``) have ``StackedBeamletPlan``: both layers' leaves
+optimized, each with its own DLG and transmission (``calibrate_mlc.py --machine dual``).
+Its open-field term is the part under both layers; under one layer only, a bixel outside
+the beamlet layout passes nothing in the model (the single MLC's model passes ``T`` there).
 """
 
 from __future__ import annotations
@@ -43,13 +48,13 @@ class BeamletPlan:
                  transmission: float = 0.0, machine=MACHINES["mlc"]) -> None:  # fmt: skip
         if transmission and field is None:
             raise ValueError("leaf transmission needs the open-field columns")
-        if machine.layers != (SINGLE_LAYER,) or any(j.axis != "v" for j in machine.jaws):
-            raise ValueError(f"the beamlet model has the single MLC and v jaws, not {machine.name}")
+        self._check_machine(machine)
         self.per_row = field is not None and field.shape[1] == len(dij_angles) * N_PAIRS
         if machine.jaws and transmission and not self.per_row:
             raise ValueError("transmission behind jaws needs per-row open-field columns")
         self.case, self.dij, self.field, self.machine = case, dij, field, machine
         self.half_gap, self.transmission = 0.5 * dlg, transmission
+        self.open_weight = 1.0 - transmission  # of the beamlet columns' fractions
         self.angles = np.asarray(angles, dtype=float)
         beam = {float(a): b for b, a in enumerate(dij_angles)}
         self.beam = np.array([beam[float(a)] for a in self.angles])
@@ -59,6 +64,11 @@ class BeamletPlan:
         self.valid = self.index >= 0
         self.tips = None
         self._cached = (None, None, None)
+
+    @staticmethod
+    def _check_machine(machine) -> None:
+        if machine.layers != (SINGLE_LAYER,) or any(j.axis != "v" for j in machine.jaws):
+            raise ValueError(f"the beamlet model has the single MLC and v jaws, not {machine.name}")
 
     @property
     def n_segments(self) -> int:
@@ -91,7 +101,7 @@ class BeamletPlan:
     def fluence(self, weights: np.ndarray) -> np.ndarray:
         """Beamlet weights (fluence units) of the plan's open part."""
         x = np.zeros(self.dij.shape[1])
-        open_part = (1.0 - self.transmission) * weights[:, None, None] * self.fractions
+        open_part = self.open_weight * weights[:, None, None] * self.fractions
         np.add.at(x, self.index[self.valid], open_part[self.valid])
         return x.astype(self.dij.dtype)  # a mixed-dtype product upcasts the whole Dij per call
 
@@ -132,7 +142,7 @@ class BeamletPlan:
         g, gf = self._gradients(grad)
         t = self.transmission
         shown = self.rows if self.per_row else 1.0
-        return (1.0 - t) * (g * self.fractions).sum((1, 2)) + t * (gf * shown).sum(axis=1)
+        return self.open_weight * (g * self.fractions).sum((1, 2)) + t * (gf * shown).sum(axis=1)
 
     def segment_doses(self, n_per_segment: int = 0) -> LinearOperator:
         """``(voxels, segments)`` dose operator of the current apertures (``n`` unused)."""
@@ -150,11 +160,91 @@ class BeamletPlan:
     def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int = 0) -> np.ndarray:
         """dL/d(tip), ``(segments, N_PAIRS, 2)``: the (shifted) tip bixel's fraction moves."""
         g, _ = self._gradients(grad_dose.ravel())
-        out = np.zeros_like(self.tips)
-        for side, sign, how in ((0, -1.0, "right"), (1, 1.0, "left")):
-            col = np.searchsorted(U_EDGES, self.edges[..., side], side=how) - 1  # tip's bixel
-            inside = (col >= 0) & (col < N_U)
-            picked = np.take_along_axis(g, np.clip(col, 0, N_U - 1)[..., None], axis=-1)[..., 0]
-            out[..., side] = np.where(inside, sign * picked, 0.0) * self.rows
+        out = edge_pick(g, self.edges) * self.rows[..., None]
         scale = (1.0 - self.transmission) / (BIXEL * TO_MID)
         return weights[:, None, None] * out * scale
+
+
+def edge_pick(g: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Return ``d(sum_j g_j f_j) / d(edge)`` x ``BIXEL``, ``(segments, rows, 2)``.
+
+    ``g`` is ``(segments, rows, N_U)`` per bixel; a bixel's open fraction ``f`` moves
+    with an edge only in the edge's own bixel (inward from the negative edge, outward
+    from the positive one); an edge off the bixel grid moves nothing.
+    """
+    out = np.zeros(edges.shape)
+    for side, sign, how in ((0, -1.0, "right"), (1, 1.0, "left")):
+        col = np.searchsorted(U_EDGES, edges[..., side], side=how) - 1  # the edge's bixel
+        inside = (col >= 0) & (col < N_U)
+        picked = np.take_along_axis(g, np.clip(col, 0, N_U - 1)[..., None], axis=-1)[..., 0]
+        out[..., side] = np.where(inside, sign * picked, 0.0)
+    return out
+
+
+def open_fractions(edges: np.ndarray) -> np.ndarray:
+    """Return each bixel's open fraction between ``edges`` (isocentre cm), ``(..., N_U)``."""
+    lo, hi = U_EDGES[:-1], U_EDGES[1:]
+    neg, pos = edges[..., 0, None], edges[..., 1, None]
+    return np.clip((np.minimum(pos, hi) - np.maximum(neg, lo)) / BIXEL, 0.0, 1.0)
+
+
+class StackedBeamletPlan(BeamletPlan):
+    """The beamlet model of two stacked MLC layers (machine ``dual``), each leaf optimized.
+
+    Every row lies under one leaf of each layer (``Machine.row_leaves``). A bixel's
+    fluence is 1 where both layers are open, ``T_P`` or ``T_D`` under one layer, and
+    ``T_P T_D`` under both; with ``f_P``, ``f_D`` each layer's open fraction (its tips
+    shifted by its own half DLG) and ``f_B`` their overlap's::
+
+        fluence = T_P T_D + (T_D - T_P T_D) f_P + (T_P - T_P T_D) f_D
+                  + (1 - T_P - T_D + T_P T_D) f_B
+
+    The constant term is the open-field column's. ``layers`` holds each layer's
+    ``(dlg, transmission)``, proximal first; the overlap's edge moves with the layer
+    that sets it.
+    """
+
+    def __init__(self, case, dij: sp.csc_matrix, layout: np.ndarray, dij_angles, angles,
+                 field: sp.csc_matrix | None, layers, machine) -> None:  # fmt: skip
+        (dlg_p, t_p), (dlg_d, t_d) = layers
+        super().__init__(case, dij, layout, dij_angles, angles, field=field,
+                         transmission=t_p * t_d, machine=machine)  # fmt: skip
+        self.open_weight = 1.0  # the coefficients are in the fractions
+        self.half_gaps = 0.5 * np.array([dlg_p, dlg_d])
+        self.coefficients = np.array([t_d - t_p * t_d, t_p - t_p * t_d])
+        self.overlap = 1.0 - t_p - t_d + t_p * t_d
+        self.leaves = machine.row_leaves()  # (2, rows)
+        self.scales = machine.to_mid[self.leaves]  # (2, rows)
+        # (2, rows, leaves): adds a row's tip gradient onto its leaf in each layer
+        self.gather = np.stack([np.eye(machine.n_pairs)[self.leaves[k]] for k in (0, 1)])
+
+    @staticmethod
+    def _check_machine(machine) -> None:
+        if len(machine.layers) != 2 or machine.jaws:
+            raise ValueError(f"the stacked beamlet model has two layers and no jaws, "
+                             f"not {machine.name}")  # fmt: skip
+
+    def set_tips(self, tips: np.ndarray) -> None:
+        """Re-target the plan to new tips (mid-plane cm, both layers' leaves)."""
+        self.tips = np.array(tips, dtype=float)
+        shift = self.half_gaps[:, None, None, None] * np.array([-1.0, 1.0])
+        through = np.stack([self.tips[:, self.leaves[k]] / self.scales[k][None, :, None]
+                            for k in (0, 1)]) + shift  # (2, segments, rows, 2)  # fmt: skip
+        self.layer_edges = through
+        self.both = np.stack([through[..., 0].max(axis=0), through[..., 1].min(axis=0)], -1)
+        self.setter = np.stack([through[..., 0].argmax(axis=0), through[..., 1].argmin(axis=0)], -1)
+        self.rows = np.ones(self.both.shape[:2])  # no jaws
+        mixed = sum(c * open_fractions(e) for c, e in zip(self.coefficients, through, strict=True))
+        self.fractions = (mixed + self.overlap * open_fractions(self.both)) * self.rows[..., None]
+
+    def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int = 0) -> np.ndarray:
+        """dL/d(tip), ``(segments, n_pairs, 2)``: each layer's own and its overlap edges."""
+        g, _ = self._gradients(grad_dose.ravel())
+        overlap = edge_pick(g, self.both) * (self.both[..., 1:] > self.both[..., :1])
+        out = np.zeros_like(self.tips)
+        for k in (0, 1):
+            rows = self.coefficients[k] * edge_pick(g, self.layer_edges[k])
+            rows += self.overlap * overlap * (self.setter == k)
+            rows *= self.rows[..., None] / (BIXEL * self.scales[k][None, :, None])
+            out += np.einsum("sre,rp->spe", rows, self.gather[k])
+        return weights[:, None, None] * out

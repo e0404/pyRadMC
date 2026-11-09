@@ -252,7 +252,11 @@ def test_a_plan_of_another_field_is_refused():
     """A saved plan carries its field; scoring it on another machine fails loudly."""
     from case import DEFAULT_FIELD, FIELD_U, FIELD_V, check_collimator_field, collimator_record
 
-    assert collimator_record() == {"collimator_field": [FIELD_U, FIELD_V]}
+    assert collimator_record() == {
+        "collimator_field": [FIELD_U, FIELD_V],
+        "head": "standard",
+        "beam": "6x",
+    }
     check_collimator_field(collimator_record())
     check_collimator_field({"collimator_field": list(DEFAULT_FIELD)})
     check_collimator_field({})  # plans from before the record: the default field

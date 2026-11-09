@@ -28,8 +28,13 @@ N_SEG, N_PAIRS, SHAPE = 6, 3, (8, 7, 5)
 N_VOX = int(np.prod(SHAPE))
 
 
-def _case() -> Case:
-    from pyRadPlan.optimization.objectives import SquaredDeviation, SquaredOverdosing
+def _case(dvh: bool = False) -> Case:
+    from pyRadPlan.optimization.objectives import (
+        MaxDVH,
+        MinDVH,
+        SquaredDeviation,
+        SquaredOverdosing,
+    )
 
     grid = VoxelGrid.uniform_water(shape=SHAPE, spacing=(1.0, 1.0, 1.0))
     target = np.zeros(SHAPE, dtype=bool)
@@ -38,6 +43,9 @@ def _case() -> Case:
     body[0, :, :] = False  # an untouched rim: the gradient box is smaller than the grid
     objectives = [("Target", SquaredDeviation(d_ref=2.0, priority=100.0)),
                   ("BODY", SquaredOverdosing(d_max=0.5, priority=10.0))]  # fmt: skip
+    if dvh:
+        objectives += [("Target", MinDVH(d=2.2, v_min=90.0, priority=300.0)),
+                       ("BODY", MaxDVH(d=0.3, v_max=40.0, priority=30.0))]  # fmt: skip
     return Case(grid=grid, hu=np.zeros(SHAPE), structures={"Target": target, "BODY": body},
                 objectives=objectives, iso=np.zeros(3))  # fmt: skip
 
@@ -108,8 +116,8 @@ class FakePlan:
         return self.tip_gradient(weights, full, n)
 
 
-def _run(device: bool):
-    case = _case()
+def _run(device: bool, dvh: bool = False):
+    case = _case(dvh)
     tips = np.zeros((N_SEG, N_PAIRS, 2))
     tips[..., 0], tips[..., 1] = -1.0, 1.0
     projection = (DeviceLeafProjection if device else LeafProjection)(
@@ -128,6 +136,17 @@ def test_device_loop_follows_the_host_loop():
     np.testing.assert_allclose(dev_weights, host_weights, rtol=1e-5)
     np.testing.assert_allclose(dev_tips, host_tips, atol=1e-5)
     assert np.any(host_tips != 0.0) and not np.allclose(host_log[0, 0], host_log[-1, 0])
+
+
+def test_device_loop_follows_the_host_loop_with_dvh_terms():
+    """MinDVH and MaxDVH terms next to the squared ones: the same eight iterations."""
+    host_tips, host_weights, host_log = _run(device=False, dvh=True)
+    dev_tips, dev_weights, dev_log = _run(device=True, dvh=True)
+    np.testing.assert_allclose(dev_log[:, 0], host_log[:, 0], rtol=1e-5)
+    np.testing.assert_allclose(dev_weights, host_weights, rtol=1e-5)
+    np.testing.assert_allclose(dev_tips, host_tips, atol=1e-5)
+    plain = _run(device=False)[2]
+    assert host_log[0, 0] > plain[0, 0] * (1.0 + 1e-3)  # the DVH terms take part at the start
 
 
 def test_device_loop_refuses_what_it_does_not_carry():

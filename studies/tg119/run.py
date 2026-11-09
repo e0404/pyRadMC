@@ -33,19 +33,23 @@ from dataclasses import replace
 import fmo
 import numpy as np
 import sequencing
-from beamlet_dao import BeamletPlan
+from beamlet_dao import BeamletPlan, StackedBeamletPlan
 from case import (
-    CALIBRATION,
+    BEAM,
+    HEAD,
     MACHINES,
     RESULTS,
     TO_MID,
     avoiding_tips,
+    beam_spectrum,
+    calibration_path,
     check_collimator_field,
     coarsen_case,
     coarsen_ct,
     collimator_record,
     load_case,
     objective_record,
+    xs_energy_limit,
 )
 from plan import (
     LeafProjection,
@@ -145,6 +149,26 @@ def jaw_travel(machine, tips: np.ndarray) -> float | None:
     return float(max(np.abs(np.diff(edge / scale, axis=0)).max() for edge in settings))
 
 
+def arc_rate(machine, angles: np.ndarray, projection):
+    """Return an arc's fixed-dose-rate limits (``delivery.rate_limit``), or ``None``.
+
+    ``None`` too for static fields (no leaf travel limit) and a variable dose rate.
+    """
+    from delivery import rate_limit
+
+    if projection.delta is None or len(np.unique(angles)) < 2:
+        return None
+    return rate_limit(machine, HEAD, BEAM, float(np.min(np.diff(np.unique(angles)))))
+
+
+def rate_record(rate) -> dict:
+    """Return the summary's fixed-rate limits (``None`` without them)."""
+    if rate is None:
+        return {"rate_limit": None}
+    return {"rate_limit": {"travel_per_weight": rate.travel_per_weight,
+                           "min_weight": rate.min_weight}}  # fmt: skip
+
+
 def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
             swo: bool = True) -> dict:  # fmt: skip
     """Recalculate the start, run the DAO, re-score, save as ``out`` (default ``name``).
@@ -203,6 +227,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     dose_filter = None
     if args.dose_filter:
         dose_filter = make_dose_filter(args.dose_filter, case.grid.spacing)
+    rate = arc_rate(machine, angles, projection)
     final_tips, final_weights, log = optimize(
         plan, tips, weights, args.budget, schedule, lr, projection, weight_lr=args.weight_lr,
         weight_hold=args.weight_hold, max_iterations=args.iterations, search=search,
@@ -210,7 +235,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         dose_filter=dose_filter,
         dose_steps=None if args.dose_steps is None else {"histories": args.dose_steps,
                                                          "refresh": args.dose_refresh},
-        device=args.device_loop,
+        device=args.device_loop, rate=rate,
     )  # fmt: skip
     if trace:
         trace = np.array(trace)
@@ -256,7 +281,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "ct_coarsen": args.ct_coarsen, "ecut": args.ecut,
                "dose_steps": args.dose_steps, "dose_refresh": args.dose_refresh,
                "device_loop": args.device_loop,
-               "jaw_travel_iso": jaw_travel(machine, final_tips),
+               "jaw_travel_iso": jaw_travel(machine, final_tips), **rate_record(rate),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
                **collimator_record(), **objective_record(), **extra}  # fmt: skip
@@ -297,11 +322,19 @@ def tail_drop(losses: np.ndarray, fraction: float = 0.2) -> float:
     return (before - float(np.min(losses))) / before
 
 
+def leaf_record(layers: list[tuple[float, float]]) -> dict:
+    """Return the summary's leaf model: scalars for the single MLC, per layer if stacked."""
+    if len(layers) == 1:
+        return {"dlg": layers[0][0], "transmission": layers[0][1]}
+    return {"dlg": [d for d, _ in layers], "transmission": [t for _, t in layers]}
+
+
 def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -> dict:
     """Run the conventional route: DAO on a beamlet Dij, MC recalculation, MC weights.
 
     On the machine of ``--machine`` (``mlc`` or ``y``: tracking jaws then shadow rows in
-    the beamlet model and collimate the MC recalculation); writes
+    the beamlet model and collimate the MC recalculation; ``dual``: ``StackedBeamletPlan``
+    with each layer's calibration); writes
     ``results/<setting><tag>_beamlet_dlg.*`` (``_beamlet`` with ideal leaves).
     """
     case, machine = ctx["case"], ctx["machine"]
@@ -315,28 +348,36 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     print(f"  beamlet Dij: {len(layout)} beamlets on {len(dij_angles)} angles, "
           f"{args.dao_histories:,} histories each: {t_dij:.1f} s ({dij.nnz:,} nnz)",
           flush=True)  # fmt: skip
-    dlg, transmission, field, t_field = 0.0, 0.0, None, 0.0
+    stacked = len(machine.layers) > 1
+    layers = [(0.0, 0.0)] * len(machine.layers)  # each layer's (dlg, transmission)
+    field, t_field = None, 0.0
     if args.leaf_model == "dlg":
-        with open(CALIBRATION) as f:
+        with open(calibration_path(machine.name)) as f:
             calibration = json.load(f)
-        dlg, transmission = calibration["dlg"], calibration["transmission"]
+        layers = [(c["dlg"], c["transmission"]) for c in calibration.get("layers", [calibration])]
         t1 = time.perf_counter()
         columns = fmo.row_field_dij if machine.jaws else fmo.field_dij
         field = columns(ctx["engine"], case, ctx["xs"], ctx["spectrum"], dij_angles,
                         args.field_histories, seed=args.seed + 6)  # fmt: skip
         t_field = time.perf_counter() - t1
-        print(f"  leaf model: DLG {10 * dlg:.2f} mm, transmission {100 * transmission:.2f} %; "
-              f"open-field columns {t_field:.1f} s", flush=True)  # fmt: skip
-    plan = BeamletPlan(case, dij, layout, dij_angles, angles, field=field, dlg=dlg,
-                       transmission=transmission, machine=machine)  # fmt: skip
+        shown = ", ".join(f"DLG {10 * d:.2f} mm, transmission {100 * t:.2f} %" for d, t in layers)
+        print(f"  leaf model: {shown}; open-field columns {t_field:.1f} s", flush=True)
+    if stacked:
+        plan = StackedBeamletPlan(case, dij, layout, dij_angles, angles, field=field,
+                                  layers=layers, machine=machine)  # fmt: skip
+    else:
+        ((dlg, transmission),) = layers
+        plan = BeamletPlan(case, dij, layout, dij_angles, angles, field=field, dlg=dlg,
+                           transmission=transmission, machine=machine)  # fmt: skip
     plan.set_tips(tips)
     start = metrics(case, plan.dose(weights))
     report("start (beamlet model)", start)
     projection.state = None
     budget, cap = beamlet_stop(args.beamlet_budget, args.beamlet_iterations)
+    rate = arc_rate(machine, angles, projection)
     final_tips, final_weights, log = optimize(
         plan, tips, weights, budget, lambda k: (0, 0), args.lr, projection,
-        log_every=100, keep_best=True, max_iterations=cap,
+        log_every=100, keep_best=True, max_iterations=cap, rate=rate,
     )  # fmt: skip
     plan.set_tips(final_tips)
     x, transmitted = plan.fluence(final_weights), plan.transmitted(final_weights)
@@ -363,7 +404,7 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
           f"beamlet loss fell {100 * tail_drop(log[:, 0]):.2f} % over the last fifth",
           flush=True)  # fmt: skip
     summary = {"setting": name, "segments": len(angles), "beamlets": len(layout),
-               "leaf_model": args.leaf_model, "dlg": dlg, "transmission": transmission,
+               "leaf_model": args.leaf_model, **leaf_record(layers),
                "field_columns": t_field, "dij": t_dij, "beamlet_build": t_build,
                "dij_histories": args.dao_histories,
                "dij_margin": args.dao_margin, "start_beamlets": start,
@@ -374,7 +415,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
                "tail_drop": tail_drop(log[:, 0]),
                "max_travel_iso": LeafProjection.max_travel(final_tips) / TO_MID,
                "machine": machine.name, "field": args.field, "air_margin": ctx["air_margin"],
-               "seed": args.seed, **collimator_record(), **objective_record(), **extra}  # fmt: skip
+               "seed": args.seed, **rate_record(rate), **collimator_record(),
+               **objective_record(), **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     suffix = "_beamlet" if args.leaf_model == "ideal" else "_beamlet_dlg"
     out = f"{name}{args.tag}{suffix}"
@@ -402,7 +444,7 @@ def run_hybrid(ctx, args, name) -> dict:
     with np.load(RESULTS / f"{source}.npz") as warm:
         angles, tips = warm["angles"], warm["final_tips"]
         weights = warm["final_weights"]
-    delta = None if name == "imrt" else control_points(args)[2]
+    delta = None if name == "imrt" else control_points(args, ctx["machine"])[2]
     projection = LeafProjection(len(angles), delta, limit=ctx["machine"].limit)
     print(f"  MC DAO from {source}: lr {args.lr}, weight lr "
           f"{args.weight_lr}, forward {args.forward:,} -> {args.forward_max:,}",
@@ -644,6 +686,8 @@ def make_parser() -> argparse.ArgumentParser:
 
 def setup(args: argparse.Namespace) -> dict:
     """Load TG119 and build the engine: the context the stages share."""
+    if HEAD != "standard" and args.machine not in ("mlc", "y"):
+        raise SystemExit(f"the {HEAD} head has the single MLC, with (y) or without diaphragms")
     air_margin = args.air_margin if args.air_margin is not None else (3.0 if args.field else 0.0)
 
     from pyradmc.backends.warp.engine import WarpEngine
@@ -651,14 +695,13 @@ def setup(args: argparse.Namespace) -> dict:
     from pyradmc.data.tabulated.precompile import compile_materials
     from pyradmc.data.tabulated.source import TabulatedCrossSections
     from pyradmc.geometry.field import MagneticField
-    from pyradmc.geometry.spectrum import ali_rogers_mv
 
     t0 = time.perf_counter()
     case = load_case(air_margin=air_margin)
     data = compile_materials(
         download_library("epdl").read_text(encoding="latin-1"),
         download_library("eedl").read_text(encoding="latin-1"),
-        e_max=7.0,
+        e_max=xs_energy_limit(),
         **({} if args.ecut is None else {"ecut": args.ecut}),
     )
     if args.ct_coarsen > 1:
@@ -669,7 +712,7 @@ def setup(args: argparse.Namespace) -> dict:
     engine = WarpEngine(grid=case.grid, cross_sections=xs, device="cuda:0", magnetic_field=field)
     if args.score_coarsen > 1:
         case = coarsen_case(case, args.score_coarsen)
-    ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": ali_rogers_mv("varian-6mv"),
+    ctx = {"case": case, "xs": xs, "engine": engine, "spectrum": beam_spectrum(),
            "machine": MACHINES[args.machine], "air_margin": air_margin}  # fmt: skip
     print(f"TG119 on {case.grid.shape} voxels of {case.grid.spacing} cm, setup "
           f"{time.perf_counter() - t0:.1f} s", flush=True)  # fmt: skip
@@ -680,9 +723,10 @@ def main() -> None:
     """Set up TG119 and run the requested settings."""
     parser = make_parser()
     args = parser.parse_args()
-    if args.machine not in ("mlc", "y") and args.dao not in ("mc", "hybrid"):
-        parser.error("the conventional arm models the single MLC, with or without y jaws")
-    end_to_end = args.dao == "mc" and set(args.settings) <= {"arc", "arc_closed"}
+    if args.machine not in ("mlc", "y", "dual") and args.dao not in ("mc", "hybrid"):
+        parser.error("the conventional arm models the single MLC (with or without y jaws) "
+                     "or the stacked layers")  # fmt: skip
+    end_to_end = args.dao in ("mc", "beamlet") and set(args.settings) <= {"arc", "arc_closed"}
     if args.machine == "dual" and not end_to_end:
         parser.error("the dual-layer machine runs the end-to-end arc only (no row-wise sequencing)")
     if args.score_coarsen > 1 and args.dao != "mc":
