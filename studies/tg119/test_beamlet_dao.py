@@ -139,6 +139,21 @@ def test_an_iteration_budget_lifts_the_wall_clock_one():
     assert beamlet_stop(600.0, 2000) == (np.inf, 2000)
 
 
+@pytest.mark.skipif(not __import__("warp").is_cuda_available(), reason="no CUDA device")
+def test_both_arms_take_the_same_device_projection():
+    """The leaf-speed projection moves to the device with its parameters; none stays."""
+    from gpu_projection import DeviceLeafProjection
+    from plan import LeafProjection
+    from run import device_projection
+
+    host = LeafProjection(90, 0.4, tol=1e-7, limit=TIP_LIMIT)
+    on = device_projection(host, "cuda:0")
+    assert isinstance(on, DeviceLeafProjection)
+    assert (on.n_cp, on.delta, on.tol, on.limit) == (90, 0.4, 1e-7, TIP_LIMIT)
+    unlimited = LeafProjection(90, None)
+    assert device_projection(unlimited, "cuda:0") is unlimited
+
+
 def test_tail_drop_is_the_best_losses_fall_over_the_last_fifth():
     """The best loss so far: 100 at 80 % of the run, 99 at its end, so 1 %."""
     from run import tail_drop
@@ -258,6 +273,101 @@ def test_device_products_are_the_hosts(device, stacked):
     want, got = _evaluate(host, tips, weights, grad), _evaluate(on, tips, weights, grad)
     for x, y in zip(got, want, strict=True):  # float64 sums in another order
         np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12 * np.abs(y).max())
+
+
+def _objective_case(dvh: bool = True):
+    """Return the model's voxels as a line: a target, an organ, the rest; real objectives."""
+    from case import Case
+    from pyRadPlan.optimization.objectives import (
+        MaxDVH,
+        MinDVH,
+        SquaredDeviation,
+        SquaredOverdosing,
+        SquaredUnderdosing,
+    )
+
+    from pyradmc.geometry.grid import VoxelGrid
+
+    shape = (N_VOX, 1, 1)
+    target, organ = np.zeros(shape, dtype=bool), np.zeros(shape, dtype=bool)
+    target[5:15], organ[15:25] = True, True
+    # doses of the models' plans are about 40 to 120: every term takes part
+    objectives = [("Target", SquaredUnderdosing(d_min=90.0, priority=100.0)),
+                  ("Target", SquaredDeviation(d_ref=80.0, priority=10.0)),
+                  ("Organ", SquaredOverdosing(d_max=50.0, priority=30.0))]  # fmt: skip
+    if dvh:
+        objectives += [("Target", MinDVH(d=95.0, v_min=90.0, priority=300.0)),
+                       ("Organ", MaxDVH(d=40.0, v_max=40.0, priority=30.0))]  # fmt: skip
+    return Case(grid=VoxelGrid.uniform_water(shape=shape, spacing=(1.0, 1.0, 1.0)),
+                hu=np.zeros(shape), structures={"Target": target, "Organ": organ},
+                objectives=objectives, iso=np.zeros(3))  # fmt: skip
+
+
+def _pair(rng, stacked, device):
+    """Return one model as a host plan (float64 copies), as a device plan, and tips."""
+    from beamlet_dao import StackedBeamletPlan
+
+    _, layout, dij, rows = _model(rng)
+    case, dij = _objective_case(), _float32(dij)
+    if stacked:
+        dual = MACHINES["dual"]
+        field, tips = _float32(dij.sum(axis=1)), _stacked_tips(rng, dual)
+        kwargs, make = dict(layers=((DLG_P, TP), (DLG_D, TD)), machine=dual), StackedBeamletPlan
+    else:
+        field, tips = _float32(rows), _tips(rng, range(4, 12))
+        kwargs, make = dict(dlg=DLG, transmission=T, machine=MACHINES["y"]), BeamletPlan
+    host = make(case, dij.astype(np.float64), layout, [0.0], [0.0, 0.0],
+                field=field.astype(np.float64), **kwargs)  # fmt: skip
+    on = make(case, dij, layout, [0.0], [0.0, 0.0], field=field, device=device, **kwargs)
+    return host, on, tips
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("stacked", [False, True], ids=["single", "dual"])
+def test_the_device_objective_gives_the_hosts_loss_and_gradients(device, stacked):
+    """``Case.objective`` on the device: the loss, tip and weight gradients of the host's."""
+    rng = np.random.default_rng(9)
+    host, on, tips = _pair(rng, stacked, device)
+    weights = np.array([1.3, 0.7])
+    host.set_tips(tips)
+    loss, grad = host.case.objective(host.dose(weights))
+    want = (host.tip_gradient(weights, grad), host.segment_doses().T @ grad.ravel())
+    assert on.objective_on_device and not host.objective_on_device
+    on.set_tips(tips)
+    got_loss, *got = on.objective_gradients(weights)
+    assert got_loss == pytest.approx(loss, rel=1e-12)
+    assert np.abs(want[0]).max() > 0.0 and np.abs(want[1]).max() > 0.0
+    for x, y in zip(got, want, strict=True):
+        np.testing.assert_allclose(x, y, rtol=1e-11, atol=1e-11 * np.abs(y).max())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_optimize_follows_the_host_loop_with_the_device_objective(device):
+    """Five projected Adam steps: the device plan's losses, tips and weights are the host's."""
+    from plan import LeafProjection, optimize
+
+    def run(plan, tips):
+        projection = LeafProjection(2, 0.5, tol=1e-12, limit=TIP_LIMIT)
+        return optimize(plan, tips, np.array([1.3, 0.7]), np.inf, lambda k: (0, 0), 0.03,
+                        projection, log_every=1000, keep_best=True, max_iterations=5)  # fmt: skip
+
+    host, on, tips = _pair(np.random.default_rng(10), False, device)
+    host_tips, host_weights, host_log = run(host, tips)
+    dev_tips, dev_weights, dev_log = run(on, tips)
+    assert host_log[-1, 0] < host_log[0, 0]  # the loop moved
+    np.testing.assert_allclose(dev_log[:, 0], host_log[:, 0], rtol=1e-10)
+    np.testing.assert_allclose(dev_weights, host_weights, rtol=1e-10)
+    np.testing.assert_allclose(dev_tips, host_tips, atol=1e-10)
+
+
+def test_the_device_objective_refuses_a_dose_filter():
+    """The device objective sees the plan dose itself: a host dose filter is refused."""
+    from plan import LeafProjection, optimize
+
+    _, on, tips = _pair(np.random.default_rng(11), False, "cpu")
+    with pytest.raises(ValueError, match="objective on the device"):
+        optimize(on, tips, np.ones(2), 1.0, lambda k: (0, 0), 0.03, LeafProjection(2, 0.5),
+                 dose_filter=lambda d: d)  # fmt: skip
 
 
 def test_stacked_transmission_passes_both_layers():

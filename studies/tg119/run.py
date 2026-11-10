@@ -169,6 +169,16 @@ def rate_record(rate) -> dict:
                            "min_weight": rate.min_weight}}  # fmt: skip
 
 
+def device_projection(projection, device):
+    """Return the leaf-speed projection on ``device`` (unchanged without a speed limit)."""
+    if projection.delta is None:
+        return projection
+    from gpu_projection import DeviceLeafProjection
+
+    return DeviceLeafProjection(projection.n_cp, projection.delta, projection.tol,
+                                projection.limit, device=device)  # fmt: skip
+
+
 def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
             swo: bool = True) -> dict:  # fmt: skip
     """Recalculate the start, run the DAO, re-score, save as ``out`` (default ``name``).
@@ -198,12 +208,8 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     print(f"  DAO: {plan.n_segments} segments, {2 * machine.n_pairs * plan.n_segments} leaf edges, "
           f"{args.budget:.0f} s budget", flush=True)  # fmt: skip
     plan.seed = args.seed + 1
-    if args.device_loop and projection.delta is not None:
-        from gpu_projection import DeviceLeafProjection
-
-        on = ctx["engine"].device
-        projection = DeviceLeafProjection(projection.n_cp, projection.delta, projection.tol,
-                                          projection.limit, device=on)  # fmt: skip
+    if args.device_loop:
+        projection = device_projection(projection, ctx["engine"].device)
     projection.state = None
     if args.schedule == "norm":
         schedule = NormTest(args.forward, args.forward_max, args.per_edge, theta=args.theta)
@@ -377,6 +383,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     plan.set_tips(tips)
     start = metrics(case, plan.dose(weights))
     report("start (beamlet model)", start)
+    if device is not None:  # as the MC arm's device loop
+        projection = device_projection(projection, device)
     projection.state = None
     budget, cap = beamlet_stop(args.beamlet_budget, args.beamlet_iterations)
     rate = arc_rate(machine, angles, projection)
@@ -662,7 +670,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--beamlet-iterations", type=int, default=None,
                         help="conventional DAO iterations, replacing its budget")  # fmt: skip
     parser.add_argument("--beamlet-device", action="store_true",
-                        help="conventional DAO's Dij products on the GPU")  # fmt: skip
+                        help="conventional DAO's Dij, objective and projection on GPU")  # fmt: skip
     parser.add_argument("--score-coarsen", type=int, default=1,
                         help="dose and objective on voxels this many times larger")  # fmt: skip
     parser.add_argument("--ct-coarsen", type=int, default=1,
