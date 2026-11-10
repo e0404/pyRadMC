@@ -1,0 +1,45 @@
+m0_s1 clocks 210 MHz, 0x0000000000000001
+m0_s1 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.4 s
+m0_s1   150 iterations, median forward 0.25 s, gradient 0.05 s, projection 0.006 s; evaluation 0.0 s
+m0_s1   60 iterations, median forward 0.50 s, gradient 0.09 s, projection 0.008 s; evaluation 0.0 s
+m0_s1 elapsed 122 s
+m0_s2 clocks 1860 MHz, 0x0000000000000400
+m0_s2 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.3 s
+m0_s2   150 iterations, median forward 0.25 s, gradient 0.05 s, projection 0.005 s; evaluation 0.0 s
+m0_s2   60 iterations, median forward 0.50 s, gradient 0.09 s, projection 0.009 s; evaluation 0.0 s
+m0_s2 elapsed 121 s
+m0_s3 clocks 1860 MHz, 0x0000000000000400
+m0_s3 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.3 s
+m0_s3   150 iterations, median forward 0.25 s, gradient 0.05 s, projection 0.005 s; evaluation 0.0 s
+m0_s3   60 iterations, median forward 0.51 s, gradient 0.09 s, projection 0.009 s; evaluation 0.0 s
+m0_s3 elapsed 121 s
+b0 clocks 1860 MHz, 0x0000000000000400
+b0 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.3 s
+b0   beamlet Dij: 46365 beamlets on 90 angles, 40,000 histories each: 76.3 s (940,352,969 nnz)
+b0   leaf model: DLG 1.29 mm, transmission 0.55 %; open-field columns 4.7 s
+b0   Dij on cuda:0: 24.4 s
+b0   1000 iterations, median step 0.137 s; beamlet loss fell 2.20 % over the last fifth
+b0 elapsed 358 s
+m15_s1 clocks 210 MHz, 0x0000000000000001
+m15_s1 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.8 s
+m15_s1   150 iterations, median forward 0.41 s, gradient 0.13 s, projection 0.006 s; evaluation 0.0 s
+m15_s1   60 iterations, median forward 0.80 s, gradient 0.24 s, projection 0.011 s; evaluation 0.0 s
+m15_s1 elapsed 205 s
+m15_s2 clocks 1860 MHz, 0x0000000000000400
+m15_s2 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.8 s
+m15_s2   150 iterations, median forward 0.41 s, gradient 0.13 s, projection 0.005 s; evaluation 0.0 s
+m15_s2   60 iterations, median forward 0.80 s, gradient 0.24 s, projection 0.008 s; evaluation 0.0 s
+m15_s2 elapsed 206 s
+m15_s3 clocks 1860 MHz, 0x0000000000000400
+m15_s3 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.8 s
+m15_s3   150 iterations, median forward 0.41 s, gradient 0.13 s, projection 0.006 s; evaluation 0.0 s
+m15_s3   60 iterations, median forward 0.80 s, gradient 0.24 s, projection 0.009 s; evaluation 0.0 s
+m15_s3 elapsed 206 s
+b15 clocks 1860 MHz, 0x0000000000000400
+b15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 17.0 s
+b15   beamlet Dij: 46365 beamlets on 90 angles, 40,000 histories each: 132.2 s (720,965,326 nnz)
+b15   leaf model: DLG 1.29 mm, transmission 0.55 %; open-field columns 7.9 s
+b15   Dij on cuda:0: 18.4 s
+b15   1000 iterations, median step 0.106 s; beamlet loss fell 0.86 % over the last fifth
+b15 elapsed 439 s
+DONE

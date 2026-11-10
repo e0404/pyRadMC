@@ -1,0 +1,18 @@
+arc_m0_s1    final: loss 2M    444473  8M    267898  ->    209039   target D95  58.5 D10  64.2   core D10  33.9
+arc_m0_s1    final: 2M   444473  8M   267898  32M   224461 (2M/8M fit predicts   223754)   extrapolated 2M/8M   209039  8M/32M   209982
+arc_m0_s2    final: loss 2M    446824  8M    268799  ->    209457   target D95  58.5 D10  64.1   core D10  33.8
+arc_m0_s2    final: 2M   446824  8M   268799  32M   224608 (2M/8M fit predicts   224292)   extrapolated 2M/8M   209457  8M/32M   209878
+arc_m0_s3    final: loss 2M    440409  8M    266095  ->    207990   target D95  58.6 D10  64.2   core D10  33.9
+arc_m0_s3    final: 2M   440409  8M   266095  32M   222287 (2M/8M fit predicts   222516)   extrapolated 2M/8M   207990  8M/32M   207684
+arc_b0_beamlet_dlg final: loss 2M    673207  8M    370174  ->    269163   target D95  60.4 D10  66.5   core D10  37.6
+arc_b0_beamlet_dlg final: 2M   673207  8M   370174  32M   299556 (2M/8M fit predicts   294416)   extrapolated 2M/8M   269163  8M/32M   276017
+arc_m15_s1   final: loss 2M    429434  8M    283693  ->    235113   target D95  58.3 D10  64.3   core D10  28.8
+arc_m15_s1   final: 2M   429434  8M   283693  32M   246633 (2M/8M fit predicts   247258)   extrapolated 2M/8M   235113  8M/32M   234280
+arc_m15_s2   final: loss 2M    430679  8M    283697  ->    234703   target D95  58.4 D10  64.4   core D10  29.0
+arc_m15_s2   final: 2M   430679  8M   283697  32M   246520 (2M/8M fit predicts   246951)   extrapolated 2M/8M   234703  8M/32M   234127
+arc_m15_s3   final: loss 2M    428647  8M    282516  ->    233805   target D95  58.4 D10  64.4   core D10  28.8
+arc_m15_s3   final: 2M   428647  8M   282516  32M   245485 (2M/8M fit predicts   245983)   extrapolated 2M/8M   233805  8M/32M   233142
+arc_b15_beamlet_dlg final: loss 2M    690463  8M    477469  ->    406470   target D95  60.5 D10  67.0   core D10  31.5
+arc_b15_beamlet_dlg final: 2M   690463  8M   477469  32M   431834 (2M/8M fit predicts   424220)   extrapolated 2M/8M   406470  8M/32M   416623
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures
+DONE

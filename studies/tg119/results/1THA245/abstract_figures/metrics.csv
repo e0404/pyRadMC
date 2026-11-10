@@ -1,0 +1,5 @@
+plan,machine,MU per fraction,delivery (min),undeliverable sectors,mean open area (cm2),leaf travel (cm),small openings,MCS,leaf reversals,arc roughness (cm)
+MC DAO, 0 T,generic C-arm,254,1.18,0,36.4,786,0.119,0.554,0.089,0.319
+beamlet DAO, 0 T,generic C-arm,313,1.28,0,28.6,1141,0.126,0.416,0.118,0.534
+MC DAO, 1.5 T,generic C-arm,251,1.20,0,37.6,779,0.121,0.553,0.083,0.307
+beamlet DAO, 1.5 T,generic C-arm,321,1.28,0,26.9,1220,0.121,0.384,0.141,0.581
