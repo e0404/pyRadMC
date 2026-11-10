@@ -210,4 +210,7 @@ def test_deliveries_add_delivery_sinogram_and_metrics_files(tmp_path):
             "metrics.csv"} <= names  # fmt: skip
     rows = (tmp_path / "abstract_figures" / "metrics.csv").read_text().splitlines()
     assert len(rows) == 5 and rows[0].startswith("plan,machine,MU per fraction")
+    assert rows[0].endswith(",MCS,leaf reversals,arc roughness (cm)")
+    width = len(rows[0].split(",")) + 1  # the plan label holds a comma: "MC DAO, 0 T"
+    assert all(len(row.split(",")) == width for row in rows[1:])
     assert "<image" not in (tmp_path / "abstract_figures" / "delivery_0T.svg").read_text()

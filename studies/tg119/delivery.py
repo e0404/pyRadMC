@@ -30,6 +30,7 @@ from report import INK, MUTED
 
 FRACTIONS = 30  # 60 Gy in 2 Gy fractions: MU and times are per fraction
 SMALL_OPENING = 1.0  # cm: an open row narrower than this counts as a small opening
+REVERSAL_MOVE = 0.1  # cm: a reversal needs moves of at least this either side of the turn
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,12 @@ def modulation(ap: Aperture, mu: np.ndarray) -> dict[str, float]:
     The MU-weighted mean open area (cm^2), the total leaf travel (cm, isocentre), the
     open rows narrower than ``SMALL_OPENING`` (fraction) and McNiven's modulation
     complexity score (1: no modulation, lower: more).
+
+    The arc's smoothness, from each row's edges at three neighbouring control points
+    where the row is open at all three (a shut pair delivers nothing): ``reversals``, the
+    fraction of those where the edge turns back, moving at least ``REVERSAL_MOVE`` either
+    side of the turn, and ``arc_roughness``, the mean bend ``|e[k+1] - 2 e[k] + e[k-1]|``
+    (cm, isocentre). A steady sweep scores 0 in both.
     """
     rows = ap.rows
     width = rows[..., 1] - rows[..., 0]
@@ -168,8 +175,16 @@ def modulation(ap: Aperture, mu: np.ndarray) -> dict[str, float]:
             span = pos.max() - pos.min()
             if span > 0:
                 lsv[s] *= np.sum(span - np.abs(np.diff(pos))) / ((len(pos) - 1) * span)
+    steps = np.diff(rows, axis=0)
+    before, after = steps[:-1], steps[1:]  # (segments - 2, rows, 2): into and out of each
+    kept = np.broadcast_to((is_open[:-2] & is_open[1:-1] & is_open[2:])[..., None], before.shape)
+    moving = (np.abs(before) >= REVERSAL_MOVE) & (np.abs(after) >= REVERSAL_MOVE)
+    turns = (moving & (before * after < 0.0))[kept]
+    bends = np.abs(after - before)[kept]
     return {"mean_area": float(np.average(area, weights=mu)), "leaf_travel": travel,
-            "small_openings": small, "mcs": float(np.average(aav * lsv, weights=mu))}  # fmt: skip
+            "small_openings": small, "mcs": float(np.average(aav * lsv, weights=mu)),
+            "reversals": float(turns.mean()) if turns.size else 0.0,
+            "arc_roughness": float(bends.mean()) if bends.size else 0.0}  # fmt: skip
 
 
 def delivery_panels(axes, plans: list[tuple[dict, str, str]], machine: Delivery) -> None:
