@@ -1,0 +1,165 @@
+{
+ "setting": "arc",
+ "segments": 90,
+ "recalculated": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "segment_weights": 0.0,
+ "start": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "final": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "iterations": 30,
+ "dao_wall": 29.31231510010548,
+ "evaluation": 0.0,
+ "max_travel_iso": 2.0833497615310548,
+ "lr": 0.03,
+ "weight_lr": 0.05,
+ "forward": 8000000,
+ "forward_max": 8000000,
+ "budget": 20000.0,
+ "lr_start": null,
+ "lr_decay": 50.0,
+ "schedule": "geometric",
+ "theta": 1.0,
+ "weight_hold": 0,
+ "iteration_cap": 30,
+ "backtrack": false,
+ "grow_step": 1.2,
+ "max_scale": 10.0,
+ "stationary": null,
+ "aperture_sampling": 0.1,
+ "aperture_margin": 0.25,
+ "machine": "y",
+ "field": 0.0,
+ "air_margin": 0.0,
+ "score_coarsen": 1,
+ "dose_average": null,
+ "dose_filter": null,
+ "edge_divisor": 8000,
+ "ct_coarsen": 1,
+ "ecut": null,
+ "dose_steps": 30000,
+ "dose_refresh": 0,
+ "device_loop": true,
+ "jaw_travel_iso": 1.5000000000000009,
+ "rate_limit": null,
+ "averaged_from": null,
+ "collimator_field": [
+  14.0,
+  14.0
+ ],
+ "head": "standard",
+ "beam": "6x",
+ "objective_spec": [
+  [
+   "Target",
+   "SquaredUnderdosing",
+   60.0,
+   150000.0
+  ],
+  [
+   "Target",
+   "SquaredOverdosing",
+   62.0,
+   6000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   30.0,
+   1000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "Esophagus",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ],
+  [
+   "Heart",
+   "SquaredOverdosing",
+   10.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   20.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   0.0,
+   300.0
+  ],
+  [
+   "BODY",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ]
+ ],
+ "warm_start": "arc_L1_i",
+ "start_rescored": {
+  "loss": 151739.77079906335,
+  "target_D95": 60.25880164222091,
+  "target_D10": 65.80596085422539,
+  "target_mean": 63.81263951586892,
+  "core_D10": 30.385068753964283,
+  "core_mean": 9.06521355792007,
+  "body_mean": 5.616948021541071,
+  "loss_2M": 209030.78379077936,
+  "loss_8M": 166062.52404699236
+ },
+ "final_rescored": {
+  "loss": 151551.20963621754,
+  "target_D95": 60.43115651937275,
+  "target_D10": 66.0366088775075,
+  "target_mean": 64.00145879364227,
+  "core_D10": 30.71833059197389,
+  "core_mean": 9.138396429336096,
+  "body_mean": 5.66454547329466,
+  "loss_2M": 206386.1196208819,
+  "loss_8M": 165259.9371323836,
+  "loss_32M": 153803.45375608117,
+  "loss_32M_predicted": 154978.39151025907,
+  "loss_8M_32M": 149984.62596398036,
+  "metrics_32M": {
+   "loss": 153803.45375608117,
+   "target_D95": 60.65790181607522,
+   "target_D10": 65.52849054441258,
+   "target_mean": 64.00938803590951,
+   "core_D10": 30.83660897831346,
+   "core_mean": 9.1524917291506,
+   "body_mean": 5.664541666789708
+  }
+ }
+}

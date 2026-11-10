@@ -1,0 +1,18 @@
+Traceback (most recent call last):
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 197, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\tune.py", line 145, in main
+    case = load_case(air_margin=air_margin)
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\case.py", line 598, in load_case
+    return load_synthrad(objectives, air_margin=air_margin)
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\case.py", line 708, in load_synthrad
+    hu, masks, resolution = _read_synthrad(name)
+                            ~~~~~~~~~~~~~~^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\case.py", line 683, in _read_synthrad
+    for structure, parts in synthrad_groups(saved["cst"]).items():
+                            ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\case.py", line 670, in synthrad_groups
+    groups["BODY"] = [max(external, key=lambda row: np.size(row[3]))[1]]
+                      ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: max() iterable argument is empty
