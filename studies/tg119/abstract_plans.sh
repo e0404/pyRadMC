@@ -3,7 +3,8 @@
 #     bash abstract_plans.sh <patient> [seeds of the MC arm, default "1 2 3"]
 # Machine y (x MLC, tracking y jaws), the patient's field and tuned objectives, PTV
 # density override; 0 T and 1.5 T (3 cm air); MC DAO per seed, beamlet DAO seed 1 for
-# BEAMLET_ITERATIONS iterations (a count, not seconds: its plan does not follow the load).
+# BEAMLET_ITERATIONS iterations (a count, not seconds: its plan does not follow the load),
+# its Dij, objective and leaf projection on the GPU (--beamlet-device), as the MC arm's.
 # One plan at a time, each timed with the GPU clocks before it, into
 # results/<patient>/abstract_plans.log. Nothing else may use the GPU meanwhile.
 cd "$(dirname "$0")" || exit 1
@@ -17,7 +18,7 @@ timed() {
     tag=$1; shift
     echo "$tag clocks $(nvidia-smi --query-gpu=clocks.gr,clocks_throttle_reasons.active --format=csv,noheader)" >> "$LOG"
     t0=$(date +%s)
-    "$@" 2>&1 | grep -E "beamlet Dij|leaf model|iterations|setup|Traceback|Error" | sed "s/^/$tag /" >> "$LOG"
+    "$@" 2>&1 | grep -E "beamlet Dij|Dij on|leaf model|iterations|setup|Traceback|Error" | sed "s/^/$tag /" >> "$LOG"
     echo "$tag elapsed $(( $(date +%s) - t0 )) s" >> "$LOG"
 }
 for field in 0 1.5; do
@@ -27,6 +28,6 @@ for field in 0 1.5; do
             --coarse-iterations 150 --fine-iterations 60 --machine y $extra
     done
     timed "b${name}" python run.py arc --dao beamlet --machine y --seed 1 --tag "_b${name}" \
-        --evaluate 0 --beamlet-iterations "$BEAMLET_ITERATIONS" $extra
+        --evaluate 0 --beamlet-iterations "$BEAMLET_ITERATIONS" --beamlet-device $extra
 done
 echo DONE >> "$LOG"
