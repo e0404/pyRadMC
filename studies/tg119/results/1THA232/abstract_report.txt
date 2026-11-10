@@ -1,11 +1,17 @@
-Traceback (most recent call last):
-  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 139, in <module>
-    main()
-    ~~~~^^
-  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 100, in main
-    plans[name] = normalized(saved_dose(plan, case), saved_dose(reference, case), target, rx)
-                             ~~~~~~~~~~^^^^^^^^^^^^
-  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 82, in saved_dose
-    with open(RESULTS / f"{name}.json") as f:
-         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
-FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b0_beamlet_dlg.json'
+1THA232: target 457 cc; D95 = 60 Gy on each plan's own dose, or on the dose after @
+                               limit                 matRad (PB)                   arc_m0_s1                   arc_m0_s2                   arc_m0_s3          arc_b0_beamlet_dlg                  arc_m15_s1                  arc_m15_s2                  arc_m15_s3         arc_b15_beamlet_dlg
+target D95 (Gy)                                            60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00
+target V60 Gy (%)                                          94.99                       94.99                       94.99                       94.99                       94.99                       94.99                       94.99                       94.99                       94.99
+target D98 (Gy)                                            55.97                       59.00                       59.06                       59.00                       59.02                       59.11                       59.03                       59.07                       59.00
+target D2 (Gy)                                             67.05                       65.87                       66.11                       66.01                       66.41                       65.88                       65.86                       65.88                       66.16
+target CI (Paddick)                                         0.87                        0.87                        0.87                        0.88                        0.88                        0.88                        0.88                        0.88                        0.88
+target V66 Gy (%)                2.5                     12.44 NO                      1.44 ok                      2.49 ok                      2.04 ok                      3.85 NO                      1.48 ok                      1.44 ok                      1.63 ok                      2.70 NO
+SpinalCord D0.03 cc (Gy)        50.5                     25.34 ok                     40.08 ok                     40.52 ok                     40.52 ok                     40.29 ok                     40.81 ok                     40.39 ok                     40.66 ok                     40.69 ok
+Esophagus D0.03 cc (Gy)         73.5                     68.09 ok                     64.33 ok                     64.24 ok                     64.45 ok                     64.70 ok                     64.77 ok                     64.45 ok                     64.72 ok                     65.28 ok
+Esophagus V60 Gy (%)            15.3                      7.41 ok                     11.64 ok                     10.52 ok                     11.29 ok                     11.72 ok                     11.55 ok                     11.29 ok                     11.29 ok                     11.29 ok
+Esophagus mean (Gy)             30.6                     18.45 ok                     30.42 ok                     30.22 ok                     30.27 ok                     30.09 ok                     30.10 ok                     30.04 ok                     30.08 ok                     29.82 ok
+Lungs-PTV V35 Gy (%)            33.0                     11.13 ok                      9.24 ok                      9.24 ok                      9.30 ok                      8.97 ok                      8.94 ok                      8.98 ok                      9.11 ok                      8.35 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.67 ok                      0.43 ok                      0.43 ok                      0.41 ok                      0.37 ok                      0.33 ok                      0.35 ok                      0.34 ok                      0.30 ok
+Lungs-PTV V5 Gy (%)             33.0                     63.33 NO                     79.29 NO                     79.30 NO                     79.43 NO                     78.97 NO                     78.99 NO                     79.10 NO                     79.15 NO                     78.40 NO
+Lungs-PTV mean (Gy)             18.0                     14.50 ok                     16.93 ok                     17.03 ok                     17.07 ok                     16.90 ok                     16.95 ok                     17.01 ok                     17.04 ok                     16.89 ok
+Heart V30 Gy (%)                30.0                     13.90 ok                     15.46 ok                     15.08 ok                     15.44 ok                     13.77 ok                     16.41 ok                     15.80 ok                     15.92 ok                     14.68 ok
