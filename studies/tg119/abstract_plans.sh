@@ -11,6 +11,9 @@ cd "$(dirname "$0")" || exit 1
 PATIENT=${1:?usage: abstract_plans.sh <patient> [seeds]}
 SEEDS=${2:-"1 2 3"}
 BEAMLET_ITERATIONS=1000  # 1THA210: every limit met by 557; the beamlet loss settles by about 2000
+# beamlet Dij histories per beamlet: the loss on an independent Dij exceeded the optimized one
+# by 21 / 11 / 3.8 / 2.9 % at 10k / 20k / 40k / 80k (1THA210, 0 T, 1000 iterations)
+BEAMLET_HISTORIES=40000
 export MPLBACKEND=Agg PYTHONIOENCODING=utf-8 TG119_PTV_OVERRIDE_HU=0 TG119_OBJECTIVES=$PATIENT
 mkdir -p "results/$PATIENT"
 LOG="results/$PATIENT/abstract_plans.log"
@@ -28,6 +31,7 @@ for field in 0 1.5; do
             --coarse-iterations 150 --fine-iterations 60 --machine y $extra
     done
     timed "b${name}" python run.py arc --dao beamlet --machine y --seed 1 --tag "_b${name}" \
-        --evaluate 0 --beamlet-iterations "$BEAMLET_ITERATIONS" --beamlet-device $extra
+        --evaluate 0 --beamlet-iterations "$BEAMLET_ITERATIONS" --beamlet-device \
+        --dao-histories "$BEAMLET_HISTORIES" $extra
 done
 echo DONE >> "$LOG"
