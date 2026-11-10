@@ -5,7 +5,7 @@
 Rows: (a) one DVH of the example case, all four scenarios; (b) axial isocentre slices of
 dMC-DAO at 0 T and 1.5 T; (c) below each slice, the leaf row through the isocentre per
 gantry angle, dMC-DAO against MC-beamlet DAO (Dij) at that field; (d) optimization time of
-every case with both arms scored. Reads the scored option A production plans (32M dose),
+every scored case: leaf travel and arc roughness of dMC-DAO relative to the Dij arm. Reads the scored option A production plans (32M dose),
 each at D95 = 60 Gy on its own dose.
 """
 import json
@@ -70,7 +70,7 @@ for key, _, _, style, _ in SCEN:
         ax.plot(levels, dvh(doses[key], mask, levels), color=colour, ls=style, lw=0.9)
 ax.set_xlim(0, 1.15 * rx), ax.set_ylim(0, 102)
 ax.set_xlabel("dose (Gy)", labelpad=1), ax.set_ylabel("volume (%)", labelpad=1)
-ax.set_title("(a) DVH, example case (147 cc PTV)", loc="left", color=INK)
+ax.set_title(f"(a) DVH, example case ({target.sum() * np.prod(case.grid.spacing):.0f} cc PTV)", loc="left", color=INK)
 ax.spines[["top", "right"]].set_visible(False)
 ax.grid(alpha=0.25, lw=0.4)
 h1 = [Line2D([], [], color=c, lw=1.4, label=SHORT.get(n, n)) for _, n, c, _ in organs]
@@ -116,44 +116,38 @@ fig.legend(handles=[Line2D([], [], color=INK, ls="-", lw=1.0, label="dMC-DAO"),
            loc="center", bbox_to_anchor=(0.52, 0.247), ncol=2, frameon=False,
            fontsize=FS - 0.5)
 
-# (d) optimization time of every case with all four scenarios
-times = {k: [] for k, *_ in SCEN}
-cases = []
-for folder in sorted(RESULTS.iterdir()):
-    log = folder / "abstract_plans.log"
-    if not log.exists() or not all((folder / f"{t}.json").exists() for _, t, *_ in SCEN):
-        continue
-    cases.append(folder.name)
-    lines = log.read_text().splitlines()
-    for key, tag, *_ in SCEN:
-        if key.startswith("mc"):
-            f = key[2:]
-            el = [int(l.split()[-2]) for l in lines if l.startswith(f"m{f}_s") and " elapsed " in l]
-            times[key].append(float(np.median(el)) / 60)
-        else:
-            j = json.load(open(folder / f"{tag}.json"))
-            times[key].append(sum(j[k] for k in ("beamlet_build", "dij", "field_columns",
-                                                 "dao_wall")) / 60)
+# (d) plan smoothness of every scored case: dMC-DAO relative to MC-beamlet DAO (Dij)
+import csv  # noqa: E402
+rows = list(csv.DictReader(open(RESULTS / "abstract_cohort.csv", encoding="utf-8")))
+pairs = {}
+for r in rows:
+    pairs.setdefault((r["patient"], r["field"]), {})[r["arm"]] = r
+cases = sorted({p for p, _ in pairs})
+items = (("leaf travel (cm)", "leaf travel"), ("arc roughness (cm)", "arc roughness"))
 ax = fig.add_subplot(gs[3, :])
 box = ax.get_position()
 ax.set_position((0.33, box.y0, 0.62, box.height))
-order = ("mc0", "b0", "mc15", "b15")
-lab = {k: l for k, _, l, *_ in SCEN}
-col = {k: c for k, *_, c in SCEN}
-y = np.arange(len(order))[::-1]
-for yy, key in zip(y, order):
-    v = np.array(times[key])
-    ax.barh(yy, np.median(v), 0.6, color=col[key], alpha=0.85)
-    ax.plot(v, np.full(len(v), yy), "o", ms=2.5, color=INK, mfc="white", mew=0.6, zorder=3)
-    ax.text(v.max() * 1.15, yy, f"{np.median(v):.1f}" if np.median(v) < 10 else
-            f"{np.median(v):.0f}", va="center", fontsize=FS - 1)
-ax.set_xscale("log")
-ax.set_yticks(y, [lab[k] for k in order])
-ax.set_xlabel("optimization time (min); bar: median, dots: cases", labelpad=1)
-ax.set_title(f"(d) optimization time, {len(cases)} cases", loc="left", color=INK)
+labels, y = [], 0
+for metric, name in items:
+    for field, colour in (("0 T", "#c0392b"), ("1.5 T", "#e67e73")):
+        v = np.array([float(pairs[(p, field)]["MC DAO"][metric])
+                      / float(pairs[(p, field)]["beamlet DAO"][metric])
+                      for p in cases if {"MC DAO", "beamlet DAO"} <= set(pairs[(p, field)])])
+        yy = -y
+        ax.plot(v, yy + np.linspace(-0.18, 0.18, len(v)), "o", ms=2.6, color=colour, mfc="white",
+                mew=0.8, zorder=3)
+        ax.plot([np.median(v)] * 2, [yy - 0.32, yy + 0.32], color=INK, lw=1.4, zorder=4)
+        ax.text(1.17, yy, f"{(1 - np.median(v)) * 100:.0f} % less", va="center",
+                fontsize=FS - 1, color=INK)
+        labels.append(f"{name}, {field}")
+        y += 1
+ax.axvline(1.0, color=INK, lw=0.6, ls=":")
+ax.set_yticks(-np.arange(y), labels)
+ax.set_xlim(0.3, 1.35)
+ax.set_ylim(-y + 0.5, 0.5)
+ax.set_xlabel("dMC-DAO / MC-beamlet DAO (Dij); dots: cases, bar: median", labelpad=1)
+ax.set_title(f"(d) arc smoothness, {len(cases)} cases", loc="left", color=INK)
 ax.spines[["top", "right"]].set_visible(False)
-ax.set_xlim(0.8, 80)
-ax.set_xticks([1, 2, 5, 10, 20, 50], ["1", "2", "5", "10", "20", "50"])
 ax.tick_params(axis="y", labelsize=FS - 0.5)
 fig.savefig(OUT, dpi=100)
-print("wrote", OUT, "cases", cases, {k: [round(t, 1) for t in v] for k, v in times.items()})
+print("wrote", OUT, "cases", cases)
