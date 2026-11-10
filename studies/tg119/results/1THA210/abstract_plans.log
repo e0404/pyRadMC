@@ -41,3 +41,18 @@ b15   leaf model: DLG 1.29 mm, transmission 0.55 %; open-field columns 4.2 s
 b15   1000 iterations, median step 0.703 s; beamlet loss fell 1.71 % over the last fifth
 b15 elapsed 804 s
 DONE
+b0 clocks 210 MHz, 0x0000000000000001
+b0 TG119 on (176, 79, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 38.0 s
+b0   beamlet Dij: 18112 beamlets on 90 angles, 40,000 histories each: 24.9 s (313,036,555 nnz)
+b0   leaf model: DLG 1.29 mm, transmission 0.55 %; open-field columns 3.1 s
+b0   Dij on cuda:0: 8.0 s
+b0   1000 iterations, median step 0.045 s; beamlet loss fell 2.72 % over the last fifth
+b0 elapsed 165 s
+b15 clocks 210 MHz, 0x0000000000000001
+b15 TG119 on (196, 99, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 14.3 s
+b15   beamlet Dij: 18112 beamlets on 90 angles, 40,000 histories each: 33.9 s (253,024,902 nnz)
+b15   leaf model: DLG 1.29 mm, transmission 0.55 %; open-field columns 4.4 s
+b15   Dij on cuda:0: 6.5 s
+b15   1000 iterations, median step 0.036 s; beamlet loss fell 1.35 % over the last fifth
+b15 elapsed 149 s
+DONE

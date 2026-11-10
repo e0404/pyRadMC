@@ -1,0 +1,135 @@
+{
+ "setting": "arc",
+ "segments": 90,
+ "beamlets": 54903,
+ "leaf_model": "dlg",
+ "dlg": 0.12876919888130142,
+ "transmission": 0.005498326433663287,
+ "field_columns": 4.642207900062203,
+ "dij": 70.28943069977686,
+ "beamlet_build": 6.1383724003098905,
+ "beamlet_device": true,
+ "dij_upload": 27.250635900069028,
+ "dij_histories": 40000,
+ "dij_margin": 1.0,
+ "start_beamlets": {
+  "loss": 1421434.0079200726,
+  "target_D95": 54.77522872225433,
+  "target_D10": 59.94301312466777,
+  "target_mean": 57.81002503545777,
+  "core_D10": 34.80492371329243,
+  "core_mean": 16.570246379678448,
+  "body_mean": 6.7241637750416565
+ },
+ "final_in_sample": {
+  "loss": 190068.6487761203,
+  "target_D95": 59.49072294640991,
+  "target_D10": 64.3537469022189,
+  "target_mean": 62.49684806121966,
+  "core_D10": 33.28906772986229,
+  "core_mean": 16.81230762670242,
+  "body_mean": 6.924734906315504
+ },
+ "final_out_of_sample": {
+  "loss": 192336.33262080926,
+  "target_D95": 59.530392361155855,
+  "target_D10": 64.34830882368735,
+  "target_mean": 62.50300541840816,
+  "core_D10": 33.28444471524296,
+  "core_mean": 16.82218078540535,
+  "body_mean": 6.92850020278505
+ },
+ "final": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "swo": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "segment_weights": 7.0291299999225885,
+ "iterations": 1000,
+ "dao_wall": 166.64275220315903,
+ "evaluation": 0.0,
+ "beamlet_budget": 600.0,
+ "iteration_cap": 1000,
+ "tail_drop": 0.013448923483028244,
+ "max_travel_iso": 2.0833481175430335,
+ "machine": "y",
+ "field": 0.0,
+ "air_margin": 0.0,
+ "seed": 1,
+ "rate_limit": null,
+ "collimator_field": [
+  17.5,
+  19.5
+ ],
+ "head": "standard",
+ "beam": "6x",
+ "objective_spec": [
+  [
+   "Target",
+   "SquaredUnderdosing",
+   60.0,
+   150000.0
+  ],
+  [
+   "Target",
+   "SquaredOverdosing",
+   62.0,
+   6000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   30.0,
+   1000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "Esophagus",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ],
+  [
+   "Heart",
+   "SquaredOverdosing",
+   10.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   20.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "BODY",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ]
+ ]
+}

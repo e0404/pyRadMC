@@ -16,3 +16,21 @@ arc_b15_beamlet_dlg final: loss 2M     34398  8M     23024  ->     19232   targe
 arc_b15_beamlet_dlg final: 2M    34398  8M    23024  32M    20644 (2M/8M fit predicts    20180)   extrapolated 2M/8M    19232  8M/32M    19851
 wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figure.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figures
 DONE
+arc_m0_s1    final: loss 2M     34552  8M     25477  ->     22452   target D95  58.8 D10  63.5   core D10  13.8
+arc_m0_s1    final: 2M    34552  8M    25477  32M    24304 (2M/8M fit predicts    23208)   extrapolated 2M/8M    22452  8M/32M    23914
+arc_m0_s2    final: loss 2M     37487  8M     27466  ->     24125   target D95  58.8 D10  63.5   core D10  13.7
+arc_m0_s2    final: 2M    37487  8M    27466  32M    26002 (2M/8M fit predicts    24961)   extrapolated 2M/8M    24125  8M/32M    25514
+arc_m0_s3    final: loss 2M     35131  8M     25623  ->     22453   target D95  58.7 D10  63.5   core D10  13.3
+arc_m0_s3    final: 2M    35131  8M    25623  32M    23813 (2M/8M fit predicts    23246)   extrapolated 2M/8M    22453  8M/32M    23210
+arc_b0_beamlet_dlg final: loss 2M     35196  8M     20927  ->     16171   target D95  59.8 D10  64.1   core D10  12.3
+arc_b0_beamlet_dlg final: 2M    35196  8M    20927  32M    18047 (2M/8M fit predicts    17360)   extrapolated 2M/8M    16171  8M/32M    17086
+arc_m15_s1   final: loss 2M     28324  8M     19993  ->     17216   target D95  58.9 D10  63.2   core D10  12.8
+arc_m15_s1   final: 2M    28324  8M    19993  32M    19017 (2M/8M fit predicts    17910)   extrapolated 2M/8M    17216  8M/32M    18692
+arc_m15_s2   final: loss 2M     29279  8M     22013  ->     19591   target D95  59.0 D10  63.3   core D10  13.3
+arc_m15_s2   final: 2M    29279  8M    22013  32M    21113 (2M/8M fit predicts    20196)   extrapolated 2M/8M    19591  8M/32M    20813
+arc_m15_s3   final: loss 2M     30864  8M     22665  ->     19932   target D95  58.9 D10  63.4   core D10  12.8
+arc_m15_s3   final: 2M    30864  8M    22665  32M    21610 (2M/8M fit predicts    20615)   extrapolated 2M/8M    19932  8M/32M    21259
+arc_b15_beamlet_dlg final: loss 2M     36354  8M     23323  ->     18979   target D95  60.0 D10  64.4   core D10  12.5
+arc_b15_beamlet_dlg final: 2M    36354  8M    23323  32M    20353 (2M/8M fit predicts    20065)   extrapolated 2M/8M    18979  8M/32M    19362
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figure.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figures
+DONE
