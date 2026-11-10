@@ -219,6 +219,47 @@ def test_the_stacked_tip_gradient_is_the_dose_derivative():
     np.testing.assert_allclose(analytic, numeric, rtol=1e-5, atol=1e-8)
 
 
+DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not __import__("warp").is_cuda_available(), reason="no CUDA device"))]  # fmt: skip
+
+
+def _float32(m) -> sp.csc_matrix:
+    m = sp.csc_matrix(m, dtype=np.float32)
+    m.sort_indices()
+    return m
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("stacked", [False, True], ids=["single", "dual"])
+def test_device_products_are_the_hosts(device, stacked):
+    """The Dij and open-field columns on a Warp device give the host's gradients.
+
+    Dose, weight and tip gradients from the same float32 values; the host takes the product
+    of their float64 copies here, so the two differ only by summation order.
+    """
+    from beamlet_dao import StackedBeamletPlan
+
+    rng = np.random.default_rng(8)
+    case, layout, dij, rows = _model(rng)
+    dij = _float32(dij)
+    weights, grad = np.array([1.3, 0.7]), rng.normal(size=N_VOX)
+    if stacked:
+        dual = MACHINES["dual"]
+        field, tips = _float32(dij.sum(axis=1)), _stacked_tips(rng, dual)
+        kwargs = dict(layers=((DLG_P, TP), (DLG_D, TD)), machine=dual)
+        make = StackedBeamletPlan
+    else:
+        field, tips = _float32(rows), _tips(rng, range(4, 12))
+        kwargs = dict(dlg=DLG, transmission=T, machine=MACHINES["y"])
+        make = BeamletPlan
+    host = make(case, dij.astype(np.float64), layout, [0.0], [0.0, 0.0],
+                field=field.astype(np.float64), **kwargs)  # fmt: skip
+    on = make(case, dij, layout, [0.0], [0.0, 0.0], field=field, device=device, **kwargs)
+    want, got = _evaluate(host, tips, weights, grad), _evaluate(on, tips, weights, grad)
+    for x, y in zip(got, want, strict=True):  # float64 sums in another order
+        np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12 * np.abs(y).max())
+
+
 def test_stacked_transmission_passes_both_layers():
     """Every leaf shut: the field through both layers, T_P T_D of the open fan."""
     from beamlet_dao import StackedBeamletPlan
