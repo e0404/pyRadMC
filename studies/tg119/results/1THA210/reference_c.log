@@ -1,0 +1,59 @@
+cd0 clocks 210 MHz, 0x0000000000000001
+cd0 TG119 on (176, 79, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.6 s
+cd0   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+cd0   150 iterations, median forward 0.18 s, gradient 0.03 s, projection 0.005 s; evaluation 0.0 s
+cd0   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+cd0   60 iterations, median forward 0.36 s, gradient 0.05 s, projection 0.011 s; evaluation 0.0 s
+cd0 elapsed 88 s
+cbd0 clocks 1860 MHz, 0x0000000000000400
+cbd0 TG119 on (176, 79, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.6 s
+cbd0   beamlet Dij: 18112 beamlets on 90 angles, 20,000 histories each: 15.9 s (166,090,859 nnz)
+cbd0   leaf model: DLG 1.35 mm, transmission 0.46 %, DLG 1.15 mm, transmission 0.45 %; open-field columns 1.3 s
+cbd0   start (beamlet model)        loss  43474.39   target D95  54.8 D10  61.6   core D10  12.4   body mean  1.70 Gy
+cbd0   after beamlet DAO (in-sample) loss  10653.55   target D95  59.1 D10  63.7   core D10  10.8   body mean  1.57 Gy
+cbd0   after beamlet DAO (out-of-sample) loss  11482.04   target D95  58.7 D10  63.7   core D10  10.8   body mean  1.57 Gy
+cbd0   1000 iterations, median step 0.642 s; beamlet loss fell 0.80 % over the last fifth
+cbd0 elapsed 716 s
+cu15 clocks 210 MHz, 0x0000000000000001
+cu15 TG119 on (196, 99, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 14.1 s
+cu15   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+cu15   150 iterations, median forward 0.30 s, gradient 0.06 s, projection 0.005 s; evaluation 0.0 s
+cu15   start (MC recalculation)     loss       nan   target D95   nan D10   nan   core D10   nan   body mean   nan Gy
+cu15   60 iterations, median forward 0.59 s, gradient 0.10 s, projection 0.010 s; evaluation 0.0 s
+cu15 elapsed 145 s
+cbu15 clocks 1860 MHz, 0x0000000000000400
+cbu15 TG119 on (196, 99, 102) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 14.2 s
+cbu15   beamlet Dij: 12989 beamlets on 90 angles, 20,000 histories each: 19.3 s (162,001,118 nnz)
+cbu15   leaf model: DLG 1.40 mm, transmission 0.69 %; open-field columns 4.5 s
+cbu15   start (beamlet model)        loss  44085.73   target D95  54.1 D10  61.6   core D10  13.0   body mean  1.82 Gy
+cbu15   after beamlet DAO (in-sample) loss  14303.49   target D95  58.5 D10  64.1   core D10  12.0   body mean  1.93 Gy
+cbu15   after beamlet DAO (out-of-sample) loss  15035.22   target D95  58.4 D10  64.3   core D10  12.1   body mean  1.93 Gy
+cbu15   1000 iterations, median step 0.645 s; beamlet loss fell 0.23 % over the last fifth
+cbu15 elapsed 738 s
+arc_cd0_s1   final: loss 2M     15150  8M     12104  ->     11088   target D95  58.7 D10  64.3   core D10  11.1
+arc_cd0_s1   final: 2M    15150  8M    12104  32M    11420 (2M/8M fit predicts    11342)   extrapolated 2M/8M    11088  8M/32M    11192
+arc_cbd0_beamlet_dlg final: loss 2M     17392  8M     12574  ->     10968   target D95  59.7 D10  65.0   core D10  10.9
+arc_cbd0_beamlet_dlg final: 2M    17392  8M    12574  32M    11582 (2M/8M fit predicts    11370)   extrapolated 2M/8M    10968  8M/32M    11252
+arc_cu15_s1  final: loss 2M     16667  8M     15144  ->     14636   target D95  58.5 D10  64.4   core D10  12.3
+arc_cu15_s1  final: 2M    16667  8M    15144  32M    14636 (2M/8M fit predicts    14763)   extrapolated 2M/8M    14636  8M/32M    14467
+arc_cbu15_beamlet_dlg final: loss 2M     17756  8M     15535  ->     14794   target D95  59.0 D10  65.0   core D10  12.3
+arc_cbu15_beamlet_dlg final: 2M    17756  8M    15535  32M    14869 (2M/8M fit predicts    14979)   extrapolated 2M/8M    14794  8M/32M    14647
+1THA210: target 54 cc; D95 = 60 Gy on each plan's own dose, or on the dose after @
+                               limit                 matRad (PB)                  arc_cd0_s1        arc_cbd0_beamlet_dlg                 arc_cu15_s1       arc_cbu15_beamlet_dlg                 arc_dly0_s1        arc_bly0_beamlet_dlg                arc_dly15_s1       arc_bly15_beamlet_dlg
+target D95 (Gy)                                            60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00                       60.00
+target V60 Gy (%)                                          95.00                       95.00                       95.00                       95.00                       95.00                       95.00                       95.00                       95.00                       95.00
+target D98 (Gy)                                            56.87                       58.82                       59.20                       59.13                       59.09                       58.77                       58.93                       58.86                       58.89
+target D2 (Gy)                                             67.44                       66.00                       65.71                       66.49                       66.69                       66.29                       65.78                       65.77                       65.57
+target CI (Paddick)                                         0.71                        0.89                        0.88                        0.84                        0.84                        0.88                        0.88                        0.89                        0.89
+target V66 Gy (%)                2.5                     35.68 NO                      2.03 ok                      1.39 ok                      6.19 NO                      7.04 NO                      4.11 NO                      1.39 ok                      0.89 ok                      0.99 ok
+SpinalCord D0.03 cc (Gy)        50.5                      1.41 ok                     22.03 ok                     20.03 ok                     23.10 ok                     23.55 ok                     21.57 ok                     21.42 ok                     22.68 ok                     19.73 ok
+Esophagus D0.03 cc (Gy)         73.5                      2.10 ok                     27.43 ok                     26.39 ok                     28.46 ok                     29.44 ok                     28.04 ok                     28.51 ok                     28.37 ok                     28.31 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      0.40 ok                      5.19 ok                      4.88 ok                      5.77 ok                      5.75 ok                      5.24 ok                      5.14 ok                      5.08 ok                      5.08 ok
+Lungs-PTV V35 Gy (%)            33.0                      3.43 ok                      1.66 ok                      1.63 ok                      2.23 ok                      2.16 ok                      1.79 ok                      1.73 ok                      1.71 ok                      1.66 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.44 ok                      0.06 ok                      0.05 ok                      0.09 ok                      0.09 ok                      0.06 ok                      0.05 ok                      0.04 ok                      0.05 ok
+Lungs-PTV V5 Gy (%)             33.0                     11.64 ok                     22.50 ok                     22.25 ok                     27.36 ok                     27.07 ok                     22.98 ok                     22.96 ok                     23.12 ok                     23.10 ok
+Lungs-PTV mean (Gy)             18.0                      3.37 ok                      3.79 ok                      3.72 ok                      4.58 ok                      4.53 ok                      3.92 ok                      3.84 ok                      3.87 ok                      3.82 ok
+Heart V30 Gy (%)                30.0                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figure_c.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA210\abstract_figures_c
+DONE
