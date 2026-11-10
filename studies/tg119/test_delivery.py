@@ -65,6 +65,49 @@ def test_a_static_rectangle_is_unmodulated():
     assert m["mcs"] == pytest.approx(1.0)
     assert m["leaf_travel"] == 0.0 and m["small_openings"] == 0.0
     assert m["mean_area"] == pytest.approx(6 * 4.0 * 0.5)
+    assert m["reversals"] == 0.0 and m["arc_roughness"] == 0.0
+
+
+def _row_trajectory(steps, shut_row=None):
+    """Two rows over the arc, the first's edges moved by ``steps`` (cm) per control point.
+
+    The second row stays open at a fixed opening unless ``shut_row`` gives its edges, shut.
+    """
+    centre = np.concatenate([[0.0], np.cumsum(steps)])
+    first = np.stack([centre - 1.0, centre + 1.0], -1)
+    second = np.tile([-2.0, 2.0], (len(centre), 1)) if shut_row is None else shut_row
+    return _arc(np.stack([first, second], axis=1))
+
+
+def test_a_ramp_is_smooth_and_a_zigzag_reverses_at_every_control_point():
+    """A steady leaf sweep neither turns nor bends; a 0.5 cm zigzag turns at every point."""
+    from delivery import modulation
+
+    ramp = modulation(_row_trajectory([0.5] * 6), np.ones(7))
+    assert ramp["reversals"] == 0.0 and ramp["arc_roughness"] == pytest.approx(0.0)
+    zigzag = modulation(_row_trajectory([0.5, -0.5] * 3), np.ones(7))
+    # first row: both edges turn at all 5 interior points, bending by 1 cm; second row: still
+    assert zigzag["reversals"] == pytest.approx(0.5)
+    assert zigzag["arc_roughness"] == pytest.approx(0.5)
+
+
+def test_a_jitter_below_the_reversal_move_bends_but_does_not_turn():
+    """0.02 cm back and forth: no reversal counted (below REVERSAL_MOVE), its bend still is."""
+    from delivery import REVERSAL_MOVE, modulation
+
+    assert REVERSAL_MOVE > 0.02
+    m = modulation(_row_trajectory([0.02, -0.02] * 3), np.ones(7))
+    assert m["reversals"] == 0.0
+    assert m["arc_roughness"] == pytest.approx(0.5 * 0.04)
+
+
+def test_a_shut_row_does_not_count_for_the_arcs_smoothness():
+    """A shut pair wandering along the arc delivers nothing: only open rows are measured."""
+    from delivery import modulation
+
+    shut = np.stack([np.tile([1.0, -1.0], 4)] * 2, -1)[:7]  # zero opening, jumping 2 cm
+    m = modulation(_row_trajectory([0.5] * 6, shut_row=shut), np.ones(7))
+    assert m["reversals"] == 0.0 and m["arc_roughness"] == pytest.approx(0.0)
 
 
 def test_modulation_lowers_the_complexity_score():

@@ -295,14 +295,16 @@ def write_metrics(path: Path, apertures: dict[str, Aperture],
                   deliveries: dict[str, tuple[dict, Delivery]]) -> Path:  # fmt: skip
     """Write each plan's MU, delivery estimate and aperture metrics to ``path`` (CSV)."""
     columns = ("plan", "machine", "MU per fraction", "delivery (min)", "undeliverable sectors",
-               "mean open area (cm2)", "leaf travel (cm)", "small openings", "MCS")  # fmt: skip
+               "mean open area (cm2)", "leaf travel (cm)", "small openings", "MCS",
+               "leaf reversals", "arc roughness (cm)")  # fmt: skip
     lines = [",".join(columns)]
     for key, (plan, machine) in deliveries.items():
         m = modulation(apertures[key], plan["mu"])
         lines.append(",".join([LABELS[key], machine.name, f"{plan['mu'].sum():.0f}",
                                f"{plan['total'] / 60.0:.2f}", str(int((~plan["feasible"]).sum())),
                                f"{m['mean_area']:.1f}", f"{m['leaf_travel']:.0f}",
-                               f"{m['small_openings']:.3f}", f"{m['mcs']:.3f}"]))  # fmt: skip
+                               f"{m['small_openings']:.3f}", f"{m['mcs']:.3f}",
+                               f"{m['reversals']:.3f}", f"{m['arc_roughness']:.3f}"]))  # fmt: skip
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 

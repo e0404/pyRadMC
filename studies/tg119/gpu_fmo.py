@@ -51,6 +51,12 @@ def _columns_partial(indptr: wp.array(dtype=wp.int32), indices: wp.array(dtype=w
     partial[c, b] = acc
 
 
+@wp.kernel
+def _add_into(a: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    out[i] += a[i]
+
+
 # --- host side ------------------------------------------------------------------------
 
 
@@ -101,12 +107,17 @@ class DeviceDij:
         width = max(b - a for a, b in self.column_blocks) if self.column_blocks else 1
         self._partial = wp.empty((width, LANES), dtype=wp.float64, device=self.device)
 
-    def dot(self, x) -> wp.array:
-        """``D x`` (float64, on the device; overwritten by the next call)."""
+    def dot(self, x, add: wp.array | None = None) -> wp.array:
+        """``D x`` (+ ``add``, a device float64 array), float64 on the device.
+
+        The result is overwritten by the next call.
+        """
         self._x.assign(np.ascontiguousarray(x, dtype=np.float64))
         for (a, b), (indptr, indices, data) in zip(self.row_blocks, self._rows, strict=True):
             wp.launch(_rows_dot, dim=b - a, device=self.device,
                       inputs=[indptr, indices, data, self._x, a, self._dose])  # fmt: skip
+        if add is not None:
+            wp.launch(_add_into, dim=self.shape[0], device=self.device, inputs=[add, self._dose])
         return self._dose
 
     def rdot(self, g) -> np.ndarray:

@@ -23,6 +23,11 @@ The stacked layers (machine ``dual``) have ``StackedBeamletPlan``: both layers' 
 optimized, each with its own DLG and transmission (``calibrate_mlc.py --machine dual``).
 Its open-field term is the part under both layers; under one layer only, a bixel outside
 the beamlet layout passes nothing in the model (the single MLC's model passes ``T`` there).
+
+``device`` holds the Dij and the open-field columns on a Warp device (``gpu_fmo.DeviceDij``:
+float32 values, float64 sums), and ``plan.optimize`` then evaluates the objective there too
+(``objective_gradients``); the aperture model stays on the host, so only the beamlet
+weights and ``D^T g`` cross.
 """
 
 from __future__ import annotations
@@ -45,7 +50,8 @@ class BeamletPlan:
 
     def __init__(self, case, dij: sp.csc_matrix, layout: np.ndarray, dij_angles, angles,
                  field: sp.csc_matrix | None = None, dlg: float = 0.0,
-                 transmission: float = 0.0, machine=MACHINES["mlc"]) -> None:  # fmt: skip
+                 transmission: float = 0.0, machine=MACHINES["mlc"],
+                 device=None) -> None:  # fmt: skip
         if transmission and field is None:
             raise ValueError("leaf transmission needs the open-field columns")
         self._check_machine(machine)
@@ -64,6 +70,28 @@ class BeamletPlan:
         self.valid = self.index >= 0
         self.tips = None
         self._cached = (None, None, None)
+        self.on = {}  # name -> DeviceDij; empty on the host
+        self._objective = None  # gpu_dose.DeviceObjective, built on first use
+        if device is not None:
+            from gpu_fmo import DeviceDij
+
+            self.on = {"dij": DeviceDij(dij, device)}
+            if field is not None:
+                self.on["field"] = DeviceDij(field, device)
+
+    def _times(self, name: str, x: np.ndarray) -> np.ndarray:
+        """``M x`` of ``dij`` or ``field``, on the device if the plan has one."""
+        if name in self.on:
+            return self.on[name].dot(x).numpy()
+        m = getattr(self, name)
+        return m @ x.astype(m.dtype)  # a mixed-dtype product upcasts the whole matrix per call
+
+    def _transpose_times(self, name: str, g: np.ndarray) -> np.ndarray:
+        """``M^T g`` of ``dij`` or ``field``, on the device if the plan has one."""
+        if name in self.on:
+            return self.on[name].rdot(g)
+        m = getattr(self, name)
+        return m.T @ g.astype(m.dtype)
 
     @staticmethod
     def _check_machine(machine) -> None:
@@ -99,11 +127,14 @@ class BeamletPlan:
         return rows
 
     def fluence(self, weights: np.ndarray) -> np.ndarray:
-        """Beamlet weights (fluence units) of the plan's open part."""
+        """Beamlet weights (fluence units) of the plan's open part, in the Dij's dtype."""
+        return self._fluence(weights).astype(self.dij.dtype)
+
+    def _fluence(self, weights: np.ndarray) -> np.ndarray:
         x = np.zeros(self.dij.shape[1])
         open_part = self.open_weight * weights[:, None, None] * self.fractions
         np.add.at(x, self.index[self.valid], open_part[self.valid])
-        return x.astype(self.dij.dtype)  # a mixed-dtype product upcasts the whole Dij per call
+        return x
 
     def _field_weights(self, weights: np.ndarray) -> np.ndarray:
         x = np.zeros(self.field.shape[1])
@@ -112,16 +143,16 @@ class BeamletPlan:
             np.add.at(x, columns, self.transmission * weights[:, None] * self.rows)
         else:
             np.add.at(x, self.beam, self.transmission * weights)
-        return x.astype(self.field.dtype)
+        return x
 
     def transmitted(self, weights: np.ndarray) -> np.ndarray:
         """Return the dose under the leaves (flat; zero without transmission)."""
         if not self.transmission:
             return np.zeros(self.dij.shape[0])
-        return self.field @ self._field_weights(weights)
+        return self._times("field", self._field_weights(weights))
 
     def _apply(self, weights: np.ndarray) -> np.ndarray:
-        return self.dij @ self.fluence(weights) + self.transmitted(weights)
+        return self._times("dij", self._fluence(weights)) + self.transmitted(weights)
 
     def _gradients(self, grad: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """dL/d(beamlet weight) on ``(segments, rows, columns)``; dL/d(field) per segment.
@@ -130,16 +161,21 @@ class BeamletPlan:
         otherwise; it does not depend on the tips, so the cache holds across them.
         """
         if self._cached[0] is None or not np.array_equal(self._cached[0], grad):
-            gx = self.dij.T @ grad.astype(self.dij.dtype)
-            gf = np.zeros((self.n_segments, 1))
-            if self.transmission:
-                gc = self.field.T @ grad.astype(self.field.dtype)
-                gf = gc.reshape(-1, N_PAIRS)[self.beam] if self.per_row else gc[self.beam, None]
-            self._cached = (grad.copy(), np.where(self.valid, gx[self.index], 0.0), gf)
+            gc = self._transpose_times("field", grad) if self.transmission else None
+            self._cached = (grad.copy(), *self._spread(self._transpose_times("dij", grad), gc))
         return self._cached[1], self._cached[2]
 
+    def _spread(self, gx: np.ndarray, gc: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+        """``D^T g`` per bixel of each segment, ``F^T g`` per segment (``_gradients``)."""
+        gf = np.zeros((self.n_segments, 1))
+        if gc is not None:
+            gf = gc.reshape(-1, N_PAIRS)[self.beam] if self.per_row else gc[self.beam, None]
+        return np.where(self.valid, gx[self.index], 0.0), gf
+
     def _weight_gradient(self, grad: np.ndarray) -> np.ndarray:
-        g, gf = self._gradients(grad)
+        return self._weights_from(*self._gradients(grad))
+
+    def _weights_from(self, g: np.ndarray, gf: np.ndarray) -> np.ndarray:
         t = self.transmission
         shown = self.rows if self.per_row else 1.0
         return self.open_weight * (g * self.fractions).sum((1, 2)) + t * (gf * shown).sum(axis=1)
@@ -159,10 +195,35 @@ class BeamletPlan:
 
     def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int = 0) -> np.ndarray:
         """dL/d(tip), ``(segments, N_PAIRS, 2)``: the (shifted) tip bixel's fraction moves."""
-        g, _ = self._gradients(grad_dose.ravel())
+        return self._tips_from(weights, self._gradients(grad_dose.ravel())[0])
+
+    def _tips_from(self, weights: np.ndarray, g: np.ndarray) -> np.ndarray:
         out = edge_pick(g, self.edges) * self.rows[..., None]
         scale = (1.0 - self.transmission) / (BIXEL * TO_MID)
         return weights[:, None, None] * out * scale
+
+    @property
+    def objective_on_device(self) -> bool:
+        """Whether ``plan.optimize`` takes :meth:`objective_gradients` (a device plan)."""
+        return bool(self.on)
+
+    def objective_gradients(self, weights: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        """Loss, dL/d(tip) and dL/d(weight) at ``weights``, the objective on the device.
+
+        ``gpu_dose.DeviceObjective`` (``Case.objective``'s terms): the dose and its
+        gradient stay on the device; the beamlet weights go up and ``D^T g`` comes back.
+        """
+        if self._objective is None:
+            from gpu_dose import DeviceObjective
+
+            self._objective = DeviceObjective(self.case, self.on["dij"].device)
+        field = None
+        if self.transmission:
+            field = self.on["field"].dot(self._field_weights(weights))
+        loss, grad = self._objective(self.on["dij"].dot(self._fluence(weights), add=field))
+        gc = self.on["field"].rdot(grad) if self.transmission else None
+        g, gf = self._spread(self.on["dij"].rdot(grad), gc)
+        return loss, self._tips_from(weights, g), self._weights_from(g, gf)
 
 
 def edge_pick(g: np.ndarray, edges: np.ndarray) -> np.ndarray:
@@ -205,10 +266,10 @@ class StackedBeamletPlan(BeamletPlan):
     """
 
     def __init__(self, case, dij: sp.csc_matrix, layout: np.ndarray, dij_angles, angles,
-                 field: sp.csc_matrix | None, layers, machine) -> None:  # fmt: skip
+                 field: sp.csc_matrix | None, layers, machine, device=None) -> None:  # fmt: skip
         (dlg_p, t_p), (dlg_d, t_d) = layers
         super().__init__(case, dij, layout, dij_angles, angles, field=field,
-                         transmission=t_p * t_d, machine=machine)  # fmt: skip
+                         transmission=t_p * t_d, machine=machine, device=device)  # fmt: skip
         self.open_weight = 1.0  # the coefficients are in the fractions
         self.half_gaps = 0.5 * np.array([dlg_p, dlg_d])
         self.coefficients = np.array([t_d - t_p * t_d, t_p - t_p * t_d])
@@ -237,9 +298,8 @@ class StackedBeamletPlan(BeamletPlan):
         mixed = sum(c * open_fractions(e) for c, e in zip(self.coefficients, through, strict=True))
         self.fractions = (mixed + self.overlap * open_fractions(self.both)) * self.rows[..., None]
 
-    def tip_gradient(self, weights, grad_dose: np.ndarray, n_per_edge: int = 0) -> np.ndarray:
+    def _tips_from(self, weights: np.ndarray, g: np.ndarray) -> np.ndarray:
         """dL/d(tip), ``(segments, n_pairs, 2)``: each layer's own and its overlap edges."""
-        g, _ = self._gradients(grad_dose.ravel())
         overlap = edge_pick(g, self.both) * (self.both[..., 1:] > self.both[..., :1])
         out = np.zeros_like(self.tips)
         for k in (0, 1):

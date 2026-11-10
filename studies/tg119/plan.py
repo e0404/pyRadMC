@@ -439,6 +439,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     excludes ``dose_filter``. ``projection`` may be a ``gpu_projection.DeviceLeafProjection``
     independently of it.
 
+    A plan whose ``objective_on_device`` is true (``beamlet_dao.BeamletPlan`` with a
+    device) returns the loss and both gradients from ``objective_gradients``; it takes
+    neither ``device``, ``dose_average`` nor ``dose_filter``.
+
     ``rate`` (a ``delivery.RateLimit``, for a fixed dose rate) keeps every iterate
     deliverable: the weights are held at its minimum or above, and each interval's travel
     is capped by its segment's weight (``projection.cap_travel``) before the tips are
@@ -449,6 +453,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         raise ValueError("dose steps exclude a line search and dose averaging")
     if device and (dose_steps is None or dose_filter is not None):
         raise ValueError("the device loop carries dose steps and has no dose filter")
+    on_device = getattr(plan, "objective_on_device", False)
+    if on_device and (device or dose_average is not None or dose_filter is not None):
+        raise ValueError("a plan with its objective on the device takes no device loop, "
+                         "dose average or dose filter")  # fmt: skip
     if device:
         from gpu_dose import DeviceGradientBox, DeviceObjective, DeviceSegmentDoses, step_targets
 
@@ -504,6 +512,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
                 best = (loss, tips.copy(), weights.copy())
             g_tips = plan.contract(weights, *device_box(grad_flat), n_edge)
             g_w = doses.transpose_dot(grad_flat)
+        elif on_device:  # a beamlet plan with its Dij and objective on the device
+            loss, g_tips, g_w = plan.objective_gradients(weights)
+            if keep_best and loss < best[0]:
+                best = (loss, tips.copy(), weights.copy())
         else:
             if dose_average is not None:
                 part = (1.0 - dose_average) * dij
