@@ -1,0 +1,158 @@
+{
+ "setting": "arc",
+ "segments": 90,
+ "beamlets": 10881,
+ "leaf_model": "dlg",
+ "dlg": 0.12876919888130142,
+ "transmission": 0.005498326433663287,
+ "field_columns": 4.520711099961773,
+ "dij": 24.421177700161934,
+ "beamlet_build": 1.0066283997148275,
+ "beamlet_device": true,
+ "dij_upload": 4.96176839992404,
+ "dij_histories": 40000,
+ "dij_margin": 1.0,
+ "start_beamlets": {
+  "loss": 317736.12214390305,
+  "target_D95": 53.16769072471883,
+  "target_D10": 61.78381458053814,
+  "target_mean": 59.318341199136114,
+  "core_D10": 5.720866238380958,
+  "core_mean": 2.2667724183440394,
+  "body_mean": 0.9008971268405875
+ },
+ "final_in_sample": {
+  "loss": 13539.266269791267,
+  "target_D95": 59.740540677667305,
+  "target_D10": 62.95377006880774,
+  "target_mean": 61.55349214541509,
+  "core_D10": 6.543322382355921,
+  "core_mean": 2.6018193648904018,
+  "body_mean": 1.0244339197368686
+ },
+ "final_out_of_sample": {
+  "loss": 16060.373524774977,
+  "target_D95": 59.364582793106635,
+  "target_D10": 62.8418407033915,
+  "target_mean": 61.49075367097878,
+  "core_D10": 6.545763638403942,
+  "core_mean": 2.599155460097149,
+  "body_mean": 1.0222962959964144
+ },
+ "final": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "swo": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "segment_weights": 13.31085649994202,
+ "iterations": 1000,
+ "dao_wall": 26.083929699845612,
+ "evaluation": 0.0,
+ "beamlet_budget": 600.0,
+ "iteration_cap": 1000,
+ "tail_drop": 0.021783038995994777,
+ "max_travel_iso": 2.083345373883086,
+ "machine": "y",
+ "field": 1.5,
+ "air_margin": 3.0,
+ "seed": 1,
+ "rate_limit": null,
+ "collimator_field": [
+  8.5,
+  7.0
+ ],
+ "head": "standard",
+ "beam": "6x",
+ "objective_spec": [
+  [
+   "Target",
+   "SquaredUnderdosing",
+   60.0,
+   50000.0
+  ],
+  [
+   "Target",
+   "SquaredOverdosing",
+   62.0,
+   6000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   30.0,
+   1000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "Esophagus",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ],
+  [
+   "Heart",
+   "SquaredOverdosing",
+   10.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   20.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "BODY",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ]
+ ],
+ "final_rescored": {
+  "loss": 15634.063483438016,
+  "target_D95": 60.1391582206464,
+  "target_D10": 64.17499006238756,
+  "target_mean": 62.60445836794593,
+  "core_D10": 6.761936439438031,
+  "core_mean": 2.718282349914497,
+  "body_mean": 1.1269718922887395,
+  "loss_2M": 38475.96924691641,
+  "loss_8M": 21344.539924307614,
+  "loss_32M": 19545.96109026936,
+  "loss_32M_predicted": 17061.682593655416,
+  "loss_8M_32M": 18946.43481225661,
+  "metrics_32M": {
+   "loss": 19545.96109026936,
+   "target_D95": 60.60722063435303,
+   "target_D10": 63.843545414881554,
+   "target_mean": 62.57380512622939,
+   "core_D10": 6.764943720812674,
+   "core_mean": 2.713255386804937,
+   "body_mean": 1.12798925899588
+  }
+ }
+}
