@@ -1,0 +1,17 @@
+1THA225: target 200 cc; D95 = 60 Gy on each plan's own dose, or on the dose after @
+                               limit                 matRad (PB)                      arc_T1
+target D95 (Gy)                                            60.00                       60.00
+target V60 Gy (%)                                          95.00                       95.00
+target D98 (Gy)                                            55.94                       58.98
+target D2 (Gy)                                             66.51                       65.46
+target CI (Paddick)                                         0.82                        0.92
+target V66 Gy (%)                2.5                      5.04 NO                      0.20 ok
+SpinalCord D0.03 cc (Gy)        50.5                      6.87 ok                     19.04 ok
+Esophagus D0.03 cc (Gy)         73.5                      5.13 ok                     26.39 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      0.70 ok                      6.08 ok
+Lungs-PTV V35 Gy (%)            33.0                      6.95 ok                      4.81 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.48 ok                      0.07 ok
+Lungs-PTV V5 Gy (%)             33.0                     28.47 ok                     43.55 NO
+Lungs-PTV mean (Gy)             18.0                      7.32 ok                      8.75 ok
+Heart V30 Gy (%)                30.0                      5.42 ok                      6.92 ok
