@@ -1,0 +1,41 @@
+m0_s1 clocks 210 MHz, 0x0000000000000001
+m0_s1 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.8 s
+m0_s1   150 iterations, median forward 0.17 s, gradient 0.05 s, projection 0.005 s; evaluation 0.0 s
+m0_s1   60 iterations, median forward 0.34 s, gradient 0.10 s, projection 0.011 s; evaluation 0.0 s
+m0_s1 elapsed 94 s
+m0_s2 clocks 1875 MHz, 0x0000000000000400
+m0_s2 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.7 s
+m0_s2   150 iterations, median forward 0.17 s, gradient 0.05 s, projection 0.006 s; evaluation 0.0 s
+m0_s2   60 iterations, median forward 0.35 s, gradient 0.10 s, projection 0.009 s; evaluation 0.0 s
+m0_s2 elapsed 94 s
+m0_s3 clocks 1860 MHz, 0x0000000000000400
+m0_s3 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.8 s
+m0_s3   150 iterations, median forward 0.17 s, gradient 0.05 s, projection 0.005 s; evaluation 0.0 s
+m0_s3   60 iterations, median forward 0.34 s, gradient 0.10 s, projection 0.009 s; evaluation 0.0 s
+m0_s3 elapsed 94 s
+b0 clocks 1860 MHz, 0x0000000000000400
+b0 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.7 s
+b0 Traceback (most recent call last):
+b0 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 4.78 GiB for an array with shape (641592666,) and data type float64
+b0 elapsed 66 s
+m15_s1 clocks 345 MHz, 0x0000000000000001
+m15_s1 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.0 s
+m15_s1   150 iterations, median forward 0.26 s, gradient 0.10 s, projection 0.005 s; evaluation 0.0 s
+m15_s1   60 iterations, median forward 0.52 s, gradient 0.19 s, projection 0.010 s; evaluation 0.0 s
+m15_s1 elapsed 140 s
+m15_s2 clocks 1860 MHz, 0x0000000000000400
+m15_s2 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.0 s
+m15_s2   150 iterations, median forward 0.26 s, gradient 0.10 s, projection 0.005 s; evaluation 0.0 s
+m15_s2   60 iterations, median forward 0.51 s, gradient 0.19 s, projection 0.009 s; evaluation 0.0 s
+m15_s2 elapsed 141 s
+m15_s3 clocks 1860 MHz, 0x0000000000000400
+m15_s3 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.3 s
+m15_s3   150 iterations, median forward 0.26 s, gradient 0.10 s, projection 0.005 s; evaluation 0.0 s
+m15_s3   60 iterations, median forward 0.51 s, gradient 0.19 s, projection 0.009 s; evaluation 0.0 s
+m15_s3 elapsed 142 s
+b15 clocks 1860 MHz, 0x0000000000000400
+b15 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.1 s
+b15 Traceback (most recent call last):
+b15 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 4.17 GiB for an array with shape (559095767,) and data type float64
+b15 elapsed 88 s
+DONE

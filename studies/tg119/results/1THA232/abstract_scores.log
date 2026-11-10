@@ -1,0 +1,24 @@
+arc_m0_s1    final: loss 2M    378682  8M    231679  ->    182678   target D95  59.3 D10  65.2   core D10  33.4
+arc_m0_s1    final: 2M   378682  8M   231679  32M   212772 (2M/8M fit predicts   194929)   extrapolated 2M/8M   182678  8M/32M   206470
+arc_m0_s2    final: loss 2M    387372  8M    232779  ->    181248   target D95  59.2 D10  65.2   core D10  33.3
+arc_m0_s2    final: 2M   387372  8M   232779  32M   212240 (2M/8M fit predicts   194131)   extrapolated 2M/8M   181248  8M/32M   205394
+arc_m0_s3    final: loss 2M    372704  8M    231931  ->    185006   target D95  59.3 D10  65.3   core D10  33.6
+arc_m0_s3    final: 2M   372704  8M   231931  32M   213088 (2M/8M fit predicts   196737)   extrapolated 2M/8M   185006  8M/32M   206807
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b0_beamlet_dlg.npz'
+arc_m15_s1   final: loss 2M    367688  8M    237786  ->    194486   target D95  59.2 D10  65.2   core D10  32.9
+arc_m15_s1   final: 2M   367688  8M   237786  32M   215665 (2M/8M fit predicts   205311)   extrapolated 2M/8M   194486  8M/32M   208291
+arc_m15_s2   final: loss 2M    370573  8M    235601  ->    190610   target D95  59.2 D10  65.2   core D10  32.9
+arc_m15_s2   final: 2M   370573  8M   235601  32M   213691 (2M/8M fit predicts   201858)   extrapolated 2M/8M   190610  8M/32M   206388
+arc_m15_s3   final: loss 2M    361803  8M    237772  ->    196429   target D95  59.2 D10  65.2   core D10  33.1
+arc_m15_s3   final: 2M   361803  8M   237772  32M   215717 (2M/8M fit predicts   206765)   extrapolated 2M/8M   196429  8M/32M   208365
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b15_beamlet_dlg.npz'
+no arc_b0_beamlet_dlg: b0 left out
+no arc_b15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA232\abstract_figure.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA232\abstract_figures
+DONE

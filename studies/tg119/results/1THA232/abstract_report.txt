@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 139, in <module>
+    main()
+    ~~~~^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 100, in main
+    plans[name] = normalized(saved_dose(plan, case), saved_dose(reference, case), target, rx)
+                             ~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\patient_report.py", line 82, in saved_dose
+    with open(RESULTS / f"{name}.json") as f:
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_b0_beamlet_dlg.json'

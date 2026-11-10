@@ -1,0 +1,3 @@
+plan,machine,MU per fraction,delivery (min),undeliverable sectors,mean open area (cm2),leaf travel (cm),small openings,MCS
+MC DAO, 0 T,generic C-arm,249,1.15,0,98.6,1172,0.029,0.632
+MC DAO, 1.5 T,generic C-arm,249,1.12,0,99.5,1098,0.037,0.643
