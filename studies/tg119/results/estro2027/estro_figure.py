@@ -218,9 +218,7 @@ def polar(ax, field, title):
         ax.plot(theta, hi, color=colour, ls=style, lw=0.8)
         mu = sc["mu"] / sc["spacing"]
         t, r = closed(ap.angles, mu_lo + (mu_hi - mu_lo) * mu / mu_max)
-        if key.startswith("mc"):
-            ax.fill_between(t, mu_lo, r, step="mid", color=colour, alpha=0.35, lw=0)
-        ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)
+        ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)  # no fill: reads as leaves
         g = np.clip(sc["gantry"], g_min, g_max)
         t, r = closed(ap.angles, sp_lo + (sp_hi - sp_lo) * (g - g_min) / (g_max - g_min))
         ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)
@@ -233,13 +231,14 @@ def polar(ax, field, title):
     ax.set_xticks(np.radians([0, 270]), ["0°", "270°"])
     ax.tick_params(axis="x", pad=-1, labelsize=FS - 1)
     ax.spines["polar"].set_visible(False)
-    # band labels along the ring at 90 deg, in the band's colour
-    for r, text, colour, back in ((ring + 0.55 * reach, "leaves", INK, "white"),
-                                  (0.5 * (mu_lo + mu_hi), f"MU/° 0–{mu_max:.1f}", MU_INK, MU_BAND),
-                                  (0.5 * (sp_lo + sp_hi), f"{g_min:g}–{g_max:g} °/s", SP_INK,
-                                   SP_BAND)):
-        ax.text(np.radians(90), r, text, fontsize=FS - 1.5, color=colour, ha="center",
-                va="center", rotation=-90, fontweight="bold", zorder=6,
+    # band labels in the band's colour: leaves and speed along the ring at 90 deg, MU/deg at
+    # 0 deg, where the MU line runs flat and does not cross the text
+    for deg, rot, r, text, colour, back in (
+            (90, -90, ring + 0.55 * reach, "leaves", INK, "white"),
+            (0, 0, 0.5 * (mu_lo + mu_hi), f"MU/° 0–{mu_max:.1f}", MU_INK, MU_BAND),
+            (90, -90, 0.5 * (sp_lo + sp_hi), f"{g_min:g}–{g_max:g} °/s", SP_INK, SP_BAND)):
+        ax.text(np.radians(deg), r, text, fontsize=FS - 1.5, color=colour, ha="center",
+                va="center", rotation=rot, fontweight="bold", zorder=6,
                 bbox=dict(fc=back, ec="none", pad=0.5, alpha=0.9))
     ax.set_title(title, loc="left", color=INK, fontsize=FS + 0.5, pad=7)
     times = " vs ".join(f"{plans[k][0]['total'] / 60:.2f}" for k, *_ in pair)

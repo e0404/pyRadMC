@@ -46,3 +46,11 @@ cb15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.3000000000000000
 cb15 Traceback (most recent call last):
 cb15 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 6.55 GiB for an array with shape (879502936,) and data type float64
 cb15 elapsed 169 s
+retry cb15 (host RAM) commit db00041, 40000 histories
+cb15 clocks 210 MHz, 0x0000000000000001
+cb15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 34.0 s
+cb15   beamlet Dij: 32952 beamlets on 90 angles, 40,000 histories each: 110.1 s (709,458,074 nnz)
+cb15   leaf model: DLG 1.40 mm, transmission 0.69 %; open-field columns 8.1 s
+cb15   Dij on cuda:0: 17.1 s
+cb15   1000 iterations, median step 0.104 s; beamlet loss fell 0.42 % over the last fifth
+cb15 elapsed 411 s

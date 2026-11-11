@@ -38,3 +38,6 @@ Traceback (most recent call last):
 FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
 no arc_cb15_beamlet_dlg: b15 left out
 wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
+arc_cb15_beamlet_dlg final: loss 2M    602490  8M    462294  ->    415562   target D95  59.7 D10  66.3   core D10  31.5
+arc_cb15_beamlet_dlg final: 2M   602490  8M   462294  32M   431318 (2M/8M fit predicts   427245)   extrapolated 2M/8M   415562  8M/32M   420993
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
