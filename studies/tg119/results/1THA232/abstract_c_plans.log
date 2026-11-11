@@ -1,0 +1,26 @@
+commit 0f28278; beamlet arm --beamlet-device --dao-histories 40000
+c0_s1 clocks 210 MHz, 0x0000000000000001
+c0_s1 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.9 s
+c0_s1   150 iterations, median forward 0.17 s, gradient 0.05 s, projection 0.005 s; evaluation 0.0 s
+c0_s1   60 iterations, median forward 0.34 s, gradient 0.09 s, projection 0.008 s; evaluation 0.0 s
+c0_s1 elapsed 89 s
+cb0 clocks 1875 MHz, 0x0000000000000400
+cb0 TG119 on (143, 92, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 12.8 s
+cb0   beamlet Dij: 54903 beamlets on 90 angles, 40,000 histories each: 63.7 s (838,697,191 nnz)
+cb0   leaf model: DLG 1.35 mm, transmission 0.46 %, DLG 1.15 mm, transmission 0.45 %; open-field columns 2.0 s
+cb0   Dij on cuda:0: 20.5 s
+cb0   1000 iterations, median step 0.142 s; beamlet loss fell 1.11 % over the last fifth
+cb0 elapsed 325 s
+c15_s1 clocks 210 MHz, 0x0000000000000001
+c15_s1 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.8 s
+c15_s1   150 iterations, median forward 0.28 s, gradient 0.09 s, projection 0.005 s; evaluation 0.0 s
+c15_s1   60 iterations, median forward 0.54 s, gradient 0.16 s, projection 0.008 s; evaluation 0.0 s
+c15_s1 elapsed 145 s
+cb15 clocks 1860 MHz, 0x0000000000000400
+cb15 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.2 s
+cb15   beamlet Dij: 38974 beamlets on 90 angles, 40,000 histories each: 84.2 s (793,686,699 nnz)
+cb15   leaf model: DLG 1.40 mm, transmission 0.69 %; open-field columns 6.4 s
+cb15   Dij on cuda:0: 20.5 s
+cb15   1000 iterations, median step 0.133 s; beamlet loss fell 0.50 % over the last fifth
+cb15 elapsed 364 s
+DONE

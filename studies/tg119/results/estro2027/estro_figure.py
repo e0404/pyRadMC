@@ -36,7 +36,11 @@ from patient_limits_figure import limits_on  # noqa: E402
 from patient_report import LIMITS, saved_dose  # noqa: E402
 from report import dvh  # noqa: E402
 
-OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("results/estro2027/estro_figure1.png")
+# ESTRO_SET=c: option C heads, the Ethos-like stacked MLC at 0 T and the Unity-like turned
+# head at 1.5 T, for (a-e); (f-h) stay the option A cohort (generic C-arm)
+SET = os.environ.get("ESTRO_SET", "a")
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(
+    "results/estro2027/estro_figure1" + ("_c" if SET == "c" else "") + ".png")
 RESULTS = Path("results")
 INK, GREY = "#222222", "#8a8a8a"
 MC, DIJ = "#c0392b", "#2c3e50"  # dMC-DAO, MC-beamlet DAO (Dij)
@@ -52,14 +56,21 @@ SCEN = (("mc0", "arc_m0_s1", "dMC-DAO 0 T", "-"),
         ("mc15", "arc_m15_s1", "dMC-DAO 1.5 T", ":"),
         ("b0", "arc_b0_beamlet_dlg", "Dij 0 T", "--"),
         ("b15", "arc_b15_beamlet_dlg", "Dij 1.5 T", "-."))
+if SET == "c":
+    SCEN = (("mc0", "arc_c0_s1", "dMC-DAO 0 T", "-"),
+            ("mc15", "arc_c15_s1", "dMC-DAO 1.5 T", ":"),
+            ("b0", "arc_cb0_beamlet_dlg", "Dij 0 T", "--"),
+            ("b15", "arc_cb15_beamlet_dlg", "Dij 1.5 T", "-."))
+HEAD_NAME = ({"0": "Ethos-like", "15": "Unity-like"} if SET == "c"
+             else {"0": "C-arm", "15": "C-arm"})
 # limits left out of the DVH per case: (structure, dose Gy); 1THA232 cannot meet lung V5
 HIDDEN = {"1THA232": {("lungs minus PTV", 5.0)}}
 SHORT = {"PTV": "PTV", "lungs minus PTV": "lungs−PTV", "heart": "heart",
          "oesophagus": "oesophagus", "spinal cord": "cord"}
 LUNG_WINDOW = (-1000.0, 300.0)  # HU: W 1300 / L -350, lung tissue and the soft-tissue tumour
 WASH_ALPHA = 0.42  # lighter than the patient figures' 0.6, still above a clinical wash
-HALF_X, HALF_Y = 12.0, 7.75
-LEG_GY = 40.5  # left edge of the scenario legend in the DVH  # cm around the isocentre shown in the slices
+HALF_X, HALF_Y = 12.0, 7.75  # cm around the isocentre shown in the slices
+LEG_GY = 40.5  # left edge of the scenario legend in the DVH
 
 case = load_case()
 target = case.structures[case.target]
@@ -153,7 +164,7 @@ for col, (field, name, lab) in enumerate((("0", "0 T", "b"), ("15", "1.5 T", "c"
     y_hi = min(case.iso[1] + HALF_Y, max(extent[2], extent[3]))
     ax.set_ylim(y_hi, y_lo)
     ax.set_xticks([]), ax.set_yticks([])
-    letter(ax, f"({lab}) dMC-DAO, {name}")
+    letter(ax, f"({lab}) dMC-DAO, {name}" + (f", {HEAD_NAME[field]}" if SET == "c" else ""))
 cax = fig.add_axes((0.1, 0.551, 0.8, 0.007))
 bar = fig.colorbar(im, cax=cax, orientation="horizontal")
 bar.solids.set_alpha(1.0)
@@ -227,7 +238,8 @@ def polar(ax, field, title):
 
 for col, (field, name, lab) in enumerate((("0", "0 T", "d"), ("15", "1.5 T", "e"))):
     ax = fig.add_axes((0.025 + 0.5 * col, 0.287, 0.45, 0.193), projection="polar")
-    mu_max, g_min, g_max = polar(ax, field, f"({lab}) per gantry angle, {name}")
+    mu_max, g_min, g_max = polar(ax, field, f"({lab}) per gantry angle, {name}" if SET != "c"
+                                 else f"({lab}) {name}, {HEAD_NAME[field]}")
 fig.legend(handles=[Line2D([], [], color=MC, ls="-", lw=1.0, label="dMC-DAO"),
                     Line2D([], [], color=DIJ, ls="--", lw=1.0, label="MC-beamlet DAO (Dij)")],
            loc="center", bbox_to_anchor=(0.5, 0.258), ncol=2, frameon=False, fontsize=FS - 1,
@@ -262,7 +274,8 @@ for k, (metric, title, unit) in enumerate(metrics):
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", alpha=0.25, lw=0.4)
     ax.set_title(title, loc="left", color=INK, fontsize=FS + 0.5, pad=7)
-fig.text(0.5, 0.004, f"{len(cases)} cases; per field left: Dij, right: dMC-DAO; bar: median",
+fig.text(0.5, 0.004, f"{len(cases)} cases" + (", option A C-arm" if SET == "c" else "")
+         + (": " if SET == "c" else "; per field ") + "left Dij, right dMC-DAO; bar: median",
          ha="center", va="bottom", fontsize=FS - 1, color=INK)
 fig.savefig(OUT, dpi=100)
 print("wrote", OUT, "cases", cases)
