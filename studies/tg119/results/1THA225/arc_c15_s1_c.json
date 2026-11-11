@@ -1,0 +1,133 @@
+{
+ "setting": "arc",
+ "segments": 45,
+ "recalculated": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "segment_weights": 6.698651999933645,
+ "start": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "final": {
+  "loss": NaN,
+  "target_D95": NaN,
+  "target_D10": NaN,
+  "target_mean": NaN,
+  "core_D10": NaN,
+  "core_mean": NaN,
+  "body_mean": NaN
+ },
+ "iterations": 150,
+ "dao_wall": 61.30707900063135,
+ "evaluation": 0.0,
+ "max_travel_iso": 4.166666968605113,
+ "lr": 0.03,
+ "weight_lr": 0.05,
+ "forward": 2000000,
+ "forward_max": 2000000,
+ "budget": 20000.0,
+ "lr_start": null,
+ "lr_decay": 50.0,
+ "schedule": "geometric",
+ "theta": 1.0,
+ "weight_hold": 0,
+ "iteration_cap": 150,
+ "backtrack": false,
+ "grow_step": 1.2,
+ "max_scale": 10.0,
+ "stationary": null,
+ "aperture_sampling": 0.1,
+ "aperture_margin": 0.25,
+ "machine": "y",
+ "field": 1.5,
+ "air_margin": 3.0,
+ "score_coarsen": 1,
+ "dose_average": null,
+ "dose_filter": null,
+ "edge_divisor": 2000,
+ "ct_coarsen": 1,
+ "ecut": null,
+ "dose_steps": 30000,
+ "dose_refresh": 0,
+ "device_loop": true,
+ "jaw_travel_iso": 2.88,
+ "rate_limit": {
+  "travel_per_weight": 1.8954052396380712,
+  "min_weight": 0.7034555489505423
+ },
+ "averaged_from": null,
+ "collimator_field": [
+  11.0,
+  12.959999999999999
+ ],
+ "head": "unity",
+ "beam": "7x-fff",
+ "objective_spec": [
+  [
+   "Target",
+   "SquaredUnderdosing",
+   60.0,
+   50000.0
+  ],
+  [
+   "Target",
+   "SquaredOverdosing",
+   62.0,
+   6000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   30.0,
+   1000.0
+  ],
+  [
+   "SpinalCord",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "Esophagus",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ],
+  [
+   "Heart",
+   "SquaredOverdosing",
+   10.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   20.0,
+   300.0
+  ],
+  [
+   "Lungs",
+   "SquaredOverdosing",
+   0.0,
+   50.0
+  ],
+  [
+   "BODY",
+   "SquaredOverdosing",
+   30.0,
+   300.0
+  ]
+ ]
+}

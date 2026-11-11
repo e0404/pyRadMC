@@ -8,3 +8,15 @@ arc_cb15_beamlet_dlg final: loss 2M    350528  8M    261777  ->    232194   targ
 arc_cb15_beamlet_dlg final: 2M   350528  8M   261777  32M   245832 (2M/8M fit predicts   239590)   extrapolated 2M/8M   232194  8M/32M   240517
 wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA232\abstract_figure_c.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA232\abstract_figures_c
 DONE
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA232\\arc_cb15h60_beamlet_dlg.npz'

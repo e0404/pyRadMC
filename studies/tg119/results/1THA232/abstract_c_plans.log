@@ -24,3 +24,25 @@ cb15   Dij on cuda:0: 20.5 s
 cb15   1000 iterations, median step 0.133 s; beamlet loss fell 0.50 % over the last fifth
 cb15 elapsed 364 s
 DONE
+commit dbb875b; cb15h60: Unity-like Dij at 60k
+cb15h60 clocks 210 MHz, 0x0000000000000001
+cb15h60 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 13.2 s
+cb15h60   beamlet Dij: 38974 beamlets on 90 angles, 60,000 histories each: 131.6 s (984,883,299 nnz)
+cb15h60   leaf model: DLG 1.40 mm, transmission 0.69 %; open-field columns 6.2 s
+cb15h60   Dij on cuda:0: 25.4 s
+cb15h60 Traceback (most recent call last):
+cb15h60 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 7.34 GiB for an array with shape (985209587,) and data type int64
+cb15h60 elapsed 461 s
+DONE
+retry cb15h60 (host RAM) commit bfb1e37, 60000 histories
+cb15h60 clocks 210 MHz, 0x0000000000000001
+cb15h60 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 20.4 s
+cb15h60 Traceback (most recent call last):
+cb15h60 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 88.9 MiB for an array with shape (11655330,) and data type float64
+cb15h60 elapsed 72 s
+retry cb15h60 (host RAM) commit bfb1e37, 60000 histories
+cb15h60 clocks 210 MHz, 0x0000000000000001
+cb15h60 TG119 on (163, 112, 93) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 20.6 s
+cb15h60 Traceback (most recent call last):
+cb15h60 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 7.34 GiB for an array with shape (984883299,) and data type float64
+cb15h60 elapsed 135 s

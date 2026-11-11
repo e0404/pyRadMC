@@ -1,0 +1,38 @@
+commit bfb1e37; beamlet arm on the GPU, 40k (0 T) / 60k (1.5 T)
+c0_s1 clocks 210 MHz, 0x0000000000000001
+c0_s1 TG119 on (190, 96, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 15.4 s
+c0_s1   150 iterations, median forward 0.26 s, gradient 0.03 s, projection 0.004 s; evaluation 0.0 s
+c0_s1   60 iterations, median forward 0.51 s, gradient 0.06 s, projection 0.005 s; evaluation 0.0 s
+c0_s1 elapsed 114 s
+cb0 clocks 1860 MHz, 0x0000000000000400
+cb0 TG119 on (190, 96, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 15.6 s
+cb0 Traceback (most recent call last):
+cb0 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.74 GiB for an array with shape (367304828,) and data type float64
+cb0 elapsed 53 s
+c15_s1 clocks 240 MHz, 0x0000000000000001
+c15_s1 TG119 on (210, 116, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 15.9 s
+c15_s1   150 iterations, median forward 0.41 s, gradient 0.10 s, projection 0.004 s; evaluation 0.0 s
+c15_s1   60 iterations, median forward 0.81 s, gradient 0.17 s, projection 0.006 s; evaluation 0.0 s
+c15_s1 elapsed 198 s
+cb15 clocks 1860 MHz, 0x0000000000000400
+cb15 TG119 on (210, 116, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.2 s
+cb15   beamlet Dij: 15379 beamlets on 90 angles, 60,000 histories each: 59.8 s (442,420,112 nnz)
+cb15   leaf model: DLG 1.40 mm, transmission 0.69 %; open-field columns 6.9 s
+cb15   Dij on cuda:0: 11.6 s
+cb15   1000 iterations, median step 0.065 s; beamlet loss fell 0.47 % over the last fifth
+cb15 elapsed 243 s
+DONE
+retry cb0 (host RAM) commit bfb1e37, 40000 histories
+cb0 clocks 210 MHz, 0x0000000000000001
+cb0 TG119 on (190, 96, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 29.1 s
+cb0 Traceback (most recent call last):
+cb0 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.74 GiB for an array with shape (367304828,) and data type float64
+cb0 elapsed 65 s
+retry cb0 (host RAM) commit bfb1e37, 40000 histories
+cb0 clocks 210 MHz, 0x0000000000000001
+cb0 TG119 on (190, 96, 112) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 29.8 s
+cb0   beamlet Dij: 21436 beamlets on 90 angles, 40,000 histories each: 31.4 s (367,304,828 nnz)
+cb0   leaf model: DLG 1.35 mm, transmission 0.46 %, DLG 1.15 mm, transmission 0.45 %; open-field columns 1.9 s
+cb0   Dij on cuda:0: 9.2 s
+cb0   1000 iterations, median step 0.054 s; beamlet loss fell 1.11 % over the last fifth
+cb0 elapsed 178 s

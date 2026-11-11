@@ -1,0 +1,40 @@
+arc_c0_s1    final: loss 2M    445976  8M    240634  ->    172186   target D95  58.6 D10  64.1   core D10  32.7
+arc_c0_s1    final: 2M   445976  8M   240634  32M   188308 (2M/8M fit predicts   189298)   extrapolated 2M/8M   172186  8M/32M   170866
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb0_beamlet_dlg.npz'
+arc_c15_s1   final: loss 2M    449265  8M    344756  ->    309920   target D95  58.2 D10  64.4   core D10  30.6
+arc_c15_s1   final: 2M   449265  8M   344756  32M   316645 (2M/8M fit predicts   318629)   extrapolated 2M/8M   309920  8M/32M   307275
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
+DONE
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb0_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
+arc_cb0_beamlet_dlg final: loss 2M    744701  8M    419873  ->    311597   target D95  60.8 D10  67.0   core D10  36.1
+arc_cb0_beamlet_dlg final: 2M   744701  8M   419873  32M   336774 (2M/8M fit predicts   338666)   extrapolated 2M/8M   311597  8M/32M   309074
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB065\\arc_cb15_beamlet_dlg.npz'
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB065\abstract_figures_c

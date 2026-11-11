@@ -1,0 +1,37 @@
+arc_c0_s1    final: loss 2M    104535  8M     65835  ->     52935   target D95  59.1 D10  64.2   core D10  29.5
+arc_c0_s1    final: 2M   104535  8M    65835  32M    57699 (2M/8M fit predicts    56160)   extrapolated 2M/8M    52935  8M/32M    54987
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb0_beamlet_dlg.npz'
+arc_c15_s1   final: loss 2M    107369  8M     85373  ->     78041   target D95  58.8 D10  64.0   core D10  31.3
+arc_c15_s1   final: 2M   107369  8M    85373  32M    77433 (2M/8M fit predicts    79874)   extrapolated 2M/8M    78041  8M/32M    74787
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb15_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figures_c
+DONE
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb0_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figures_c
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb15_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THB116\\arc_cb15_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figure_c.png (and .pdf), 29 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figures_c
+arc_cb0_beamlet_dlg final: loss 2M    124914  8M     81196  ->     66623   target D95  60.4 D10  65.7   core D10  31.3
+arc_cb0_beamlet_dlg final: 2M   124914  8M    81196  32M    68933 (2M/8M fit predicts    70266)   extrapolated 2M/8M    66623  8M/32M    64845
+no arc_cb15_beamlet_dlg: b15 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figures_c
+arc_cb15_beamlet_dlg final: loss 2M    119773  8M     87557  ->     76818   target D95  59.9 D10  65.4   core D10  33.1
+arc_cb15_beamlet_dlg final: 2M   119773  8M    87557  32M    79940 (2M/8M fit predicts    79503)   extrapolated 2M/8M    76818  8M/32M    77401
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figure_c.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THB116\abstract_figures_c

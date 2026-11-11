@@ -1,0 +1,22 @@
+arc_c0_s1    final: loss 2M     96092  8M     66494  ->     56628   target D95  59.1 D10  63.9   core D10  18.8
+arc_c0_s1    final: 2M    96092  8M    66494  32M    61619 (2M/8M fit predicts    59094)   extrapolated 2M/8M    56628  8M/32M    59995
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA241\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA241\\arc_cb0_beamlet_dlg.npz'
+arc_c15_s1   final: loss 2M     82915  8M     66953  ->     61632   target D95  59.3 D10  63.9   core D10  18.7
+arc_c15_s1   final: 2M    82915  8M    66953  32M    62134 (2M/8M fit predicts    62962)   extrapolated 2M/8M    61632  8M/32M    60528
+arc_cb15_beamlet_dlg final: loss 2M     93840  8M     73205  ->     66327   target D95  60.0 D10  64.7   core D10  19.3
+arc_cb15_beamlet_dlg final: 2M    93840  8M    73205  32M    68284 (2M/8M fit predicts    68047)   extrapolated 2M/8M    66327  8M/32M    66643
+no arc_cb0_beamlet_dlg: b0 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figures_c
+DONE
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA241\\arc_cb0_beamlet_dlg.npz'
+Traceback (most recent call last):
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\NiklasLocal\\python\\pyradmc-study\\pyradmc\\studies\\tg119\\results\\1THA241\\arc_cb0_beamlet_dlg.npz'
+no arc_cb0_beamlet_dlg: b0 left out
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figure_c.png (and .pdf), 35 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figures_c
+arc_cb0_beamlet_dlg final: loss 2M    103961  8M     75746  ->     66340   target D95  60.7 D10  65.7   core D10  18.8
+arc_cb0_beamlet_dlg final: 2M   103961  8M    75746  32M    69002 (2M/8M fit predicts    68692)   extrapolated 2M/8M    66340  8M/32M    66754
+wrote C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figure_c.png (and .pdf), 41 panel files in C:\NiklasLocal\python\pyradmc-study\pyradmc\studies\tg119\results\1THA241\abstract_figures_c

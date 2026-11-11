@@ -1,0 +1,17 @@
+1THA245: target 154 cc; D95 = 60 Gy on each plan's own dose, or on the dose after @
+                               limit                 matRad (PB)                   arc_c0_s1         arc_cb0_beamlet_dlg                  arc_c15_s1        arc_cb15_beamlet_dlg
+target D95 (Gy)                                            60.00                       60.00                       60.00                       60.00                       60.00
+target V60 Gy (%)                                          95.00                       95.00                       95.00                       95.00                       95.00
+target D98 (Gy)                                            56.25                       59.05                       59.06                       58.80                       59.12
+target D2 (Gy)                                             67.41                       65.14                       64.85                       67.12                       67.10
+target CI (Paddick)                                         0.84                        0.87                        0.87                        0.81                        0.76
+target V66 Gy (%)                2.5                     17.83 NO                      0.23 ok                      0.21 ok                      7.69 NO                      6.77 NO
+SpinalCord D0.03 cc (Gy)        50.5                      2.76 ok                     13.19 ok                     30.24 ok                     36.25 ok                     32.72 ok
+Esophagus D0.03 cc (Gy)         73.5                      5.38 ok                     18.31 ok                     21.66 ok                     35.94 ok                     39.66 ok
+Esophagus V60 Gy (%)            15.3                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok                      0.00 ok
+Esophagus mean (Gy)             30.6                      0.92 ok                      5.16 ok                      5.37 ok                      9.60 ok                     10.22 ok
+Lungs-PTV V35 Gy (%)            33.0                      9.31 ok                      7.84 ok                      6.08 ok                      6.54 ok                      5.38 ok
+Lungs-PTV V60 Gy (%)             5.0                      0.42 ok                      0.19 ok                      0.06 ok                      0.13 ok                      0.16 ok
+Lungs-PTV V5 Gy (%)             33.0                     29.82 ok                     33.01 NO                     31.75 ok                     36.22 NO                     32.74 ok
+Lungs-PTV mean (Gy)             18.0                      8.79 ok                      7.93 ok                      7.25 ok                      7.55 ok                      7.04 ok
+Heart V30 Gy (%)                30.0                      5.19 ok                      4.84 ok                      4.63 ok                      5.50 ok                      5.39 ok

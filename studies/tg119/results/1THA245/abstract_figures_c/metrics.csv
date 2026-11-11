@@ -1,0 +1,5 @@
+plan,machine,MU per fraction,delivery (min),undeliverable sectors,mean open area (cm2),leaf travel (cm),small openings,MCS,leaf reversals,arc roughness (cm)
+MC DAO, 0 T,Ethos-like,257,0.69,0,36.0,858,0.068,0.547,0.139,0.405
+beamlet DAO, 0 T,Ethos-like,328,0.79,0,27.3,1208,0.141,0.434,0.129,0.589
+MC DAO, 1.5 T,Unity-like,234,0.55,0,39.5,576,0.150,0.543,0.060,0.164
+beamlet DAO, 1.5 T,Unity-like,257,0.60,0,35.3,736,0.270,0.464,0.077,0.282

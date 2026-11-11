@@ -37,7 +37,7 @@ from patient_report import LIMITS, near_max, saved_dose  # noqa: E402
 from report import dvh  # noqa: E402
 
 # ESTRO_SET=c: option C heads, the Ethos-like stacked MLC at 0 T and the Unity-like turned
-# head at 1.5 T, for (a-e); (f-h) stay the option A cohort (generic C-arm)
+# head at 1.5 T; (f-h) then read results/abstract_cohort_c.csv (cohort_c.py)
 SET = os.environ.get("ESTRO_SET", "a")
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(
     "results/estro2027/estro_figure1" + ("_c" if SET == "c" else "") + ".png")
@@ -70,7 +70,7 @@ SHORT = {"PTV": "PTV", "lungs minus PTV": "lungs−PTV", "heart": "heart",
 LUNG_WINDOW = (-1000.0, 300.0)  # HU: W 1300 / L -350, lung tissue and the soft-tissue tumour
 WASH_ALPHA = 0.42  # lighter than the patient figures' 0.6, still above a clinical wash
 HALF_X, HALF_Y = 12.0, 7.75  # cm around the isocentre shown in the slices
-LEG_GY, LEG_TOP = 58.5, 0.86  # right edge (Gy) and top (axes) of the DVH's legend
+LEG_GY, LEG_TOP = 67.0, 0.80  # right edge (Gy) and top (axes) of the DVH's legend
 
 case = load_case()
 target = case.structures[case.target]
@@ -261,19 +261,23 @@ fig.text(0.5, 0.246, "rings, inside out: leaf pair at the isocentre (dotted: axi
          ha="center", va="top", fontsize=FS - 1.5, color=INK)
 
 # (f-h) every scored case: Dij against dMC-DAO, joined per case
-rows = list(csv.DictReader(open(RESULTS / "abstract_cohort.csv", encoding="utf-8")))
+COHORT = "abstract_cohort_c.csv" if SET == "c" else "abstract_cohort.csv"  # c: cohort_c.py
+rows = list(csv.DictReader(open(RESULTS / COHORT, encoding="utf-8")))
 pairs = {}
 for r in rows:
     pairs.setdefault((r["patient"], r["field"]), {})[r["arm"]] = r
+pairs = {k: v for k, v in pairs.items() if len(v) == 2}  # both arms of the field scored
 cases = sorted({p for p, _ in pairs})
+n_of = {f: sum(1 for _, g in pairs if g == f) for f in ("0 T", "1.5 T")}
 metrics = (("leaf travel (cm)", "(f) leaf travel", "cm"),
            ("arc roughness (cm)", "(g) arc roughness", "cm"),
            ("delivery (min)", "(h) delivery", "min"))
 for k, (metric, title, unit) in enumerate(metrics):
     ax = fig.add_axes((0.12 + 0.325 * k, 0.045, 0.2, 0.13))
     for field, x0 in (("0 T", 0.0), ("1.5 T", 1.0)):
-        b = np.array([float(pairs[(p, field)]["beamlet DAO"][metric]) for p in cases])
-        m = np.array([float(pairs[(p, field)]["MC DAO"][metric]) for p in cases])
+        have = [p for p in cases if (p, field) in pairs]
+        b = np.array([float(pairs[(p, field)]["beamlet DAO"][metric]) for p in have])
+        m = np.array([float(pairs[(p, field)]["MC DAO"][metric]) for p in have])
         for bb, mm in zip(b, m):
             ax.plot([x0 - 0.17, x0 + 0.17], [bb, mm], color=GREY, lw=0.5, zorder=1)
         ax.plot(np.full(len(b), x0 - 0.17), b, "o", ms=2.3, color=DIJ, zorder=2)
@@ -286,8 +290,9 @@ for k, (metric, title, unit) in enumerate(metrics):
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", alpha=0.25, lw=0.4)
     ax.set_title(title, loc="left", color=INK, fontsize=FS + 0.5, pad=7)
-fig.text(0.5, 0.004, f"{len(cases)} cases" + (", option A C-arm" if SET == "c" else "")
-         + (": " if SET == "c" else "; per field ") + "left Dij, right dMC-DAO; bar: median",
+n_text = (f"{n_of['0 T']} cases" if n_of["0 T"] == n_of["1.5 T"]
+          else f"{n_of['0 T']}/{n_of['1.5 T']} cases (0/1.5 T)")
+fig.text(0.5, 0.004, n_text + "; per field left Dij, right dMC-DAO; bar: median",
          ha="center", va="bottom", fontsize=FS - 1, color=INK)
 fig.savefig(OUT, dpi=100)
 print("wrote", OUT, "cases", cases)

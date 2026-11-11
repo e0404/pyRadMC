@@ -1,0 +1,48 @@
+commit bfb1e37; beamlet arm on the GPU, 40k (0 T) / 60k (1.5 T)
+c0_s1 clocks 210 MHz, 0x0000000000000001
+c0_s1 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 33.9 s
+c0_s1   150 iterations, median forward 0.25 s, gradient 0.04 s, projection 0.005 s; evaluation 0.0 s
+c0_s1   60 iterations, median forward 0.49 s, gradient 0.08 s, projection 0.011 s; evaluation 0.0 s
+c0_s1 elapsed 134 s
+cb0 clocks 1860 MHz, 0x0000000000000400
+cb0 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.2 s
+cb0 Traceback (most recent call last):
+cb0 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 5.61 GiB for an array with shape (753063356,) and data type int64
+cb0 elapsed 86 s
+c15_s1 clocks 1860 MHz, 0x0000000000000400
+c15_s1 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.8 s
+c15_s1   150 iterations, median forward 0.43 s, gradient 0.12 s, projection 0.005 s; evaluation 0.0 s
+c15_s1   60 iterations, median forward 0.85 s, gradient 0.22 s, projection 0.007 s; evaluation 0.0 s
+c15_s1 elapsed 220 s
+cb15 clocks 1860 MHz, 0x0000000000000400
+cb15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 17.9 s
+cb15 Traceback (most recent call last):
+cb15 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 6.55 GiB for an array with shape (879502936,) and data type int64
+cb15 elapsed 170 s
+DONE
+retry cb0 (host RAM) commit bfb1e37, 40000 histories
+cb0 clocks 210 MHz, 0x0000000000000001
+cb0 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 35.0 s
+cb0 Traceback (most recent call last):
+cb0 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 62.4 MiB for an array with shape (8176443,) and data type int64
+cb0 elapsed 85 s
+retry cb15 (host RAM) commit bfb1e37, 60000 histories
+cb15 clocks 210 MHz, 0x0000000000000001
+cb15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 17.0 s
+cb15 Traceback (most recent call last):
+cb15 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 51.4 MiB for an array with shape (6743589,) and data type float64
+cb15 elapsed 98 s
+retry cb0 (host RAM) commit bfb1e37, 40000 histories
+cb0 clocks 210 MHz, 0x0000000000000001
+cb0 TG119 on (166, 98, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 33.4 s
+cb0   beamlet Dij: 46365 beamlets on 90 angles, 40,000 histories each: 67.2 s (753,063,356 nnz)
+cb0   leaf model: DLG 1.35 mm, transmission 0.46 %, DLG 1.15 mm, transmission 0.45 %; open-field columns 2.0 s
+cb0   Dij on cuda:0: 18.0 s
+cb0   1000 iterations, median step 0.112 s; beamlet loss fell 1.34 % over the last fifth
+cb0 elapsed 324 s
+retry cb15 (host RAM) commit bfb1e37, 60000 histories
+cb15 clocks 210 MHz, 0x0000000000000001
+cb15 TG119 on (186, 118, 122) voxels of (0.30000000000000004, 0.30000000000000004, 0.3) cm, setup 16.9 s
+cb15 Traceback (most recent call last):
+cb15 numpy._core._exceptions._ArrayMemoryError: Unable to allocate 6.55 GiB for an array with shape (879502936,) and data type float64
+cb15 elapsed 169 s
