@@ -33,7 +33,7 @@ from delivery import delivery_of, schedule, segment_mu  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from patient_figure import on_plane  # noqa: E402
 from patient_limits_figure import limits_on  # noqa: E402
-from patient_report import LIMITS, saved_dose  # noqa: E402
+from patient_report import LIMITS, near_max, saved_dose  # noqa: E402
 from report import dvh  # noqa: E402
 
 # ESTRO_SET=c: option C heads, the Ethos-like stacked MLC at 0 T and the Unity-like turned
@@ -70,7 +70,7 @@ SHORT = {"PTV": "PTV", "lungs minus PTV": "lungs−PTV", "heart": "heart",
 LUNG_WINDOW = (-1000.0, 300.0)  # HU: W 1300 / L -350, lung tissue and the soft-tissue tumour
 WASH_ALPHA = 0.42  # lighter than the patient figures' 0.6, still above a clinical wash
 HALF_X, HALF_Y = 12.0, 7.75  # cm around the isocentre shown in the slices
-LEG_GY = 40.5  # left edge of the scenario legend in the DVH
+LEG_GY, LEG_TOP = 58.5, 0.86  # right edge (Gy) and top (axes) of the DVH's legend
 
 case = load_case()
 target = case.structures[case.target]
@@ -102,11 +102,16 @@ def letter(ax, text):
 
 # (a) DVH with the limits
 ax = fig.add_axes((0.115, 0.79, 0.87, 0.162))
-levels = np.linspace(0.0, 1.13 * rx, 300)
 organs = _organs(case)
+names = {o for o, *_ in organs}
+# the dose axis reaches every shown organ's D0.03 cc limit
+XMAX = max([1.13 * rx] + [gy + 1.5 for n, m, gy in LIMITS if n in names and m[0] == "D"])
+levels = np.linspace(0.0, XMAX, 400)
 for key, _, _, style in SCEN:
     for _, name, colour, mask in organs:
         ax.plot(levels, dvh(doses[key], mask, levels), color=colour, ls=style, lw=0.9)
+mask_of = {o: m for o, _, _, m in organs}
+voxel_cc = float(np.prod(case.grid.spacing))
 for organ, name, colour, _ in organs:
     for gy, percent, marker in limits_on(organ, case):
         if (name, float(gy)) in HIDDEN.get(CASE, ()):
@@ -114,28 +119,35 @@ for organ, name, colour, _ in organs:
         ax.plot(gy, percent, marker, color=colour, ms=4.5, mec=INK, mew=0.5, zorder=5,
                 clip_on=False)
     for name, metric, gy in LIMITS:
-        if name == organ and metric[0] == "D" and gy <= 1.13 * rx:
+        if name == organ and metric[0] == "D":
             ax.axvline(gy, color=colour, lw=0.8, ls=(0, (1, 1.5)))
-ax.set_xlim(0, 1.13 * rx), ax.set_ylim(0, 102)
+            # each plan's D0.03 cc on the zero line: left of its limit line passes
+            for key, *_ in SCEN:
+                near = near_max(doses[key][mask_of[organ]], voxel_cc)
+                ax.plot(near, 0.0, "D", color=colour, ms=3.6, mec="white", mew=0.5,
+                        zorder=6, clip_on=False)
+ax.set_xlim(0, XMAX), ax.set_ylim(0, 102)
 ax.set_xlabel("dose (Gy)", labelpad=1), ax.set_ylabel("volume (%)", labelpad=1)
 ax.set_title(f"(a) DVH, example case ({cc:.0f} cc PTV), at D95 = 60 Gy", loc="left", color=INK,
              fontsize=FS + 0.5, pad=13)
 ax.spines[["top", "right"]].set_visible(False)
 ax.grid(alpha=0.25, lw=0.4)
 h1 = [Line2D([], [], color=c, lw=1.4, label=SHORT.get(n, n)) for _, n, c, _ in organs]
-h2 = [Line2D([], [], color=INK, marker="v", ls="none", ms=4, mew=0.5, mfc="white",
-              label="volume limit"),
-       Line2D([], [], color=INK, ls=(0, (1, 1.5)), lw=0.8, label="D0.03 cc limit")]
-h2 += [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s in SCEN]
+vol = Line2D([], [], color=INK, marker="v", ls="none", ms=4, mew=0.5, mfc="white",
+             label="volume limit")
+d003 = Line2D([], [], color=INK, ls=(0, (1, 1.5)), lw=0.8, marker="D", ms=3.2, mfc=INK,
+              mec="white", mew=0.5, markevery=[0], label="D0.03 cc: limit, plan")
+scen = [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s in SCEN]
+h2 = [scen[0], scen[1], vol, scen[2], scen[3], d003]  # 2 columns of 3, filled down
 leg = ax.legend(handles=h1, loc="lower left", bbox_to_anchor=(-0.02, 0.99), frameon=False,
                 handlelength=1.2, borderaxespad=0.0, ncol=5, columnspacing=0.8,
                 handletextpad=0.35, fontsize=FS - 1)
 ax.add_artist(leg)
-# the scenarios in the gap between the oesophagus and the PTV curves
-ax.legend(handles=h2, loc="upper left", bbox_to_anchor=(LEG_GY / (1.13 * rx), 0.985),
-          frameon=True, framealpha=0.9, edgecolor="none", handlelength=2.0,
-          labelspacing=0.15, borderaxespad=0.0, borderpad=0.2, handletextpad=0.4,
-          fontsize=FS - 1)
+# the scenarios and limit symbols between the oesophagus and the PTV curves
+ax.legend(handles=h2, loc="upper right", bbox_to_anchor=(LEG_GY / XMAX, LEG_TOP),
+          ncol=2, frameon=True, framealpha=0.85, edgecolor="none", handlelength=1.8,
+          labelspacing=0.15, columnspacing=0.8, borderaxespad=0.0, borderpad=0.25,
+          handletextpad=0.4, fontsize=FS - 1)
 
 # (b, c) dMC-DAO slices on a lung window
 patient = np.any(list(case.structures.values()), axis=0)
