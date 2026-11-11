@@ -2,12 +2,15 @@
 
     cd studies/tg119; python results/estro2027/estro_figure.py <case> [out.png]
 
-Rows: (a) one DVH of the example case, all four scenarios; (b) axial isocentre slices of
-dMC-DAO at 0 T and 1.5 T; (c) below each slice, the leaf row through the isocentre per
-gantry angle, dMC-DAO against MC-beamlet DAO (Dij) at that field; (d) optimization time of
-every scored case: leaf travel and arc roughness of dMC-DAO relative to the Dij arm. Reads the scored option A production plans (32M dose),
-each at D95 = 60 Gy on its own dose.
+(a) DVH of the example case, all four scenarios, with the dataset's limits; (b, c) axial
+isocentre dose of dMC-DAO at 0 T and 1.5 T on a lung-window CT; (d, e) per gantry angle at
+0 T and 1.5 T, dMC-DAO against MC-beamlet DAO (Dij): the leaf pair through the isocentre
+(inner ring), the MU per degree (middle ring) and the gantry speed of the delivery estimate
+(outer ring); (f-h) leaf travel, arc roughness and estimated delivery time of every scored
+case. Reads the scored option A production plans (32M dose), each at D95 = 60 Gy on its
+own dose, and results/abstract_cohort.csv.
 """
+import csv
 import json
 import os
 import sys
@@ -15,139 +18,236 @@ from pathlib import Path
 
 os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ["TG119_PTV_OVERRIDE_HU"] = "0"
-CASE = sys.argv[1] if len(sys.argv) > 1 else "2THA072"
+CASE = sys.argv[1] if len(sys.argv) > 1 else "1THA232"
 os.environ["TG119_OBJECTIVES"] = CASE
 sys.path.insert(0, os.getcwd())
 
+import case as case_module  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from abstract_figures import HALF_VIEW, _organs, colour_window, slice_panel  # noqa: E402
-from apertures import aperture, leaf_panel  # noqa: E402
+from abstract_figures import (CMAP, CUTOFF, _organs, colour_window,  # noqa: E402
+                              isodose_colours, isodose_levels)
+from apertures import aperture  # noqa: E402
 from case import HEADS, MACHINES, load_case  # noqa: E402
+from delivery import delivery_of, schedule, segment_mu  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from patient_report import saved_dose  # noqa: E402
+from patient_figure import on_plane  # noqa: E402
+from patient_limits_figure import limits_on  # noqa: E402
+from patient_report import LIMITS, saved_dose  # noqa: E402
 from report import dvh  # noqa: E402
 
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("results/estro2027/estro_figure1.png")
 RESULTS = Path("results")
-INK = "#222222"
-FS = 6.5
+INK, GREY = "#222222", "#8a8a8a"
+MC, DIJ = "#c0392b", "#2c3e50"  # dMC-DAO, MC-beamlet DAO (Dij)
+FS = 7.0
 plt.rcParams.update({"font.size": FS, "axes.titlesize": FS + 0.5, "axes.labelsize": FS,
                      "xtick.labelsize": FS - 0.5, "ytick.labelsize": FS - 0.5,
-                     "legend.fontsize": FS - 0.5, "font.family": "DejaVu Sans"})
-# scenario key, plan tag, label, DVH line style, runtime colour
-SCEN = (("mc0", "arc_m0_s1", "dMC-DAO 0 T", "-", "#c0392b"),
-        ("mc15", "arc_m15_s1", "dMC-DAO 1.5 T", ":", "#e67e73"),
-        ("b0", "arc_b0_beamlet_dlg", "MC-beamlet DAO (Dij) 0 T", "--", "#2c3e50"),
-        ("b15", "arc_b15_beamlet_dlg", "MC-beamlet DAO (Dij) 1.5 T", "-.", "#7f8c9d"))
+                     "legend.fontsize": FS - 0.5, "font.family": "DejaVu Sans",
+                     "axes.titlepad": 2.5})
+# scenario key, plan tag, label, DVH line style
+SCEN = (("mc0", "arc_m0_s1", "dMC-DAO 0 T", "-"),
+        ("mc15", "arc_m15_s1", "dMC-DAO 1.5 T", ":"),
+        ("b0", "arc_b0_beamlet_dlg", "MC-beamlet DAO (Dij) 0 T", "--"),
+        ("b15", "arc_b15_beamlet_dlg", "MC-beamlet DAO (Dij) 1.5 T", "-."))
 SHORT = {"PTV": "PTV", "lungs minus PTV": "lungs−PTV", "heart": "heart",
          "oesophagus": "oesophagus", "spinal cord": "cord"}
+LUNG_WINDOW = (-1000.0, 300.0)  # HU: W 1300 / L -350, lung tissue and the soft-tissue tumour
+WASH_ALPHA = 0.42  # lighter than the patient figures' 0.6, still above a clinical wash
+HALF_X, HALF_Y = 12.0, 7.75  # cm around the isocentre shown in the slices
 
 case = load_case()
 target = case.structures[case.target]
 rx = case.prescription
-doses, apertures = {}, {}
+cc = target.sum() * np.prod(case.grid.spacing)
+case_module.SYNTHRAD_OVERRIDE_HU = None  # the true CT under the wash (plans saw HU 0 in the PTV)
+ct = load_case().hu
+doses, apertures, plans = {}, {}, {}
 for key, tag, *_ in SCEN:
-    d = saved_dose(tag, case)
-    doses[key] = d * rx / np.percentile(d[target], 5)
+    raw = saved_dose(tag, case)
+    norm = rx / np.percentile(raw[target], 5)
+    doses[key] = raw * norm
     info = json.load(open(RESULTS / CASE / f"{tag}.json"))
     head, machine = info.get("head", "standard"), MACHINES[info.get("machine", "mlc")]
     with np.load(RESULTS / CASE / f"{tag}.npz") as saved:
-        angles, tips = saved["angles"], saved["final_tips"]
-    width, collimator = HEADS[head][1], HEADS[head][0]
+        angles, tips, weights = saved["angles"], saved["final_tips"], saved["final_weights"]
+    collimator, width = HEADS[head]
     apertures[key] = aperture(machine, angles, tips, width, collimator)
+    limits = delivery_of(head, machine.name)
+    plans[key] = (schedule(apertures[key], segment_mu(weights, norm, info.get("beam", "6x")),
+                           limits), limits)
 
 fig = plt.figure(figsize=(4.0, 8.0), dpi=100)
-gs = fig.add_gridspec(4, 2, height_ratios=[1.0, 0.95, 0.9, 0.7], left=0.13, right=0.9,
-                      top=0.975, bottom=0.05, hspace=0.45, wspace=0.25)
 
-# (a) DVH
-ax = fig.add_subplot(gs[0, :])
-levels = np.linspace(0.0, 1.15 * rx, 300)
+
+def letter(ax, text):
+    ax.set_title(text, loc="left", color=INK, fontsize=FS + 0.5)
+
+
+# (a) DVH with the limits
+ax = fig.add_axes((0.11, 0.792, 0.875, 0.183))
+levels = np.linspace(0.0, 1.13 * rx, 300)
 organs = _organs(case)
-for key, _, _, style, _ in SCEN:
+for key, _, _, style in SCEN:
     for _, name, colour, mask in organs:
         ax.plot(levels, dvh(doses[key], mask, levels), color=colour, ls=style, lw=0.9)
-ax.set_xlim(0, 1.15 * rx), ax.set_ylim(0, 102)
+for organ, _, colour, _ in organs:
+    for gy, percent, marker in limits_on(organ, case):
+        ax.plot(gy, percent, marker, color=colour, ms=4.5, mec=INK, mew=0.5, zorder=5,
+                clip_on=False)
+    for name, metric, gy in LIMITS:
+        if name == organ and metric[0] == "D" and gy <= 1.13 * rx:
+            ax.axvline(gy, color=colour, lw=0.8, ls=(0, (1, 1.5)))
+ax.set_xlim(0, 1.13 * rx), ax.set_ylim(0, 102)
 ax.set_xlabel("dose (Gy)", labelpad=1), ax.set_ylabel("volume (%)", labelpad=1)
-ax.set_title(f"(a) DVH, example case ({target.sum() * np.prod(case.grid.spacing):.0f} cc PTV)", loc="left", color=INK)
+letter(ax, f"(a) DVH, example case ({cc:.0f} cc PTV), at D95 = 60 Gy")
 ax.spines[["top", "right"]].set_visible(False)
 ax.grid(alpha=0.25, lw=0.4)
 h1 = [Line2D([], [], color=c, lw=1.4, label=SHORT.get(n, n)) for _, n, c, _ in organs]
-h2 = [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s, _ in SCEN]
-leg = ax.legend(handles=h1, loc="upper left", bbox_to_anchor=(0.28, 1.0), frameon=False,
-                handlelength=1.4, labelspacing=0.2, borderaxespad=0.1)
+h1 += [Line2D([], [], color=INK, marker="v", ls="none", ms=4, mew=0.5, mfc="white",
+              label="volume limit"),
+       Line2D([], [], color=INK, ls=(0, (1, 1.5)), lw=0.8, label="D0.03 cc limit")]
+h2 = [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s in SCEN]
+leg = ax.legend(handles=h1, loc="upper left", bbox_to_anchor=(0.25, 1.03), frameon=False,
+                handlelength=1.4, labelspacing=0.12, borderaxespad=0.1, ncol=2,
+                columnspacing=0.6, handletextpad=0.4, fontsize=FS - 1)
 ax.add_artist(leg)
-ax.legend(handles=h2, loc="upper left", bbox_to_anchor=(0.47, 1.0), frameon=False,
-          handlelength=2.2, labelspacing=0.2, borderaxespad=0.1)
+fig.legend(handles=h2, loc="center", bbox_to_anchor=(0.53, 0.738), frameon=False, ncol=2,
+           handlelength=2.4, labelspacing=0.15, columnspacing=1.0, fontsize=FS - 0.5)
 
-# (b) slices of dMC-DAO; (c) leaf rows below them
-for col, (field, name) in enumerate((("0", "0 T"), ("15", "1.5 T"))):
-    ax = fig.add_subplot(gs[1, col])
-    im = slice_panel(ax, case, doses["mc" + field], f"({'b'}) dMC-DAO, {name}")
-    ax.set_title(f"(b) dMC-DAO, {name}", loc="left", color=INK, fontsize=FS + 0.5)
-    body = np.argwhere(np.any(list(case.structures.values()), axis=0)[:, :, round(case.iso[2] / case.grid.spacing[2] - 0.5)])
-    sx, sy = case.grid.spacing[:2]
-    (x0, y0), (x1, y1) = body.min(0) * (sx, sy), (body.max(0) + 1) * (sx, sy)
-    ax.set_xlim(max(x0, case.iso[0] - 12.5), min(x1, case.iso[0] + 12.5))
-    ax.set_ylim(min(y1, case.iso[1] + 11.0), max(y0, case.iso[1] - 11.0))
-    for t in ax.texts:  # isodose labels: too small to read at this size
-        t.set_visible(False)
-    pax = fig.add_subplot(gs[2, col], projection="polar")
-    leaf_panel(pax, [(apertures["mc" + field], "dMC-DAO", "-"),
-                     (apertures["b" + field], "MC-beamlet DAO", "--")],
-               f"(c) leaves, isocentre row, {name}")
-    pax.title.set_fontsize(FS + 0.5)
-    pax.title.set_position((0.5, 1.0))
-    pax.tick_params(labelsize=FS - 1.5, pad=-2)
-    pax.set_xticks(np.radians([0, 90, 180, 270]), ["0°", "90°", "180°", "270°"])
-    pax.set_yticklabels([])
-    b = pax.get_position()
-    pax.set_position((b.x0 + 0.06 * b.width, b.y0 + 0.08 * b.height, 0.88 * b.width, 0.88 * b.height))
-    if pax.get_legend():
-        pax.get_legend().remove()
-cax = fig.add_axes((0.925, 0.535, 0.015, 0.165))
-bar = fig.colorbar(im, cax=cax)
+# (b, c) dMC-DAO slices on a lung window
+patient = np.any(list(case.structures.values()), axis=0)
+vmin, vmax = colour_window(rx)
+im = None
+for col, (field, name, lab) in enumerate((("0", "0 T", "b"), ("15", "1.5 T", "c"))):
+    ax = fig.add_axes((0.01 + 0.5 * col, 0.555, 0.48, 0.155))
+    hu, extent, xc, yc = on_plane(case, ct, "axial")
+    ax.imshow(hu, cmap="gray", vmin=LUNG_WINDOW[0], vmax=LUNG_WINDOW[1], extent=extent)
+    dose = doses["mc" + field]
+    shown = np.where(patient & (dose >= CUTOFF * rx), dose, np.nan)
+    im = ax.imshow(on_plane(case, shown, "axial")[0], cmap=CMAP, vmin=vmin, vmax=vmax,
+                   extent=extent, alpha=WASH_ALPHA)
+    cut = on_plane(case, dose, "axial")[0]
+    inside = on_plane(case, patient, "axial")[0]
+    ax.contour(xc, yc, np.where(inside, cut, 0.0) * 100.0 / rx, levels=isodose_levels(rx),
+               colors=isodose_colours(rx), linewidths=0.8)
+    for organ, _, colour, mask in organs:
+        own = organ == case.target
+        m = on_plane(case, mask, "axial")[0]
+        if m.any():
+            ax.contour(xc, yc, m.astype(float), levels=[0.5], colors="white" if own else colour,
+                       linewidths=0.9 if own else 0.6)
+    ax.set_xlim(case.iso[0] - HALF_X, case.iso[0] + HALF_X)
+    y_lo = max(case.iso[1] - HALF_Y, extent[3] if extent[3] < extent[2] else extent[2])
+    y_hi = min(case.iso[1] + HALF_Y, max(extent[2], extent[3]))
+    ax.set_ylim(y_hi, y_lo)
+    ax.set_xticks([]), ax.set_yticks([])
+    letter(ax, f"({lab}) dMC-DAO, {name}")
+cax = fig.add_axes((0.08, 0.541, 0.84, 0.007))
+bar = fig.colorbar(im, cax=cax, orientation="horizontal")
 bar.solids.set_alpha(1.0)
-bar.ax.tick_params(labelsize=FS - 1.5, pad=1)
-bar.set_label("Gy", fontsize=FS - 1, labelpad=1)
-fig.legend(handles=[Line2D([], [], color=INK, ls="-", lw=1.0, label="dMC-DAO"),
-                    Line2D([], [], color=INK, ls="--", lw=1.0, label="MC-beamlet DAO (Dij)")],
-           loc="center", bbox_to_anchor=(0.52, 0.247), ncol=2, frameon=False,
-           fontsize=FS - 0.5)
+bar.ax.tick_params(labelsize=FS - 1, pad=1, length=2)
+bar.ax.axvline(rx, color=INK, lw=1.0)
+bar.ax.text(1.01, 0.5, "Gy", transform=bar.ax.transAxes, va="center", fontsize=FS - 1)
+bar.ax.text(-0.01, 0.5, "dose", transform=bar.ax.transAxes, va="center", ha="right",
+            fontsize=FS - 1)
 
-# (d) plan smoothness of every scored case: dMC-DAO relative to MC-beamlet DAO (Dij)
-import csv  # noqa: E402
+
+# (d, e) per gantry angle: leaves through the isocentre, MU per degree, gantry speed
+def closed(angles, values):
+    return (np.radians(np.append(angles, angles[0] + 360.0)), np.append(values, values[0]))
+
+
+def polar(ax, field, title):
+    ax.set_theta_zero_location("N"), ax.set_theta_direction(-1)
+    pair = [("mc" + field, MC, "-", "dMC-DAO"), ("b" + field, DIJ, "--", "Dij")]
+    rows = {}
+    for key, *_ in pair:
+        ap = apertures[key]
+        rows[key] = ap.rows[:, np.argmin(np.abs(ap.row_centres))]
+    reach = np.ceil(max(np.abs(r).max() for r in rows.values()))
+    ring = reach + 0.6  # the central axis: leaves inward (negative) and outward (positive)
+    mu_lo = 2.0 * ring + 0.5
+    mu_hi = mu_lo + 1.3 * reach
+    sp_lo = mu_hi + 0.4
+    sp_hi = sp_lo + 0.9 * reach
+    mu_max = max((plans[k][0]["mu"] / plans[k][0]["spacing"]).max() for k, *_ in pair)
+    g_max = plans[pair[0][0]][1].gantry_speed
+    g_min = 0.5 * g_max
+    for key, colour, style, _ in pair:
+        ap, (sc, _) = apertures[key], plans[key]
+        theta, lo = closed(ap.angles, ring + rows[key][:, 0])
+        hi = closed(ap.angles, ring + rows[key][:, 1])[1]
+        if key.startswith("mc"):
+            ax.fill_between(theta, lo, hi, color=colour, alpha=0.18, lw=0)
+        ax.plot(theta, lo, color=colour, ls=style, lw=0.8)
+        ax.plot(theta, hi, color=colour, ls=style, lw=0.8)
+        mu = sc["mu"] / sc["spacing"]
+        t, r = closed(ap.angles, mu_lo + (mu_hi - mu_lo) * mu / mu_max)
+        if key.startswith("mc"):
+            ax.fill_between(t, mu_lo, r, step="mid", color=colour, alpha=0.35, lw=0)
+        ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)
+        g = np.clip(sc["gantry"], g_min, g_max)
+        t, r = closed(ap.angles, sp_lo + (sp_hi - sp_lo) * (g - g_min) / (g_max - g_min))
+        ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)
+    full = np.linspace(0, 2 * np.pi, 361)
+    for r, lw in ((ring, 0.6), (mu_lo, 0.4), (sp_lo, 0.4), (sp_hi, 0.4)):
+        ax.plot(full, np.full(361, r), color=GREY, lw=lw, ls=":" if r == ring else "-")
+    ax.set_ylim(0, sp_hi + 0.2)
+    ax.set_yticks([]), ax.grid(False)
+    ax.set_xticks(np.radians([0, 90, 270]), ["0°", "90°", "270°"])
+    ax.tick_params(axis="x", pad=-3, labelsize=FS - 1.5)
+    ax.spines["polar"].set_visible(False)
+    for r, text in ((ring, "leaves"), (0.5 * (mu_lo + mu_hi), "MU/°"),
+                    (0.5 * (sp_lo + sp_hi), "gantry")):
+        ax.text(np.radians(225), r, text, fontsize=FS - 2, color=INK, ha="center",
+                va="center", rotation=45, bbox=dict(fc="white", ec="none", pad=0.3, alpha=0.85))
+    letter(ax, title)
+    times = ", ".join(f"{lab} {plans[k][0]['total'] / 60:.2f} min" for k, _, _, lab in pair)
+    ax.text(0.5, -0.03, "delivery " + times, transform=ax.transAxes, ha="center", va="top",
+            fontsize=FS - 1.5)
+    return mu_max, g_min, g_max
+
+
+for col, (field, name, lab) in enumerate((("0", "0 T", "d"), ("15", "1.5 T", "e"))):
+    ax = fig.add_axes((0.035 + 0.5 * col, 0.305, 0.43, 0.192), projection="polar")
+    mu_max, g_min, g_max = polar(ax, field, f"({lab}) per gantry angle, {name}")
+fig.legend(handles=[Line2D([], [], color=MC, ls="-", lw=1.0, label="dMC-DAO"),
+                    Line2D([], [], color=DIJ, ls="--", lw=1.0, label="MC-beamlet DAO (Dij)")],
+           loc="center", bbox_to_anchor=(0.5, 0.272), ncol=2, frameon=False, fontsize=FS - 0.5,
+           handlelength=2.0, columnspacing=1.2)
+fig.text(0.5, 0.262, "rings, inside out: leaf pair through the isocentre (dotted: axis); "
+         f"MU per degree (0–{mu_max:.1f});\ngantry speed of the delivery estimate "
+         f"({g_min:g}–{g_max:g} °/s, slower where the leaves set the pace)", ha="center",
+         va="top", fontsize=FS - 1.5, color=INK)
+
+# (f-h) every scored case: Dij against dMC-DAO, joined per case
 rows = list(csv.DictReader(open(RESULTS / "abstract_cohort.csv", encoding="utf-8")))
 pairs = {}
 for r in rows:
     pairs.setdefault((r["patient"], r["field"]), {})[r["arm"]] = r
 cases = sorted({p for p, _ in pairs})
-items = (("leaf travel (cm)", "leaf travel"), ("arc roughness (cm)", "arc roughness"))
-ax = fig.add_subplot(gs[3, :])
-box = ax.get_position()
-ax.set_position((0.33, box.y0, 0.62, box.height))
-labels, y = [], 0
-for metric, name in items:
-    for field, colour in (("0 T", "#c0392b"), ("1.5 T", "#e67e73")):
-        v = np.array([float(pairs[(p, field)]["MC DAO"][metric])
-                      / float(pairs[(p, field)]["beamlet DAO"][metric])
-                      for p in cases if {"MC DAO", "beamlet DAO"} <= set(pairs[(p, field)])])
-        yy = -y
-        ax.plot(v, yy + np.linspace(-0.18, 0.18, len(v)), "o", ms=2.6, color=colour, mfc="white",
-                mew=0.8, zorder=3)
-        ax.plot([np.median(v)] * 2, [yy - 0.32, yy + 0.32], color=INK, lw=1.4, zorder=4)
-        ax.text(1.17, yy, f"{(1 - np.median(v)) * 100:.0f} % less", va="center",
-                fontsize=FS - 1, color=INK)
-        labels.append(f"{name}, {field}")
-        y += 1
-ax.axvline(1.0, color=INK, lw=0.6, ls=":")
-ax.set_yticks(-np.arange(y), labels)
-ax.set_xlim(0.3, 1.35)
-ax.set_ylim(-y + 0.5, 0.5)
-ax.set_xlabel("dMC-DAO / MC-beamlet DAO (Dij); dots: cases, bar: median", labelpad=1)
-ax.set_title(f"(d) arc smoothness, {len(cases)} cases", loc="left", color=INK)
-ax.spines[["top", "right"]].set_visible(False)
-ax.tick_params(axis="y", labelsize=FS - 0.5)
+metrics = (("leaf travel (cm)", "(f) leaf travel", "cm"),
+           ("arc roughness (cm)", "(g) arc roughness", "cm"),
+           ("delivery (min)", "(h) delivery time", "min"))
+for k, (metric, title, unit) in enumerate(metrics):
+    ax = fig.add_axes((0.105 + 0.33 * k, 0.045, 0.23, 0.155))
+    for field, x0 in (("0 T", 0.0), ("1.5 T", 1.0)):
+        b = np.array([float(pairs[(p, field)]["beamlet DAO"][metric]) for p in cases])
+        m = np.array([float(pairs[(p, field)]["MC DAO"][metric]) for p in cases])
+        for bb, mm in zip(b, m):
+            ax.plot([x0 - 0.17, x0 + 0.17], [bb, mm], color=GREY, lw=0.5, zorder=1)
+        ax.plot(np.full(len(b), x0 - 0.17), b, "o", ms=2.3, color=DIJ, zorder=2)
+        ax.plot(np.full(len(m), x0 + 0.17), m, "o", ms=2.3, color=MC, zorder=2)
+        for xx, v, c in ((x0 - 0.17, b, DIJ), (x0 + 0.17, m, MC)):
+            ax.plot([xx - 0.12, xx + 0.12], [np.median(v)] * 2, color=c, lw=1.6, zorder=3)
+    ax.set_xticks([0, 1], ["0 T", "1.5 T"])
+    ax.set_xlim(-0.5, 1.5)
+    ax.set_ylabel(unit, labelpad=1)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.grid(axis="y", alpha=0.25, lw=0.4)
+    letter(ax, title)
+fig.text(0.5, 0.004, f"{len(cases)} cases; per field left: MC-beamlet DAO (Dij), right: "
+         "dMC-DAO; bar: median", ha="center", va="bottom", fontsize=FS - 1.5, color=INK)
 fig.savefig(OUT, dpi=100)
 print("wrote", OUT, "cases", cases)
