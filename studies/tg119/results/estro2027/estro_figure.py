@@ -40,7 +40,9 @@ OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("results/estro2027/estro_
 RESULTS = Path("results")
 INK, GREY = "#222222", "#8a8a8a"
 MC, DIJ = "#c0392b", "#2c3e50"  # dMC-DAO, MC-beamlet DAO (Dij)
-FS = 7.0
+MU_BAND, MU_INK = "#e1ecf7", "#1f5f99"  # polar MU-per-degree band
+SP_BAND, SP_INK = "#e4f2e1", "#2e7d32"  # polar gantry-speed band
+FS = 8.0
 plt.rcParams.update({"font.size": FS, "axes.titlesize": FS + 0.5, "axes.labelsize": FS,
                      "xtick.labelsize": FS - 0.5, "ytick.labelsize": FS - 0.5,
                      "legend.fontsize": FS - 0.5, "font.family": "DejaVu Sans",
@@ -48,13 +50,16 @@ plt.rcParams.update({"font.size": FS, "axes.titlesize": FS + 0.5, "axes.labelsiz
 # scenario key, plan tag, label, DVH line style
 SCEN = (("mc0", "arc_m0_s1", "dMC-DAO 0 T", "-"),
         ("mc15", "arc_m15_s1", "dMC-DAO 1.5 T", ":"),
-        ("b0", "arc_b0_beamlet_dlg", "MC-beamlet DAO (Dij) 0 T", "--"),
-        ("b15", "arc_b15_beamlet_dlg", "MC-beamlet DAO (Dij) 1.5 T", "-."))
+        ("b0", "arc_b0_beamlet_dlg", "Dij 0 T", "--"),
+        ("b15", "arc_b15_beamlet_dlg", "Dij 1.5 T", "-."))
+# limits left out of the DVH per case: (structure, dose Gy); 1THA232 cannot meet lung V5
+HIDDEN = {"1THA232": {("lungs minus PTV", 5.0)}}
 SHORT = {"PTV": "PTV", "lungs minus PTV": "lungs−PTV", "heart": "heart",
          "oesophagus": "oesophagus", "spinal cord": "cord"}
 LUNG_WINDOW = (-1000.0, 300.0)  # HU: W 1300 / L -350, lung tissue and the soft-tissue tumour
 WASH_ALPHA = 0.42  # lighter than the patient figures' 0.6, still above a clinical wash
-HALF_X, HALF_Y = 12.0, 7.75  # cm around the isocentre shown in the slices
+HALF_X, HALF_Y = 12.0, 7.75
+LEG_GY = 40.5  # left edge of the scenario legend in the DVH  # cm around the isocentre shown in the slices
 
 case = load_case()
 target = case.structures[case.target]
@@ -85,14 +90,16 @@ def letter(ax, text):
 
 
 # (a) DVH with the limits
-ax = fig.add_axes((0.11, 0.792, 0.875, 0.183))
+ax = fig.add_axes((0.115, 0.79, 0.87, 0.162))
 levels = np.linspace(0.0, 1.13 * rx, 300)
 organs = _organs(case)
 for key, _, _, style in SCEN:
     for _, name, colour, mask in organs:
         ax.plot(levels, dvh(doses[key], mask, levels), color=colour, ls=style, lw=0.9)
-for organ, _, colour, _ in organs:
+for organ, name, colour, _ in organs:
     for gy, percent, marker in limits_on(organ, case):
+        if (name, float(gy)) in HIDDEN.get(CASE, ()):
+            continue
         ax.plot(gy, percent, marker, color=colour, ms=4.5, mec=INK, mew=0.5, zorder=5,
                 clip_on=False)
     for name, metric, gy in LIMITS:
@@ -100,27 +107,31 @@ for organ, _, colour, _ in organs:
             ax.axvline(gy, color=colour, lw=0.8, ls=(0, (1, 1.5)))
 ax.set_xlim(0, 1.13 * rx), ax.set_ylim(0, 102)
 ax.set_xlabel("dose (Gy)", labelpad=1), ax.set_ylabel("volume (%)", labelpad=1)
-letter(ax, f"(a) DVH, example case ({cc:.0f} cc PTV), at D95 = 60 Gy")
+ax.set_title(f"(a) DVH, example case ({cc:.0f} cc PTV), at D95 = 60 Gy", loc="left", color=INK,
+             fontsize=FS + 0.5, pad=13)
 ax.spines[["top", "right"]].set_visible(False)
 ax.grid(alpha=0.25, lw=0.4)
 h1 = [Line2D([], [], color=c, lw=1.4, label=SHORT.get(n, n)) for _, n, c, _ in organs]
-h1 += [Line2D([], [], color=INK, marker="v", ls="none", ms=4, mew=0.5, mfc="white",
+h2 = [Line2D([], [], color=INK, marker="v", ls="none", ms=4, mew=0.5, mfc="white",
               label="volume limit"),
        Line2D([], [], color=INK, ls=(0, (1, 1.5)), lw=0.8, label="D0.03 cc limit")]
-h2 = [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s in SCEN]
-leg = ax.legend(handles=h1, loc="upper left", bbox_to_anchor=(0.25, 1.03), frameon=False,
-                handlelength=1.4, labelspacing=0.12, borderaxespad=0.1, ncol=2,
-                columnspacing=0.6, handletextpad=0.4, fontsize=FS - 1)
+h2 += [Line2D([], [], color=INK, lw=0.9, ls=s, label=lab) for _, _, lab, s in SCEN]
+leg = ax.legend(handles=h1, loc="lower left", bbox_to_anchor=(-0.02, 0.99), frameon=False,
+                handlelength=1.2, borderaxespad=0.0, ncol=5, columnspacing=0.8,
+                handletextpad=0.35, fontsize=FS - 1)
 ax.add_artist(leg)
-fig.legend(handles=h2, loc="center", bbox_to_anchor=(0.53, 0.738), frameon=False, ncol=2,
-           handlelength=2.4, labelspacing=0.15, columnspacing=1.0, fontsize=FS - 0.5)
+# the scenarios in the gap between the oesophagus and the PTV curves
+ax.legend(handles=h2, loc="upper left", bbox_to_anchor=(LEG_GY / (1.13 * rx), 0.985),
+          frameon=True, framealpha=0.9, edgecolor="none", handlelength=2.0,
+          labelspacing=0.15, borderaxespad=0.0, borderpad=0.2, handletextpad=0.4,
+          fontsize=FS - 1)
 
 # (b, c) dMC-DAO slices on a lung window
 patient = np.any(list(case.structures.values()), axis=0)
 vmin, vmax = colour_window(rx)
 im = None
 for col, (field, name, lab) in enumerate((("0", "0 T", "b"), ("15", "1.5 T", "c"))):
-    ax = fig.add_axes((0.01 + 0.5 * col, 0.555, 0.48, 0.155))
+    ax = fig.add_axes((0.01 + 0.5 * col, 0.565, 0.48, 0.155))
     hu, extent, xc, yc = on_plane(case, ct, "axial")
     ax.imshow(hu, cmap="gray", vmin=LUNG_WINDOW[0], vmax=LUNG_WINDOW[1], extent=extent)
     dose = doses["mc" + field]
@@ -143,7 +154,7 @@ for col, (field, name, lab) in enumerate((("0", "0 T", "b"), ("15", "1.5 T", "c"
     ax.set_ylim(y_hi, y_lo)
     ax.set_xticks([]), ax.set_yticks([])
     letter(ax, f"({lab}) dMC-DAO, {name}")
-cax = fig.add_axes((0.08, 0.541, 0.84, 0.007))
+cax = fig.add_axes((0.1, 0.551, 0.8, 0.007))
 bar = fig.colorbar(im, cax=cax, orientation="horizontal")
 bar.solids.set_alpha(1.0)
 bar.ax.tick_params(labelsize=FS - 1, pad=1, length=2)
@@ -191,35 +202,39 @@ def polar(ax, field, title):
         t, r = closed(ap.angles, sp_lo + (sp_hi - sp_lo) * (g - g_min) / (g_max - g_min))
         ax.step(t, r, where="mid", color=colour, ls=style, lw=0.7)
     full = np.linspace(0, 2 * np.pi, 361)
-    for r, lw in ((ring, 0.6), (mu_lo, 0.4), (sp_lo, 0.4), (sp_hi, 0.4)):
-        ax.plot(full, np.full(361, r), color=GREY, lw=lw, ls=":" if r == ring else "-")
-    ax.set_ylim(0, sp_hi + 0.2)
+    ax.fill_between(full, mu_lo, mu_hi, color=MU_BAND, lw=0, zorder=0)
+    ax.fill_between(full, sp_lo, sp_hi, color=SP_BAND, lw=0, zorder=0)
+    ax.plot(full, np.full(361, ring), color=GREY, lw=0.6, ls=":")
+    ax.set_ylim(0, sp_hi + 0.1)
     ax.set_yticks([]), ax.grid(False)
-    ax.set_xticks(np.radians([0, 90, 270]), ["0°", "90°", "270°"])
-    ax.tick_params(axis="x", pad=-3, labelsize=FS - 1.5)
+    ax.set_xticks(np.radians([0, 270]), ["0°", "270°"])
+    ax.tick_params(axis="x", pad=-1, labelsize=FS - 1)
     ax.spines["polar"].set_visible(False)
-    for r, text in ((ring, "leaves"), (0.5 * (mu_lo + mu_hi), "MU/°"),
-                    (0.5 * (sp_lo + sp_hi), "gantry")):
-        ax.text(np.radians(225), r, text, fontsize=FS - 2, color=INK, ha="center",
-                va="center", rotation=45, bbox=dict(fc="white", ec="none", pad=0.3, alpha=0.85))
-    letter(ax, title)
-    times = ", ".join(f"{lab} {plans[k][0]['total'] / 60:.2f} min" for k, _, _, lab in pair)
-    ax.text(0.5, -0.03, "delivery " + times, transform=ax.transAxes, ha="center", va="top",
-            fontsize=FS - 1.5)
+    # band labels along the ring at 90 deg, in the band's colour
+    for r, text, colour, back in ((ring + 0.55 * reach, "leaves", INK, "white"),
+                                  (0.5 * (mu_lo + mu_hi), f"MU/° 0–{mu_max:.1f}", MU_INK, MU_BAND),
+                                  (0.5 * (sp_lo + sp_hi), f"{g_min:g}–{g_max:g} °/s", SP_INK,
+                                   SP_BAND)):
+        ax.text(np.radians(90), r, text, fontsize=FS - 1.5, color=colour, ha="center",
+                va="center", rotation=-90, fontweight="bold", zorder=6,
+                bbox=dict(fc=back, ec="none", pad=0.5, alpha=0.9))
+    ax.set_title(title, loc="left", color=INK, fontsize=FS + 0.5, pad=7)
+    times = " vs ".join(f"{plans[k][0]['total'] / 60:.2f}" for k, *_ in pair)
+    ax.text(0.5, -0.02, f"delivery {times} min", transform=ax.transAxes, ha="center",
+            va="top", fontsize=FS - 1)
     return mu_max, g_min, g_max
 
 
 for col, (field, name, lab) in enumerate((("0", "0 T", "d"), ("15", "1.5 T", "e"))):
-    ax = fig.add_axes((0.035 + 0.5 * col, 0.305, 0.43, 0.192), projection="polar")
+    ax = fig.add_axes((0.025 + 0.5 * col, 0.287, 0.45, 0.193), projection="polar")
     mu_max, g_min, g_max = polar(ax, field, f"({lab}) per gantry angle, {name}")
 fig.legend(handles=[Line2D([], [], color=MC, ls="-", lw=1.0, label="dMC-DAO"),
                     Line2D([], [], color=DIJ, ls="--", lw=1.0, label="MC-beamlet DAO (Dij)")],
-           loc="center", bbox_to_anchor=(0.5, 0.272), ncol=2, frameon=False, fontsize=FS - 0.5,
+           loc="center", bbox_to_anchor=(0.5, 0.258), ncol=2, frameon=False, fontsize=FS - 1,
            handlelength=2.0, columnspacing=1.2)
-fig.text(0.5, 0.262, "rings, inside out: leaf pair through the isocentre (dotted: axis); "
-         f"MU per degree (0–{mu_max:.1f});\ngantry speed of the delivery estimate "
-         f"({g_min:g}–{g_max:g} °/s, slower where the leaves set the pace)", ha="center",
-         va="top", fontsize=FS - 1.5, color=INK)
+fig.text(0.5, 0.246, "rings, inside out: leaf pair at the isocentre (dotted: axis), MU per degree "
+         "(blue),\ngantry speed (green; slower where leaves set the pace); delivery dMC-DAO vs Dij",
+         ha="center", va="top", fontsize=FS - 1.5, color=INK)
 
 # (f-h) every scored case: Dij against dMC-DAO, joined per case
 rows = list(csv.DictReader(open(RESULTS / "abstract_cohort.csv", encoding="utf-8")))
@@ -229,9 +244,9 @@ for r in rows:
 cases = sorted({p for p, _ in pairs})
 metrics = (("leaf travel (cm)", "(f) leaf travel", "cm"),
            ("arc roughness (cm)", "(g) arc roughness", "cm"),
-           ("delivery (min)", "(h) delivery time", "min"))
+           ("delivery (min)", "(h) delivery", "min"))
 for k, (metric, title, unit) in enumerate(metrics):
-    ax = fig.add_axes((0.105 + 0.33 * k, 0.045, 0.23, 0.155))
+    ax = fig.add_axes((0.12 + 0.325 * k, 0.045, 0.2, 0.13))
     for field, x0 in (("0 T", 0.0), ("1.5 T", 1.0)):
         b = np.array([float(pairs[(p, field)]["beamlet DAO"][metric]) for p in cases])
         m = np.array([float(pairs[(p, field)]["MC DAO"][metric]) for p in cases])
@@ -246,8 +261,8 @@ for k, (metric, title, unit) in enumerate(metrics):
     ax.set_ylabel(unit, labelpad=1)
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", alpha=0.25, lw=0.4)
-    letter(ax, title)
-fig.text(0.5, 0.004, f"{len(cases)} cases; per field left: MC-beamlet DAO (Dij), right: "
-         "dMC-DAO; bar: median", ha="center", va="bottom", fontsize=FS - 1.5, color=INK)
+    ax.set_title(title, loc="left", color=INK, fontsize=FS + 0.5, pad=7)
+fig.text(0.5, 0.004, f"{len(cases)} cases; per field left: Dij, right: dMC-DAO; bar: median",
+         ha="center", va="bottom", fontsize=FS - 1, color=INK)
 fig.savefig(OUT, dpi=100)
 print("wrote", OUT, "cases", cases)
