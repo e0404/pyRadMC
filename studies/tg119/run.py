@@ -349,11 +349,14 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     t0 = time.perf_counter()
     layout = fmo.beamlet_layout(case, dij_angles, margin=args.dao_margin)
     source = fmo.beamlet_source(case, ctx["xs"], ctx["spectrum"], dij_angles, layout)
-    dij, t_dij = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=args.seed + 3)
+    mode = args.dij_truncation_mode
+    dij, t_dij = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=args.seed + 3,
+                                 truncation_mode=mode)  # fmt: skip
     t_build = time.perf_counter() - t0 - t_dij
     print(f"  beamlet Dij: {len(layout)} beamlets on {len(dij_angles)} angles, "
-          f"{args.dao_histories:,} histories each: {t_dij:.1f} s ({dij.nnz:,} nnz)",
-          flush=True)  # fmt: skip
+          f"{args.dao_histories:,} histories each, {mode} truncation: {t_dij:.1f} s "
+          f"({dij.nnz:,} nnz)", flush=True)  # fmt: skip
+    dij_nnz = dij.nnz
     stacked = len(machine.layers) > 1
     layers = [(0.0, 0.0)] * len(machine.layers)  # each layer's (dlg, transmission)
     field, t_field = None, 0.0
@@ -364,7 +367,7 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
         t1 = time.perf_counter()
         columns = fmo.row_field_dij if machine.jaws else fmo.field_dij
         field = columns(ctx["engine"], case, ctx["xs"], ctx["spectrum"], dij_angles,
-                        args.field_histories, seed=args.seed + 6)  # fmt: skip
+                        args.field_histories, seed=args.seed + 6, truncation_mode=mode)  # fmt: skip
         t_field = time.perf_counter() - t1
         shown = ", ".join(f"DLG {10 * d:.2f} mm, transmission {100 * t:.2f} %" for d, t in layers)
         print(f"  leaf model: {shown}; open-field columns {t_field:.1f} s", flush=True)
@@ -398,7 +401,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
     report("after beamlet DAO (in-sample)", in_sample)
     del plan, dij
     # the same apertures on an independent beamlet Dij: the beamlet model's own verdict
-    check, _ = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=EVAL_SEED)
+    check, _ = fmo.beamlet_dij(ctx["engine"], source, args.dao_histories, seed=EVAL_SEED,
+                               truncation_mode=mode)  # fmt: skip
     beamlet_dose = (check @ x + transmitted).reshape(case.grid.shape)
     del check
     out_of_sample = metrics(case, beamlet_dose)
@@ -420,8 +424,8 @@ def run_beamlet_dao(ctx, args, name, angles, tips, weights, projection, extra) -
                "leaf_model": args.leaf_model, **leaf_record(layers),
                "field_columns": t_field, "dij": t_dij, "beamlet_build": t_build,
                "beamlet_device": args.beamlet_device, "dij_upload": t_upload,
-               "dij_histories": args.dao_histories,
-               "dij_margin": args.dao_margin, "start_beamlets": start,
+               "dij_histories": args.dao_histories, "dij_nnz": int(dij_nnz),
+               "dij_truncation_mode": mode, "dij_margin": args.dao_margin, "start_beamlets": start,
                "final_in_sample": in_sample, "final_out_of_sample": out_of_sample,
                "final": final, "swo": swo, "segment_weights": t_swo, "iterations": len(log),
                "dao_wall": float(log[:, 3:].sum()), "evaluation": t_eval,
@@ -644,6 +648,14 @@ def make_parser() -> argparse.ArgumentParser:
         type=int,
         default=20_000,
         help="per beamlet, for the conventional DAO's Dij",
+    )
+    parser.add_argument(
+        "--dij-truncation-mode",
+        choices=("hard", "stochastic"),
+        default="hard",
+        help="run_dij's truncation_mode for every Dij of the conventional DAO (beamlet "
+        "columns, open-field columns, out-of-sample check) at the default threshold: "
+        "hard (the engine's default) or stochastic (Russian roulette on the tail)",
     )
     parser.add_argument(
         "--dao-margin",

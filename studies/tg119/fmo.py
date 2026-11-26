@@ -77,11 +77,17 @@ def beamlet_source(case, xs, spectrum, angles, layout) -> SegmentedFanSource:
     )  # fmt: skip
 
 
-def beamlet_dij(engine, source, n_per_beamlet: int, seed: int) -> tuple[sp.csc_matrix, float]:
-    """``(voxels, beamlets)`` Gy per unit fluence, independent sampling; and its wall time."""
+def beamlet_dij(
+    engine, source, n_per_beamlet: int, seed: int, truncation_mode: str = "hard"
+) -> tuple[sp.csc_matrix, float]:
+    """``(voxels, beamlets)`` Gy per unit fluence, independent sampling; and its wall time.
+
+    The default relative truncation threshold; ``truncation_mode`` is ``run_dij``'s
+    (``"hard"``, the engine's default, or ``"stochastic"``).
+    """
     t0 = time.perf_counter()
     dij = engine.run_dij(source, n_histories_per_beamlet=n_per_beamlet, n_batches=2, seed=seed,
-                         correlated=False)  # fmt: skip
+                         correlated=False, truncation_mode=truncation_mode)  # fmt: skip
     wall = time.perf_counter() - t0
     unit = BIXEL * (LEAF_EDGES[1] - LEAF_EDGES[0]) / TO_MID * DOSE_UNIT  # x bixel area
     dose = dij.dose
@@ -90,8 +96,13 @@ def beamlet_dij(engine, source, n_per_beamlet: int, seed: int) -> tuple[sp.csc_m
     return dij, wall
 
 
-def field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: int) -> sp.csc_matrix:
-    """``(voxels, angles)`` Gy per unit fluence of each angle's open field, MLC retracted."""
+def field_dij(
+    engine, case, xs, spectrum, angles, n_per_angle: int, seed: int, truncation_mode: str = "hard"
+) -> sp.csc_matrix:
+    """``(voxels, angles)`` Gy per unit fluence of each angle's open field, MLC retracted.
+
+    ``truncation_mode`` as in :func:`beamlet_dij`.
+    """
     open_tips = np.tile([[-TIP_LIMIT - RETRACT, TIP_LIMIT + RETRACT]], (N_PAIRS, 1))
     n = len(angles)
     source = SegmentedFanSource(
@@ -101,18 +112,21 @@ def field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: int) -
         tips_pos=np.full((n, N_PAIRS), TIP_LIMIT + RETRACT),
     )  # fmt: skip
     dij = engine.run_dij(source, n_histories_per_beamlet=n_per_angle, n_batches=2, seed=seed,
-                         correlated=False)  # fmt: skip
+                         correlated=False, truncation_mode=truncation_mode)  # fmt: skip
     unit = FIELD_U * FIELD_V * DOSE_UNIT
     return sp.csc_matrix((dij.dose * unit, dij.indices, dij.indptr), shape=(dij.n_voxels, n))
 
 
-def row_field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: int) -> sp.csc_matrix:
+def row_field_dij(
+    engine, case, xs, spectrum, angles, n_per_angle: int, seed: int, truncation_mode: str = "hard"
+) -> sp.csc_matrix:
     """``(voxels, angles * N_PAIRS)`` Gy per unit fluence of each row's open field, per angle.
 
     Column ``angle * N_PAIRS + row``: the open fan clipped to the row, MLC retracted, at
     ``n_per_angle`` histories per angle shared evenly by its rows; the rows of an angle sum
     to its :func:`field_dij` column. Tracking jaws shadow whole rows, so the beamlet model
-    needs the transmitted field per row behind them.
+    needs the transmitted field per row behind them. ``truncation_mode`` as in
+    :func:`beamlet_dij`.
     """
     rows = np.asarray(LEAF_EDGES) / TO_MID
     open_tips = np.tile([[-TIP_LIMIT - RETRACT, TIP_LIMIT + RETRACT]], (N_PAIRS, 1))
@@ -129,7 +143,7 @@ def row_field_dij(engine, case, xs, spectrum, angles, n_per_angle: int, seed: in
     )  # fmt: skip
     per_row = max(2, 2 * (n_per_angle // (2 * N_PAIRS)))  # two equal batches
     dij = engine.run_dij(source, n_histories_per_beamlet=per_row, n_batches=2, seed=seed,
-                         correlated=False)  # fmt: skip
+                         correlated=False, truncation_mode=truncation_mode)  # fmt: skip
     unit = FIELD_U * (LEAF_EDGES[1] - LEAF_EDGES[0]) / TO_MID * DOSE_UNIT  # x row area
     return sp.csc_matrix((dij.dose * unit, dij.indices, dij.indptr), shape=(dij.n_voxels, n))
 
