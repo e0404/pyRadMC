@@ -12,6 +12,7 @@ itself (launch and memory management only, AGENTS.md section 3).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol
@@ -27,7 +28,7 @@ from pyradmc import (
     __version__,
 )
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.interface import CrossSectionSource, require_energy_domain
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
     ExteriorAirChoice,
@@ -38,10 +39,17 @@ from pyradmc.geometry.exterior import (
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletSource, Source
+from pyradmc.physics_options import (
+    PhysicsOptions,
+    ResolvedPhysics,
+    resolve_physics,
+    run_energy_ceiling,
+    run_primary_kinds,
+)
 from pyradmc.progress import ProgressCallback, ProgressEmitter
 from pyradmc.rng.interface import RNG
 from pyradmc.scoring.contraction import ContractionResult, ContractionScorer
-from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult
+from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult, TruncationMode
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
 from pyradmc.scoring.grid import ScoringGrid
@@ -56,6 +64,8 @@ from pyradmc.transport.particles import (
 )
 
 __all__ = ["ReferenceEngine", "TransportResult"]
+
+logger = logging.getLogger(__name__)
 
 
 class _BeamletScorer(Protocol):
@@ -147,6 +157,7 @@ class ReferenceEngine:
         msc_model: str,
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
+        physics: ResolvedPhysics,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
@@ -173,6 +184,7 @@ class ReferenceEngine:
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
             exterior_air=None if self._exterior is None else self._exterior.provenance,
+            physics=physics,
         )
 
     def _exterior_safety(self) -> npt.NDArray[np.float64] | None:
@@ -196,6 +208,7 @@ class ReferenceEngine:
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
+        physics: PhysicsOptions | str = "auto",
     ) -> TransportResult:
         """Transport ``n_histories`` primaries in ``n_batches`` equal batches.
 
@@ -285,7 +298,17 @@ class ReferenceEngine:
             Scheduling hint shared with the Warp API. The single-history reference
             oracle is deliberately sequential, so any positive value is accepted
             and has no effect.
+        physics
+            The physics model per process (AGENTS.md 2.10): ``"auto"`` (default)
+            or a :class:`~pyradmc.physics_options.PhysicsOptions` naming a model
+            for bremsstrahlung, pair production or positrons. ``"auto"`` is the
+            certified path; it is resolved once, before the first history, from
+            ``source.max_energy`` and the kinds the run starts
+            (:func:`~pyradmc.physics_options.resolve_physics`). An explicit model
+            is the caller's responsibility. The resolved choice and its reason
+            are logged once at INFO and recorded in the result's provenance.
         """
+        require_energy_domain(self.cross_sections, source.max_energy)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -300,6 +323,14 @@ class ReferenceEngine:
         deposit_weight = _deposit_weight_for(
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
+        kinds = run_primary_kinds(source, primary_kind)
+        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        # A source positron annihilating in flight can make a photon harder than
+        # the source's maximum energy; the data must reach that too.
+        require_energy_domain(
+            self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
+        )
+        logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
 
         scorer = BatchedDoseScorer(
             scoring_grid if scoring_grid is not None else self.grid, n_batches
@@ -317,7 +348,8 @@ class ReferenceEngine:
                 primary = source.emit(state)
                 kind_name = primary.kind if primary.kind is not None else primary_kind
                 kind = _KIND_TO_PARTICLE[kind_name]
-                # A positron primary will annihilate at rest, injecting 2*m_e c^2 of
+                # A positron primary will annihilate (at rest, or in flight under the
+                # "bhabha-in-flight" model) or leave the grid, injecting 2*m_e c^2 of
                 # photons from rest mass that its kinetic energy does not account for.
                 # (For a photon that pair-produces, that 1.022 MeV is already inside
                 # the photon's energy; a positron primary brings it as rest mass.)
@@ -347,6 +379,7 @@ class ReferenceEngine:
                     msc_model=msc_model,
                     field=self.magnetic_field,
                     exterior_safety=self._exterior_safety(),
+                    physics=resolved,
                 )
             scorer.end_batch(per_batch)
             emitter.tick(per_batch)
@@ -363,7 +396,7 @@ class ReferenceEngine:
             n_batches=n_batches,
             scoring_mode=scoring_mode,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm
+                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
             ),
         )
 
@@ -384,6 +417,8 @@ class ReferenceEngine:
         deposit_resolution_cm: float | None = None,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
+        physics: PhysicsOptions | str = "auto",
+        truncation_mode: TruncationMode = "hard",
     ) -> DijResult:
         """Compute the beamlet-resolved dose influence matrix over the lattice.
 
@@ -421,6 +456,20 @@ class ReferenceEngine:
             Per-column relative truncation threshold. Accuracy-defining
             (AGENTS.md 2.8): the default is :data:`pyradmc.DIJ_TRUNCATION_RELATIVE`
             and a different value in a call is a visible, greppable decision.
+        truncation_mode
+            What happens to the entries below the threshold (see
+            :class:`~pyradmc.scoring.dij.DijAssembler`): ``"hard"`` (default, the
+            shipped behaviour) drops them, which biases the low-dose tail by an
+            amount that grows with ``n_histories_per_beamlet``; ``"stochastic"``
+            (opt-in) plays Russian roulette on them, keeping each with probability
+            ``dose / threshold`` at the threshold value, so the matrix is unbiased
+            for every history count (for non-negative scores: negative entries are
+            dropped in both modes) at the price of the roulette's variance,
+            carried in the stored sigma in expectation. The roulette draws from its
+            own salted stream of ``seed``, keyed on the column within this call, so
+            the result stays bit-reproducible for a seed, and two calls with the
+            same seed share their roulette draws as they share their transport
+            streams. Recorded in ``DijResult.truncation_mode``.
         correlated
             Key streams on the within-beamlet index so columns share random
             sequences (correlated sampling). **This is the shipped
@@ -459,7 +508,11 @@ class ReferenceEngine:
             reach the same total, but tick count and spacing differ between
             backends. Treat ``histories_done / histories_total`` as the portable
             signal (see :mod:`pyradmc.progress`).
+        physics
+            The physics model per process, as in :meth:`run`. A Dij starts
+            photons only, so ``"auto"`` is resolved from ``source.max_energy``.
         """
+        require_energy_domain(self.cross_sections, source.max_energy)
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -473,9 +526,28 @@ class ReferenceEngine:
         deposit_weight = _deposit_weight_for(
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
+        resolved = resolve_physics(
+            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
+        )
+        logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         n_beamlets = source.n_beamlets
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
         scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets)
+        # Built before transport so a bad truncation argument fails before the run.
+        assembler = DijAssembler(
+            grid_shape=scoring.shape,
+            n_beamlets=n_beamlets,
+            n_histories_per_beamlet=n_histories_per_beamlet,
+            n_batches=n_batches,
+            truncation=truncation,
+            correlated=correlated,
+            scoring_mode=scoring_mode,
+            truncation_mode=truncation_mode,
+            seed=seed,
+            provenance=self._provenance(
+                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+            ),
+        )
         energy_emitted, energy_escaped = self._transport_beamlets(
             source,
             scorer,
@@ -490,22 +562,11 @@ class ReferenceEngine:
             step_energy_fraction,
             deposit_resolution_cm,
             msc_model,
+            resolved,
             ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet),
         )
 
         block = scorer.finalize()
-        assembler = DijAssembler(
-            grid_shape=scoring.shape,
-            n_beamlets=n_beamlets,
-            n_histories_per_beamlet=n_histories_per_beamlet,
-            n_batches=n_batches,
-            truncation=truncation,
-            correlated=correlated,
-            scoring_mode=scoring_mode,
-            provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm
-            ),
-        )
         assembler.add_block(0, block.dose, block.sigma)
         return assembler.finalize(
             energy_emitted=energy_emitted,
@@ -531,17 +592,19 @@ class ReferenceEngine:
         deposit_resolution_cm: float | None = None,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
+        physics: PhysicsOptions | str = "auto",
     ) -> ContractionResult:
         """Score ``g_j = sum_v a_v D_vj`` per beamlet without assembling the Dij.
 
         ``voxel_weights`` (``a``) has the scoring grid's shape — typically ``dL/dD``
         of a plan objective, so ``g`` is the objective's gradient with respect to
         the column weights or, with aperture-edge columns, the leaf positions. The
-        histories, their mapping and every other parameter are those of
-        :meth:`run_dij`, so ``values`` equals the untruncated Dij columns contracted
-        with ``a``; the per-batch contraction carries its own sigma. See
-        :mod:`pyradmc.scoring.contraction`.
+        histories, their mapping and every other parameter (``physics`` included,
+        resolved as there) are those of :meth:`run_dij`, so ``values`` equals the
+        untruncated Dij columns contracted with ``a``; the per-batch contraction
+        carries its own sigma. See :mod:`pyradmc.scoring.contraction`.
         """
+        require_energy_domain(self.cross_sections, source.max_energy)
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -554,6 +617,10 @@ class ReferenceEngine:
         deposit_weight = _deposit_weight_for(
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
+        resolved = resolve_physics(
+            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
+        )
+        logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         n_beamlets = source.n_beamlets
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
         scorer = ContractionScorer(scoring, n_batches, n_beamlets, voxel_weights)
@@ -571,6 +638,7 @@ class ReferenceEngine:
             step_energy_fraction,
             deposit_resolution_cm,
             msc_model,
+            resolved,
             ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet),
         )
         values, sigma, deposited, unscored = scorer.finalize()
@@ -585,7 +653,7 @@ class ReferenceEngine:
             energy_escaped=energy_escaped,
             energy_unscored=unscored,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm
+                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
             ),
         )
 
@@ -604,13 +672,15 @@ class ReferenceEngine:
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
         msc_model: str,
+        resolved: ResolvedPhysics,
         emitter: ProgressEmitter,
     ) -> tuple[float, float]:
         """Transport every beamlet's histories into ``scorer``; return the energy books.
 
         The one batch-outer, beamlet-inner loop and history mapping shared by
         :meth:`run_dij` and :meth:`run_beamlet_contraction` (the convention is
-        documented on :meth:`run_dij`), so the two transport the same histories.
+        documented on :meth:`run_dij`), so the two transport the same histories
+        under the same resolved physics models.
         """
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
@@ -648,6 +718,7 @@ class ReferenceEngine:
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),
+                        physics=resolved,
                     )
             scorer.end_batch(per_batch)
             emitter.tick(n_beamlets * per_batch)

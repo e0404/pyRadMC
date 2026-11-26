@@ -17,6 +17,122 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Added
 
+- **Stochastic Dij truncation: `run_dij(..., truncation_mode="stochastic")`.** An opt-in
+  second treatment of the entries below `truncation * column_max`, on the reference
+  engine and on both Warp paths (`run_dij`, `run_dij_device`). The default hard cut
+  removes a dose that grows with the histories per beamlet (TG-119 arc, body kept 0.992
+  / 0.979 / 0.947 / 0.894 and target 0.997 / 0.992 / 0.980 / 0.962 at 20k / 40k / 80k /
+  160k; a 400-beamlet water field keeps 0.937 of its plan dose at 80k). The stochastic
+  mode plays Russian roulette on the tail instead (Thieke et al., Med. Phys. 29 (2002)
+  676, doi:10.1118/1.1469633): an entry of mean `m` below the threshold `t` is kept with
+  probability `m / t` and stored as `t`, with sigma `sqrt(s^2 t / m + t (t - m))`, so
+  every column sum and plan dose of non-negative scores is unbiased at every history
+  count (both modes drop negative entries, as before); a survivor's sigma is its
+  variance in expectation over the draw, not a per-entry standard error. Its cost is a
+  per-voxel noise that does not fall with the histories: on that field at 80k it
+  exceeds the Monte Carlo sigma below about 3 % of the plan maximum, and the matrix
+  keeps 1.5 to 3.1 times the entries of the hard cut (5k to 80k histories). The draw is keyed on
+  `(seed ^ DIJ_ROULETTE_SALT, global beamlet, voxel)`, so the result is bit-reproducible
+  for a seed and inert to grouping, chunking, batch lanes and sharding on one device;
+  two calls with the same seed share their draws column by column, as they share their
+  transport streams; reference and Warp draw independently and agree statistically.
+  `DijResult.truncation_mode` and `DeviceDijResult.truncation_mode` record the mode.
+  **The default is unchanged (`"hard"` at 1e-3) and byte-identical to before** on the
+  reference engine, Warp CPU and Warp CUDA; `examples/dij_truncation_demo.py` shows
+  both sides, and AGENTS.md section 8 records them.
+
+- **Bethe-Heitler pair sharing and a Bhabha / in-flight-annihilation positron:
+  `PhysicsOptions(pair="bethe-heitler", positron="bhabha-in-flight")`.** A second model
+  for each of the two remaining processes, on both engines. `pair="bethe-heitler"`
+  samples the electron/positron energy sharing from the screened Bethe-Heitler
+  cross-section (uniform below 2 MeV) and each lepton's direction from the leading-order
+  angular law, on the unchanged pair cross-section. `positron="bhabha-in-flight"` gives
+  positrons their own restricted collision stopping power and range, Bhabha delta rays,
+  and two-photon annihilation in flight. Both are optional: `"auto"` selects them for
+  sources above `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, still provisional) and
+  keeps `uniform-split` and `moller-at-rest` at or below it, so **no result of a run up
+  to 30 MeV moves**: fixed-seed dose, sigma, energy books and Dij are byte-identical to
+  before on the reference backend, Warp CPU and Warp CUDA, including a source that
+  starts positrons, dose to water, a uniform magnetic field and exterior-air stepping.
+  **A run above 30 MeV on `"auto"` does change** (it now runs all three detailed
+  models). Chosen explicitly below the threshold the models move a dose: for 18 MeV
+  photons in water the pair model raises the build-up by up to 1.4 % of the maximum
+  dose, and the positron model lowers the dose at every depth by 0.8 to 1.1 % of the
+  maximum (0.8 % and 0.16 % at 6 MeV); see `examples/pair_positron_model_demo.py` and
+  `docs/decisions.md`, which lists what each model still approximates.
+
+  A source that itself emits positrons needs, under `bhabha-in-flight`, cross-section
+  data up to 0.77 MeV above its maximum energy (an annihilation photon can be that much
+  harder than the positron); the engines build their tables to that ceiling and refuse
+  the run if the data ends below it (`pyradmc.physics_options.run_energy_ceiling`). A
+  `CompositeSource` that mixes such a source with a beam counts as one: the kinds a run
+  starts come from `Source.primary_kinds`, which resolves the engine's `primary_kind`
+  per component.
+
+  **Performance: none lost on the default path.** The Warp photon kernel is now
+  compiled per pair model and the electron kernel per (bremsstrahlung, positron) pair;
+  default wall time against the previous kernels on CUDA is 0.99 for 12 MeV electrons
+  and for 6 and 18 MeV photons (interleaved, sd 0.002 to 0.005), where it stood
+  before these models. The first run that selects a model compiles its kernel, once per
+  device.
+
+- **Screened Bethe-Heitler bremsstrahlung: `PhysicsOptions(bremsstrahlung="bethe-heitler")`.**
+  A second bremsstrahlung model on both engines: photon energies from the screened
+  Bethe-Heitler cross-section, emission at an angle of order 1/γ, photons above PCUT
+  sampled as a discrete channel alongside Møller; normalized to the same radiative
+  stopping power as `thin-target`. `"auto"` selects it for sources above
+  `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, still provisional) and keeps `thin-target`
+  at or below it, so **no result of a run up to 30 MeV moves**: fixed-seed dose, sigma,
+  energy books and Dij are byte-identical to before on the reference backend, Warp CPU
+  and Warp CUDA, field-free, in a uniform magnetic field and with exterior-air stepping.
+  **A run above 30 MeV on `"auto"` does change**, and needs cross-section data that
+  reaches there: a tabulated compile with a higher `--e-max` (the analytic source ends
+  at 20 MeV and refuses). On water compiled to 250 MeV the depth of half-maximum dose of
+  a 40 MeV electron beam moves 2.83 ± 0.07 mm shallower. The models also differ below
+  the threshold when chosen explicitly (R50 −0.10 mm at 6 MeV, −1.03 mm at 20 MeV;
+  18 MeV photon depth dose +0.6 % of maximum); see
+  `examples/bremsstrahlung_model_demo.py` and `docs/decisions.md`, which also lists the
+  model's approximations.
+
+  **Performance: none lost on the default path.** The Warp electron kernel is compiled
+  once per bremsstrahlung model instead of branching at run time; thin-target wall time
+  against the previous kernel on CUDA is 0.99 (interleaved, sd 0.001 to 0.004), where a
+  run-time branch measured 1.07 to 1.08. The first run that selects `bethe-heitler`
+  compiles its kernel, once per device.
+
+- **Selectable physics models, per process: `physics="auto"` or `PhysicsOptions`.** Both
+  engines' `run` and `run_dij`, and the Warp engine's `run_dij_device`, take a
+  `physics` argument naming a model for
+  bremsstrahlung, pair production and positron handling. `"auto"`, the default and the
+  certified path, is resolved once per run from the source's maximum energy and primary
+  kinds (`pyradmc.physics_options.resolve_physics`); the resolved models are logged at
+  INFO with the reason and recorded in `RunProvenance.physics`, and the provenance
+  summary string gains a `physics=[...]` token. The selector itself was introduced with
+  one model per process (`thin-target`, `uniform-split`, `moller-at-rest`), so on its own:
+  **no physics, numerics or dose moves** — fixed-seed dose, sigma, energy books and Dij are
+  byte-identical before and after on the reference backend, Warp CPU and Warp CUDA,
+  field-free, in a uniform magnetic field and with exterior-air stepping.
+  `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, provisional) is where `"auto"` switches
+  to high-energy models (see the two entries above). Sources gain an optional
+  `particle_kinds` declaration, which the phase-space sources fill in. This replaces the
+  rule that physics is never a per-run option (AGENTS.md 2.10).
+
+- **Cross-section sources declare an energy domain, enforced fail-closed.**
+  `CrossSectionSource.energy_max` is the analytic source's 20 MeV calibration top or the
+  tabulated source's compiled grid top. Both engines' `run` and `run_dij` refuse a
+  source whose `max_energy` exceeds it, before any transport. `build_tables` refuses an
+  `e_max` above it. The restricted-range lookup raises above it instead of clamping to
+  64 MeV. Previously such a run silently used clamped or extrapolated data. Does not move
+  any dose inside the domain.
+
+- **Tabulated tables can be compiled above 30 MeV without moving a node below it.**
+  `compile_materials`/`--e-max` grids take their spacing from the 30 MeV reference span
+  and append nodes above it (`pyradmc.data.grids.extendable_log_grid`). A 60 MeV water
+  compile holds every node and value of the 30 MeV compile bit for bit (validation tier).
+  The default 30 MeV grids are unchanged. An `e_max` below 30 MeV now still compiles to
+  30 MeV instead of shrinking the grid. The restricted-range and CSDA-range grids
+  extend the same way.
+
 - **A device-resident Dij on the Warp engine.** `WarpEngine.run_dij_device` takes
   `run_dij`'s arguments and returns a `DeviceDijResult` (`pyradmc.backends.warp.dij`) whose
   CSC arrays stay on the computing device as Warp arrays: no readback of the compacted
@@ -101,7 +217,10 @@ without a field, so results are not byte-identical to the previous release.
   fan with tracking jaws, 5.1 / 4.2 / 2.5 without jaws; wall time per history
   unchanged. New accessors `aperture_sampling`, `aperture_margins`, `aperture_table`,
   `aperture_bands`, `aperture_fraction`, `aperture_region()`, `proposal_density()`.
-  Requires exact `SpectralBeamSource` fans aligned with their frames. Demonstrated by
+  Requires exact `SpectralBeamSource` fans aligned with their frames, and `delta` in
+  `[2**-10, 1)`: a smaller share raises `ValueError`, since the Warp generators draw
+  the component with a 24-bit uniform and would realize it only to within `2**-24`,
+  biasing the blocked region's dose (weighted `1 / delta`). Demonstrated by
   `examples/aperture_sampling_demo.py`; record in docs/decisions.md.
 
 - Charged-particle transport in a **static magnetic field** (MR-linac dose).
@@ -140,25 +259,57 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
-- **Negative-weight histories keep their dose (both engines).** The electron deposit
-  guard skipped any deposit whose *weighted* amount was not positive, so a history of
-  negative statistical weight lost every continuous-loss deposit of its electrons; the
-  bremsstrahlung guard dropped its photons too. A 2 MeV beam of weight -w deposited 0.22
-  of what +w deposits (electrons on; KERMA mode was exact), and every closing-side leaf
-  gradient of the aperture-gradient estimators came out at 0.17-0.31 of the true
-  derivative. The guards now decide on the unweighted energy and on a nonzero photon
-  weight, and the photon roulette cap compares `abs(w)` (a negative weight never left the
-  game before; unbiased either way). **Positive-weight results are bit-identical** on the
-  reference engine, Warp cpu and Warp cuda (147 seeded arrays across open, spectral,
-  segmented, plan, edge-gradient, electron-primary, 1.5 T, dose-to-water, KERMA,
-  tabulated and batch-lane routes compared exactly before and after). Measured in
-  docs/decisions.md ("DAO gradient consistency").
+- **Water's 20 MeV radiative stopping anchor is ESTAR's 0.4086 MeV cm²/g, not 0.4008.**
+  A transcription error, made in the registry and copied into three test reference tables,
+  so those tests confirmed the typo instead of catching it. A new test checks every
+  registry anchor against an independent ESTAR retrieval
+  (`test_registry_low_anchors_are_the_estar_values`). **This moves water doses at all
+  energies above 1 MeV.** Through the three-anchor fit, water's radiative stopping changes
+  by about −1 % at 2–6 MeV, 0 at 10 MeV, +1.0 % at 15 MeV and +1.95 % at 20 MeV, and moves
+  closer to ESTAR everywhere: at 20 MeV from −1.9 % to 0.0 %, at 2 MeV from +6.4 % to
+  +5.3 %. That is under 0.05 % of the total stopping power below 8 MeV and +0.32 % at
+  20 MeV. The CSDA range moves by under 0.05 % from 6 to 20 MeV. No transport-level dose
+  comparison was run: these changes are below what a run of practical length can
+  resolve. The other media were already correct to ESTAR's printed digits. Water's
+  10 MeV anchor (0.1813 against ESTAR's 0.1814) is unchanged.
+
+- **Radiative stopping power above 20 MeV now follows ESTAR to 1 GeV.** The registry's
+  three-anchor log-quadratic (1, 10 and 20 MeV) was extrapolated above 20 MeV. Against
+  ESTAR it was +8 % (water) to +32 % (tungsten) high at 200 MeV and up to +110 % at
+  1 GeV. Above the fit, `berger_seltzer.radiative_stopping_power` now interpolates
+  `S_rad / (E + m c^2)` linearly in `ln E` between per-material ESTAR anchors at 30, 50,
+  100, 200, 500 and 1000 MeV (`MaterialData.radiative_high_anchors`), and holds it
+  constant above 1 GeV (the complete-screening limit). It is within 0.25 % of ESTAR from
+  25 MeV to 1 GeV for every registry medium. Used by the analytic source, the default
+  `berger-seltzer` compile and the CSDA range. **This change on its own leaves doses at or
+  below 20 MeV bit-identical** (the water anchor fix above does not). Tabulated runs above
+  20 MeV move: in the default 30 MeV table's 20–30 MeV band the radiative stopping changes
+  by at most 2 % (old fit −2.0 % to +1.6 % against ESTAR, now −0.1 % to 0.0 %).
+
+- **Negative-weight histories keep their electron dose.** Both engines skipped a
+  continuous-loss deposit when the *weighted* energy was not positive, and spawned
+  bremsstrahlung only for a positive photon weight, so a primary of weight -w
+  deposited 0.22 of what +w does at 2 MeV with electrons on (KERMA was exact). The
+  guards now decide on the unweighted energy and on a nonzero photon weight, and the
+  photon roulette cap compares `abs(w)`. Every positive-weight result is bit-identical
+  (147 seeded arrays on ref, Warp cpu and Warp cuda); only runs with negative weights,
+  such as derivative estimators, move.
+  On the aperture-gradient line, every closing-side leaf gradient of the
+  aperture-gradient estimators had come out at 0.17-0.31 of the true derivative;
+  measured in docs/decisions.md ("DAO gradient consistency").
   Not changed, considered and rejected: the Warp fixed-point deposit still truncates a
   negative amount toward zero (a bias of about one 1e-9 MeV quantum per negative deposit,
-  between 0.5 and 1.5).
-  Rounding it to nearest moved positive-weight results with electrons (1-85 of 2304
-  voxels per dose map, by at most 4e-9 relative, because positive-weight transport files
-  small negative float32 residues) and so broke the bit-identity the fix is held to.
+  between 0.5 and 1.5). Rounding it to nearest moved positive-weight results with
+  electrons (1-85 of 2304 voxels per dose map, by at most 4e-9 relative, because
+  positive-weight transport files small negative float32 residues) and so broke the
+  bit-identity the fix is held to.
+- **Warp Dij batches past 2^31 histories no longer misattribute dose.** One batch's
+  block of a beamlet group, `group * n_histories_per_beamlet / n_batches`, indexed its
+  histories with an int32 and wrapped silently past 2^31 - 1, scoring late histories
+  into other beamlets: total dose conserved, distribution wrong (the high-dose region
+  1-3 % high on a 143-segment plan at 32M histories per segment). `run_dij` now caps
+  the group so one block fits, which changes no result below the limit (grouping is
+  bit-inert), and refuses a beamlet whose own histories exceed it.
 - Magnetic field samples are copied into read-only storage, preventing caller-array
   mutations from changing validated fields or invalidating device-map provenance.
   Infinite sample spacing is rejected, and uniform-field provenance retains the full
