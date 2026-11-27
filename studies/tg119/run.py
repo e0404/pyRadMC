@@ -179,6 +179,38 @@ def device_projection(projection, device):
                                 projection.limit, device=device)  # fmt: skip
 
 
+def split_model(ctx, args, plan: SegmentPlan):
+    """Return the split dose model of ``--dose-model split`` and its summary entries.
+
+    Its beamlet Dij is the conventional arm's call (``run_beamlet_dao``: layout margin
+    ``--dao-margin``, seed + 3, independent sampling) at ``--split-dij-histories`` (default
+    ``--dao-histories``) per beamlet and ``--split-truncation``, on the plan's scoring grid
+    and transport settings (the same matrix, bit for bit, when those agree).
+    """
+    from split_dose import SplitDoses
+
+    case = ctx["case"]
+    dij_angles = np.unique(plan.angles)
+    layout = fmo.beamlet_layout(case, dij_angles, margin=args.dao_margin)
+    source = fmo.beamlet_source(case, ctx["xs"], ctx["spectrum"], dij_angles, layout)
+    n = args.split_dij_histories or args.dao_histories
+    none = args.split_truncation == "none"
+    dij, t_dij = fmo.beamlet_dij(
+        ctx["engine"], source, n, seed=args.seed + 3,
+        truncation_mode="hard" if none else "stochastic", truncation=0.0 if none else None,
+        scoring_grid=case.scoring, transport=case.transport,
+    )  # fmt: skip
+    split = SplitDoses(plan, dij, layout, dij_angles, args.split_histories, guard=args.split_guard)
+    print(f"  split doses: {len(layout)} beamlets, {n:,} histories each, "
+          f"{args.split_truncation} truncation: {t_dij:.1f} s ({dij.nnz:,} nnz); remainder "
+          f"{args.split_histories:g} histories/cm^2, guard {split.guard:.4f} cm",
+          flush=True)  # fmt: skip
+    record = {"split_beamlets": len(layout), "split_dij": t_dij, "split_dij_nnz": int(dij.nnz),
+              "split_dij_histories": n, "split_truncation": args.split_truncation,
+              "split_histories": args.split_histories, "split_guard": split.guard}  # fmt: skip
+    return split, record
+
+
 def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
             swo: bool = True) -> dict:  # fmt: skip
     """Recalculate the start, run the DAO, re-score, save as ``out`` (default ``name``).
@@ -234,6 +266,10 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     if args.dose_filter:
         dose_filter = make_dose_filter(args.dose_filter, case.grid.spacing)
     rate = arc_rate(machine, angles, projection)
+    split, split_record = None, {}  # a carried run's summary stays as it was
+    if args.dose_model == "split":
+        split, record = split_model(ctx, args, plan)
+        split_record = {"dose_model": "split", **record}
     final_tips, final_weights, log = optimize(
         plan, tips, weights, args.budget, schedule, lr, projection, weight_lr=args.weight_lr,
         weight_hold=args.weight_hold, max_iterations=args.iterations, search=search,
@@ -241,8 +277,17 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         dose_filter=dose_filter,
         dose_steps=None if args.dose_steps is None else {"histories": args.dose_steps,
                                                          "refresh": args.dose_refresh},
-        device=args.device_loop, rate=rate,
+        device=args.device_loop, rate=rate, split=split,
     )  # fmt: skip
+    split_log = np.zeros((0, 4), dtype=np.int64)
+    if split is not None:  # per iteration: switched columns, pieces, engine calls, histories
+        split_log = np.asarray(split.log, dtype=np.int64)
+        print(f"  split doses: median {np.median(split_log[:, 3]):,.0f} remainder histories, "
+              f"{np.median(split_log[:, 1]):.0f} pieces in {np.median(split_log[:, 2]):.0f} "
+              f"calls, {np.median(split_log[:, 0]):.0f} columns switched per iteration",
+              flush=True)  # fmt: skip
+        split_record["split_median_histories"] = float(np.median(split_log[:, 3]))
+        del split
     if trace:
         trace = np.array(trace)
         print(f"  line search: {np.mean(trace[:, 1] == 1.0):.0%} full steps, "
@@ -290,7 +335,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "jaw_travel_iso": jaw_travel(machine, final_tips), **rate_record(rate),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
-               **collimator_record(), **objective_record(), **extra}  # fmt: skip
+               **split_record, **collimator_record(), **objective_record(), **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = out or name
     with open(RESULTS / f"{out}.json", "w") as f:
@@ -300,7 +345,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         final_tips=final_tips, final_weights=final_weights, log=log,
         start_dose=start_dose.astype(np.float32), final_dose=final_dose.astype(np.float32),
         fmo_dose=fmo_dose.astype(np.float32), search=np.asarray(trace), secant=secant,
-        events=events,
+        events=events, **({"split_log": split_log} if len(split_log) else {}),
     )  # fmt: skip
     if summary["averaged_from"] is not None:  # the last iterate too, for comparison
         last_tips, last_weights = stationary["last"]
@@ -695,6 +740,41 @@ def make_parser() -> argparse.ArgumentParser:
                         help="a full forward run every this many iterations; 0: once")  # fmt: skip
     parser.add_argument("--device-loop", action="store_true",
                         help="doses, objective, projection on the GPU (with steps)")  # fmt: skip
+    parser.add_argument(
+        "--dose-model",
+        choices=("carried", "split"),
+        default="carried",
+        help="MC DAO segment doses: carried by Monte Carlo (a full run, then dose steps; "
+        "the default) or split (split_dose.py): fully open beamlets from a beamlet Dij "
+        "built once, the rest of each segment simulated afresh every iteration; needs "
+        "--device-loop, excludes --dose-steps",
+    )
+    parser.add_argument(
+        "--split-histories",
+        type=float,
+        default=500.0,
+        help="split model: remainder histories per cm^2 of field at the isocentre, per "
+        "iteration (uniform per unit area over the pieces)",
+    )
+    parser.add_argument(
+        "--split-dij-histories",
+        type=int,
+        default=None,
+        help="split model: histories per beamlet of its Dij (default --dao-histories)",
+    )
+    parser.add_argument(
+        "--split-truncation",
+        choices=("stochastic", "none"),
+        default="stochastic",
+        help="split model's Dij: stochastic truncation at the default threshold, or none",
+    )
+    parser.add_argument(
+        "--split-guard",
+        type=float,
+        default=None,
+        help="split model: mid-plane cm a bixel counted open clears each tip by "
+        "(default: the tangent bound of split_dose.default_guard)",
+    )
     parser.add_argument("--dose-filter", default=None,
                         help="objective dose filter: gauss:<sigma cm> or sg:<window>")  # fmt: skip
     parser.add_argument("--edge-divisor", type=int, default=200,
@@ -759,6 +839,13 @@ def main() -> None:
         parser.error("the dual-layer machine runs the end-to-end arc only (no row-wise sequencing)")
     if args.score_coarsen > 1 and args.dao != "mc":
         parser.error("--score-coarsen is for the MC DAO only")
+    if args.dose_model == "split":
+        if not args.device_loop or args.dose_steps is not None:
+            parser.error("--dose-model split runs on --device-loop, without --dose-steps")
+        if args.machine not in ("mlc", "y") or args.dao not in ("mc", "hybrid"):
+            parser.error("--dose-model split is for the MC DAO on the single MLC (mlc, y)")
+        if args.backtrack or args.dose_average is not None or args.dose_filter:
+            parser.error("--dose-model split takes no line search, dose average or filter")
     ctx = setup(args)
     for name in args.settings:
         print(f"-- {name} --", flush=True)

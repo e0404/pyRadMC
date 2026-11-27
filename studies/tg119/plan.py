@@ -49,6 +49,7 @@ class SegmentPlan:
         self.engine, self.case, self.machine = engine, case, machine
         self.angles = np.asarray(angles, dtype=float)
         self.seed = seed
+        self.aperture = dict(aperture or {})  # the source's sampling keywords (split_dose)
         fans, frames = {}, {}
         for angle in np.unique(self.angles):  # segments at one angle share fan and frame
             fans[angle] = make_fan(case, spectrum, angle)
@@ -378,7 +379,7 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              secant: list | None = None, stationary: dict | None = None,
              dose_average: float | None = None, dose_filter=None,
              dose_steps: dict | None = None, device: bool = False,
-             rate=None):  # fmt: skip
+             rate=None, split=None):  # fmt: skip
     """Projected Adam on tips (mid-plane cm) and weights for ``budget`` seconds.
 
     Step ``lr`` on the tips (mid-plane cm; a constant or ``lr(k)``) and ``weight_lr``
@@ -448,10 +449,20 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     is capped by its segment's weight (``projection.cap_travel``) before the tips are
     projected, the start included. The set is convex, so line-search trials and averaged
     iterates stay in it.
+
+    ``split`` (a ``split_dose.SplitDoses``) replaces the carried doses by the split model:
+    every iteration ``split.update(tips)`` switches its open-beamlet columns and simulates
+    the remainder afresh, and the device loop reads the doses from it. Needs ``device``;
+    excludes ``dose_steps``, ``search``, ``dose_average`` and ``dose_filter``. The forward
+    count of ``schedule`` then sets only the edge histories (and the log).
     """
+    if split is not None and (not device or dose_steps is not None or search is not None
+                              or dose_average is not None or dose_filter is not None):  # fmt: skip
+        raise ValueError("the split dose model runs on the device loop, without dose steps, "
+                         "line search, dose average or dose filter")  # fmt: skip
     if dose_steps is not None and (search is not None or dose_average is not None):
         raise ValueError("dose steps exclude a line search and dose averaging")
-    if device and (dose_steps is None or dose_filter is not None):
+    if device and split is None and (dose_steps is None or dose_filter is not None):
         raise ValueError("the device loop carries dose steps and has no dose filter")
     on_device = getattr(plan, "objective_on_device", False)
     if on_device and (device or dose_average is not None or dose_filter is not None):
@@ -461,7 +472,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         from gpu_dose import DeviceGradientBox, DeviceObjective, DeviceSegmentDoses, step_targets
 
         on = plan.engine.device
-        doses = DeviceSegmentDoses(int(np.prod(plan.case.grid.shape)), plan.n_segments, on)
+        if split is None:
+            doses = DeviceSegmentDoses(int(np.prod(plan.case.grid.shape)), plan.n_segments, on)
+        else:
+            doses = split
         device_objective = DeviceObjective(plan.case, on)
         device_box = DeviceGradientBox(plan.case, on)
         targets, signs = step_targets(plan.n_segments)
@@ -491,7 +505,9 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
         seed = plan.seed + 1 if search is not None else None
         refresh = dose_steps is not None and dose_steps["refresh"] > 0
         full = carried is None or (refresh and (k - 1) % dose_steps["refresh"] == 0)
-        if device and full:
+        if split is not None:
+            split.update(tips)
+        elif device and full:
             run = plan.segment_doses_device(n_fwd)
             doses.set_csc(run.indptr, run.indices, run.dose, plan.unit)
         elif device:
