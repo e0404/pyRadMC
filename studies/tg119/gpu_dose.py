@@ -72,18 +72,18 @@ def _scatter(
     rank: wp.array(dtype=wp.int32),
     this_pass: int,
     accumulate: int,
+    first: wp.int64,
     out: wp.array2d(dtype=wp.float32),
 ):
-    k = wp.tid()
-    nz = wp.int64(k)
+    nz = wp.int64(wp.tid()) + first
     if nz >= indptr[n_cols]:
         return
     c = _column_of(indptr, n_cols, nz)
     if rank[c] != this_pass:
         return
     s = target[c]
-    row = int(indices[k])
-    value = sign[c] * scale * data[k]
+    row = int(indices[nz])
+    value = sign[c] * scale * data[nz]
     if accumulate != 0:
         value = wp.float64(out[s, row]) + value
     out[s, row] = wp.float32(value)
@@ -315,7 +315,10 @@ class DeviceSegmentDoses:
 
         A column's rank is how many earlier columns share its target; pass ``p`` writes the
         columns of rank ``p``, so no two writes of one launch meet, and repeated targets
-        are summed in input order (deterministic, no atomics).
+        are summed in input order (deterministic, no atomics). When the ranks never
+        decrease along the columns (rank-major input, ``split_dose.rank_major``), each
+        pass's columns are one run, kept as ``runs`` so that a pass launches over that
+        run's nonzeros only: the same writes in the same order, a fraction of the threads.
         """
         target = np.asarray(target).ravel()
         sign = np.asarray(sign, dtype=np.float64).ravel()
@@ -328,11 +331,17 @@ class DeviceSegmentDoses:
         for c, s in enumerate(target.tolist()):
             rank[c] = seen.get(s, 0)
             seen[s] = rank[c] + 1
+        passes = int(rank.max()) + 1 if len(rank) else 0
+        runs = None
+        if passes > 1 and np.all(np.diff(rank) >= 0):
+            starts = np.searchsorted(rank, np.arange(passes + 1))
+            runs = list(zip(starts[:-1].tolist(), starts[1:].tolist(), strict=True))
         return (
             wp.array(target.astype(np.int32), dtype=wp.int32, device=self.device),
             wp.array(sign, dtype=wp.float64, device=self.device),
             wp.array(rank, dtype=wp.int32, device=self.device),
-            int(rank.max()) + 1 if len(rank) else 0,
+            passes,
+            runs,
         )
 
     def _scatter(self, indptr, indices, data, scale: float, mapping, accumulate: bool) -> None:
@@ -342,15 +351,20 @@ class DeviceSegmentDoses:
         indices = _on_device(indices, wp.int64, self.device)
         data = _on_device(data, wp.float64, self.device)
         n_cols = indptr.shape[0] - 1
-        target, sign, rank, passes = mapping
+        target, sign, rank, passes, runs = mapping
         if n_cols != target.shape[0]:
             raise ValueError(f"{n_cols} input columns, {target.shape[0]} targets")
         if data.shape[0] == 0:
             return
-        for p in range(passes):
-            wp.launch(_scatter, dim=data.shape[0], device=self.device,
-                      inputs=[indptr, indices, data, n_cols, float(scale), target, sign, rank,
-                              p, int(accumulate), self.matrix])  # fmt: skip
+        bounds = [(0, data.shape[0])] * passes
+        if runs is not None:  # each pass over its own columns' nonzeros (host indptr)
+            host = indptr.numpy()
+            bounds = [(int(host[a]), int(host[b])) for a, b in runs]
+        for p, (first, stop) in enumerate(bounds):
+            if stop > first:
+                wp.launch(_scatter, dim=stop - first, device=self.device,
+                          inputs=[indptr, indices, data, n_cols, float(scale), target, sign,
+                                  rank, p, int(accumulate), first, self.matrix])  # fmt: skip
 
     def set_csc(self, indptr, indices, data, scale: float) -> None:
         """Replace every column: ``D[:, c] = scale * data`` of input column ``c``."""

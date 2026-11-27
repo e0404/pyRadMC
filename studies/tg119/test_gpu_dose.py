@@ -124,6 +124,32 @@ def test_add_csc_adds_signed_columns_into_their_targets(device):
         assert np.all(np.abs(got[:, s] - expected) <= add_bound(ref[:, s], parts)), s
 
 
+def test_rank_major_columns_launch_per_run_with_the_same_writes(device):
+    """Rank-major input (each pass one column run) writes exactly what all-nonzero passes do."""
+    from gpu_dose import DeviceSegmentDoses
+
+    rng = np.random.default_rng(5)
+    n_rows, n_seg = 300, 5
+    base = random_csc(rng, n_rows, n_seg, 0.5)
+    step = random_csc(rng, n_rows, 9, 0.3)
+    target = np.array([4, 0, 2, 4, 0, 1, 4, 0, 4])  # ranks 0 0 0 1 1 0 2 2 3: not rank-major
+    order = np.lexsort((target, [0, 0, 0, 1, 1, 0, 2, 2, 3]))
+    step, target = step[:, order].tocsc(), target[order]  # now rank-major
+    sign = rng.normal(size=9)
+    got = []
+    for runs in (True, False):
+        doses = DeviceSegmentDoses(n_rows, n_seg, device=device)
+        doses.set_csc(base.indptr, base.indices, base.data, 1.0)
+        mapping = doses._upload_mapping(target, sign)
+        assert mapping[4] is not None  # rank-major: the runs were found
+        mapping = mapping if runs else (*mapping[:4], None)
+        doses._scatter(step.indptr.astype(np.int64), step.indices.astype(np.int64),
+                       step.data, 0.5, mapping, accumulate=True)  # fmt: skip
+        got.append(doses.numpy())
+    np.testing.assert_array_equal(got[0], got[1])
+    assert not np.array_equal(got[0], base.toarray().astype(np.float32))
+
+
 def test_add_csc_rejects_targets_outside_the_matrix(device):
     """A target past the last segment (or a length mismatch) is an error, not a stray write."""
     from gpu_dose import DeviceSegmentDoses
