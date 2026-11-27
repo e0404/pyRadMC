@@ -78,16 +78,25 @@ def beamlet_source(case, xs, spectrum, angles, layout) -> SegmentedFanSource:
 
 
 def beamlet_dij(
-    engine, source, n_per_beamlet: int, seed: int, truncation_mode: str = "hard"
-) -> tuple[sp.csc_matrix, float]:
+    engine, source, n_per_beamlet: int, seed: int, truncation_mode: str = "hard", *,
+    truncation: float | None = None, scoring_grid=None, transport: dict | None = None,
+) -> tuple[sp.csc_matrix, float]:  # fmt: skip
     """``(voxels, beamlets)`` Gy per unit fluence, independent sampling; and its wall time.
 
     The default relative truncation threshold; ``truncation_mode`` is ``run_dij``'s
-    (``"hard"``, the engine's default, or ``"stochastic"``).
+    (``"hard"``, the engine's default, or ``"stochastic"``). The keyword-only options are
+    passed to ``run_dij`` only when given (the defaults reproduce the call without them):
+    ``truncation`` (the relative threshold), ``scoring_grid`` and ``transport``
+    (keywords such as a case's ``transport``), so that a Dij can share a
+    ``SegmentPlan``'s dose grid and transport settings.
     """
+    options = {} if truncation is None else {"truncation": truncation}
+    if scoring_grid is not None:
+        options["scoring_grid"] = scoring_grid
+    options.update(transport or {})
     t0 = time.perf_counter()
     dij = engine.run_dij(source, n_histories_per_beamlet=n_per_beamlet, n_batches=2, seed=seed,
-                         correlated=False, truncation_mode=truncation_mode)  # fmt: skip
+                         correlated=False, truncation_mode=truncation_mode, **options)  # fmt: skip
     wall = time.perf_counter() - t0
     unit = BIXEL * (LEAF_EDGES[1] - LEAF_EDGES[0]) / TO_MID * DOSE_UNIT  # x bixel area
     dose = dij.dose
