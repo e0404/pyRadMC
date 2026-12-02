@@ -1386,6 +1386,18 @@ better for tungsten at 6 MV in both regions and both setups, but on one MLC geom
 No adaptive `delta`. The edge-gradient route (`SegmentedEdgeSource`, not on develop)
 does not see the option.
 
+## Scope: photon and electron beams, VHEE included, 2026-12-02
+
+Maintainer decision, on the `vhee-integration` branch: pyRadMC is a photon and electron
+engine. Electron beams, up to VHEE scanned pencil beams of roughly 50 to 250 MeV, are a
+modality, not only a range-validation instrument. Hadron and ion beams stay out of scope.
+The physics this needs was already in place as optional models (Bethe-Heitler
+bremsstrahlung and pair sharing, Bhabha and in-flight annihilation, energy domains to
+1 GeV). What the scope change adds is the beam side (electron Dij, electron spot sources,
+air-gap transport) and the validation (Fano gates at VHEE energies, an external
+benchmark). Until that benchmark passes, electron-beam results are uncertified research
+output (AGENTS.md section 8).
+
 ## Energy domain and append-only grids, 2026-11-12
 
 Groundwork for energies above 20 MeV, without a scope change: AGENTS.md sections 1 and 6

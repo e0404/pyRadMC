@@ -90,7 +90,7 @@ def _deposit_weight_for(
 
 @dataclass(frozen=True)
 class ReferenceEngine:
-    """Single-threaded reference photon engine over a voxel grid."""
+    """Single-threaded reference photon and electron engine over a voxel grid."""
 
     grid: VoxelGrid
     cross_sections: CrossSectionSource
@@ -215,9 +215,8 @@ class ReferenceEngine:
             ``"photon"`` (default) or ``"electron"``: the fallback kind for sources
             whose emitted :class:`~pyradmc.geometry.source.Primary` leaves ``kind``
             unset (the monoenergetic beam sources). A phase-space source overrides
-            it per record, so this argument is ignored for that source. The electron
-            option exists for validating electron transport against ranges; electron
-            *beams* as a clinical modality remain out of scope (AGENTS.md 6).
+            it per record, so this argument is ignored for that source. Electron
+            beams are in scope but not yet certified (AGENTS.md sections 1 and 8).
         scoring_grid
             Scoring geometry to accumulate dose on (decoupled scoring). ``None``
             (default) scores on the transport grid — byte-identical to the

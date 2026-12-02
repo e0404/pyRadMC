@@ -9,13 +9,16 @@ in a prompt, say so explicitly and ask rather than silently choosing one.
 
 ## 1. What this project is
 
-A fast, permissively licensed photon Monte Carlo engine for radiotherapy treatment planning.
-Its primary product is a **beamlet-resolved dose influence matrix (Dij)**, computed on CPU and
-CUDA GPU from a single physics source.
+A fast, permissively licensed photon and electron Monte Carlo engine for radiotherapy
+treatment planning. Its primary product is a **beamlet-resolved dose influence matrix (Dij)**,
+computed on CPU and CUDA GPU from a single physics source.
 
 It is a DPM-class code: macroscopic condensed-history electron transport with aggressive step
-sizes, tuned for 1 to 20 MeV in low-Z media. It is **not** a general-purpose Monte Carlo code
-and must not grow into one. Photon dose in a **static magnetic field** (MR-linac geometries)
+sizes in low-Z media. Two beam modalities are in scope: **photon beams** of 1 to 20 MeV, and
+**electron beams**, up to very-high-energy electrons (VHEE, roughly 50 to 250 MeV) delivered
+as scanned pencil beams. Above ``HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`` the high-energy models
+apply (section 2.10). Electron beams are not certified yet (section 8). It is **not** a
+general-purpose Monte Carlo code and must not grow into one. Photon dose in a **static magnetic field** (MR-linac geometries)
 is in scope: the field is world data handed to the engine (section 2.10), never a run option.
 
 Target accuracy: approximately 2 to 3 percent per-beamlet statistical uncertainty (1 sigma) in
@@ -289,7 +292,7 @@ This ordering was established empirically, not assumed. Do not reorder it withou
   exploits it. Denoising suppresses variance but introduces spatially correlated bias, which the
   optimizer then exploits instead. Do not add it.
 - General-purpose geometry (CSG, meshes). Rectilinear voxel grids only.
-- Non-photon primary beams.
+- Hadron and ion primary beams (protons, light and heavy ions, neutrons).
 - Any dependency on pyRadPlan inside the core. The adapter is a separate, later, optional module.
 
 ---
@@ -366,6 +369,12 @@ These outlive the work that produced them. Each is a live constraint, not histor
   real coherent channel without recalibrating pair against coherent-free totals
   double-counts attenuation. A backend must take its channels from one consistent
   decomposition of the same library.
+- **Electron beams, VHEE included, are in scope but not certified.** The high-energy
+  models are validated reference against backend (section 2.10), and the energy domain
+  refuses data that does not reach a source. No external benchmark has been run for an
+  electron beam at any energy above the range-validation instruments, so no electron-beam
+  result is certified until one passes in the validation tier. Until then an electron-beam
+  dose is research output, and the documentation says so wherever it describes one.
 - **At clinical energies positrons are Moller-approximated and pairs split uniformly; the
   alternatives exist and are optional.** `"moller-at-rest"` (a positron transported as an
   electron, annihilating only at rest) and `"uniform-split"` (kinetic energy shared

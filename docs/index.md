@@ -1,6 +1,7 @@
 # pyRadMC
 
-Fast photon Monte Carlo dose engine for radiotherapy treatment planning.
+Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
+very-high-energy electron (VHEE) beams.
 
 !!! warning "Pre-1.0 research software"
 
@@ -40,8 +41,8 @@ enough for beamlet-resolved planning, and readable.
 
 - **DPM-class physics.** Macroscopic condensed-history electron transport with a random
   hinge and a Goudsmit-Saunderson multiple-scattering model (the shipped default);
-  Woodcock delta tracking for photons. Tuned for 1 to 20 MeV in low-Z media. It is not a
-  general-purpose Monte Carlo code.
+  Woodcock delta tracking for photons. Tuned for photon beams of 1 to 20 MeV and electron
+  beams up to VHEE energies in low-Z media. It is not a general-purpose Monte Carlo code.
 - **Single-source, dual-target.** Physics routines are pure, scalar, allocation-free
   functions compiled to CPU and CUDA through [Warp](https://github.com/NVIDIA/warp). A
   pure-NumPy reference backend is the correctness oracle and is never optimized.
@@ -61,7 +62,7 @@ enough for beamlet-resolved planning, and readable.
 - No denoising of the Dij. The optimizer exploits statistical noise; it exploits
   denoising bias too, and the latter is spatially correlated and therefore worse.
 - No general geometry. Rectilinear voxel grids only.
-- No non-photon primaries as a clinical modality.
+- No hadron or ion beams.
 - No treatment-planning system in the core.
 
 ## Two things to know before you trust a number

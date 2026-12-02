@@ -308,9 +308,9 @@ counts a Cartesian grid would need orders more for.
     medium. `for_grid` refuses a region the phantom does not cover or does not fill
     uniformly — use `ScoringGrid` for a heterogeneous phantom.
 
-Electron primaries work through `primary_kind="electron"`, which exists for validating
-electron transport against published ranges. Electron beams as a clinical modality are
-out of scope.
+Electron primaries work through `primary_kind="electron"`. Electron beams, VHEE included,
+are in scope but not yet certified against an external benchmark: treat their doses as
+research output.
 
 `examples/pencil_kernel_demo.py` runs both and saves a figure.
 `examples/pencil_kernel_database.py` sweeps an energy series into a single `.npz`

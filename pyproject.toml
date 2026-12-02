@@ -8,7 +8,7 @@ name = "pyRadMC"
 # lives, so a release tag can never disagree with what the package reports at runtime
 # (and with what every RunProvenance record stamps onto a result).
 dynamic = ["version"]
-description = "Fast photon Monte Carlo engine for beamlet-resolved radiotherapy treatment planning"
+description = "Fast photon and electron Monte Carlo engine for beamlet-resolved radiotherapy treatment planning"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

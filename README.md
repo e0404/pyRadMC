@@ -9,7 +9,8 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
 
-Fast photon Monte Carlo dose engine for radiotherapy treatment planning.
+Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
+very-high-energy electron (VHEE) beams.
 
 > **Status: pre-1.0 research software.** The physics, both backends and the influence-matrix
 > pipeline are complete and test-pinned, but the software is young, and the validation it has
