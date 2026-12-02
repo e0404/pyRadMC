@@ -64,6 +64,8 @@ from pyradmc.transport.electron import (
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
 __all__ = [
+    "AIR_GAP_ANALYTIC",
+    "AIR_GAP_VACUUM",
     "BREMS_BETHE_HEITLER",
     "BREMS_THIN_TARGET",
     "DRAIN_ELECTRON_COUNT",
@@ -139,6 +141,8 @@ PAIR_UNIFORM_SPLIT = 0
 PAIR_BETHE_HEITLER = 1
 POSITRON_MOLLER_AT_REST = 0
 POSITRON_BHABHA_IN_FLIGHT = 1
+AIR_GAP_VACUUM = 0
+AIR_GAP_ANALYTIC = 1
 
 KERNEL_PHYSICS_CODES: dict[str, dict[str, int]] = {
     "bremsstrahlung": {"thin-target": BREMS_THIN_TARGET, "bethe-heitler": BREMS_BETHE_HEITLER},
@@ -147,6 +151,7 @@ KERNEL_PHYSICS_CODES: dict[str, dict[str, int]] = {
         "moller-at-rest": POSITRON_MOLLER_AT_REST,
         "bhabha-in-flight": POSITRON_BHABHA_IN_FLIGHT,
     },
+    "air_gap": {"vacuum": AIR_GAP_VACUUM, "analytic": AIR_GAP_ANALYTIC},
 }
 """Process -> model name -> the code the kernels implement it under.
 
@@ -222,6 +227,9 @@ helix_chord = _p.helix_chord
 lorentz_rotation_angle = _p.lorentz_rotation_angle
 rotate_about_axis = _p.rotate_about_axis
 slab_entry_distance = _p.slab_entry_distance
+air_path_length = _p.air_path_length
+sample_fermi_eyges_plane = _p.sample_fermi_eyges_plane
+air_passage = _p.air_passage
 distance_to_voxel_boundary = _p.distance_to_voxel_boundary
 voxel_face_axis = _p.voxel_face_axis
 nudge_across_face = _p.nudge_across_face
@@ -349,6 +357,7 @@ class Tables:
     brems_model: int
     pair_model: int
     positron_model: int
+    air_gap_model: int
 
 
 @wp.struct
@@ -1895,6 +1904,11 @@ class ElectronModelTables:
     ``positron_r_inv_dlog`` as its lookup metadata (the positron counterparts of
     ``Tables.energy_of_restricted_range``, ``r_log_min`` and ``r_inv_dlog``).
 
+    ``air_*`` are the ``"analytic"`` air-gap model's world data: the air box
+    corners, its density and its material's table row
+    (:class:`pyradmc.geometry.air_gap.AirGap`). Scalars, so a kernel not compiled
+    for the model carries them unread.
+
     A ``wp.struct`` needs a valid array on every field, so a kernel that takes
     this struct gets a 1-element placeholder on the fields of the models it was
     not compiled for.
@@ -1909,13 +1923,55 @@ class ElectronModelTables:
     positron_energy_of_restricted_range: wp.array2d(dtype=float)
     positron_r_log_min: float
     positron_r_inv_dlog: float
+    air_x_lo: float
+    air_y_lo: float
+    air_z_lo: float
+    air_x_hi: float
+    air_y_hi: float
+    air_z_hi: float
+    air_density: float
+    air_material: int
 
 
-_ELECTRON_KERNELS: dict[tuple[int, int], wp.Kernel] = {}
+_ELECTRON_KERNELS: dict[tuple[int, int, int], wp.Kernel] = {}
+
+_AIR_BISECTION_STEPS = 40  # halves the float32 log-energy bracket to its last bit
+
+
+@wp.func
+def _csda_energy_after(tab: Tables, material: int, e: float, mass_path: float, floor: float):
+    """Energy after ``mass_path`` g/cm^2 on the CSDA range; 0 when it ends below ``floor``.
+
+    The kernel side of :func:`pyradmc.transport.air.csda_energy_after`: bisection
+    in ``ln E`` on the material's ``csda_range`` row of the electron grid.
+    """
+    target = (
+        lookup_2d(tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
+        - mass_path
+    )
+    r_floor = lookup_2d(
+        tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, floor
+    )
+    if target <= r_floor:
+        return 0.0
+    lo = float(wp.log(floor))
+    hi = float(wp.log(e))
+    for _step in range(_AIR_BISECTION_STEPS):
+        mid = 0.5 * (lo + hi)
+        r_mid = lookup_2d(
+            tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, wp.exp(mid)
+        )
+        if r_mid < target:
+            lo = mid
+        else:
+            hi = mid
+    return wp.exp(0.5 * (lo + hi))
 
 
 def make_electron_kernel(
-    brems_model: int, positron_model: int = POSITRON_MOLLER_AT_REST
+    brems_model: int,
+    positron_model: int = POSITRON_MOLLER_AT_REST,
+    air_gap_model: int = AIR_GAP_VACUUM,
 ) -> wp.Kernel:
     """Compile-time specialisation of the electron kernel on its physics models (cached).
 
@@ -1946,12 +2002,17 @@ def make_electron_kernel(
     kernel compiled for it runs electrons through the electron arms unchanged,
     and a kernel not compiled for it does not contain it.
 
+    The air-gap model is the third key: under ``"analytic"`` a particle that
+    starts in the air crosses it in one sampled step before the vacuum flight,
+    mirroring :func:`pyradmc.transport.air.analytic_air_crossing`; the air's data
+    is on ``model``.
+
     A further process is one more argument: the model code joins the cache key,
     the body reads it through ``wp.static`` at its marked sites, and
     :func:`electron_kernel_for` passes it on. :func:`make_photon_kernel` is the
     same shape for pair production.
     """
-    key = (brems_model, positron_model)
+    key = (brems_model, positron_model, air_gap_model)
     cached = _ELECTRON_KERNELS.get(key)
     if cached is not None:
         return cached
@@ -1959,9 +2020,12 @@ def make_electron_kernel(
         raise ValueError(f"no electron kernel for bremsstrahlung model code {brems_model}")
     if positron_model not in (POSITRON_MOLLER_AT_REST, POSITRON_BHABHA_IN_FLIGHT):
         raise ValueError(f"no electron kernel for positron model code {positron_model}")
+    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC):
+        raise ValueError(f"no electron kernel for air-gap model code {air_gap_model}")
     bethe_heitler = brems_model == BREMS_BETHE_HEITLER
     in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT
-    if key == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST):
+    analytic_air = air_gap_model == AIR_GAP_ANALYTIC
+    if key == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM):
         decorate = wp.kernel
         model_type: type = int  # placeholder: the default kernel takes no model data
     else:
@@ -2025,6 +2089,45 @@ def make_electron_kernel(
         latent = 0.0
         if is_positron:
             latent = 2.0 * ELECTRON_MASS_MEV
+
+        # Model dispatch (air gap): the analytic crossing of the air to the grid
+        # surface, mirroring transport.air.analytic_air_crossing; the vacuum flight
+        # below then nudges the particle in.
+        if wp.static(analytic_air):  # noqa: SIM102 - resolved at compile time
+            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                t_air = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t_air < _INFINITY_CM:
+                    length = air_path_length(
+                        x, y, z, ux, uy, uz, t_air,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    )  # fmt: skip
+                    if length > 0.0:
+                        e_out = _csda_energy_after(
+                            tab, model.air_material, e, model.air_density * length, ecut
+                        )
+                        if e_out <= 0.0:  # stopped in the air: latent energy goes too
+                            _escape(escaped, w * (e + latent))
+                            return
+                        power = model.air_density * lookup_2d(
+                            tab.scattering_power,
+                            model.air_material,
+                            tab.e_log_e_min,
+                            tab.e_inv_dlog,
+                            tab.n_points,
+                            0.5 * (e + e_out),
+                        )
+                        off_1, slope_1 = sample_fermi_eyges_plane(power, length, state)
+                        off_2, slope_2 = sample_fermi_eyges_plane(power, length, state)
+                        vac = t_air - length
+                        x, y, z, ux, uy, uz = air_passage(
+                            x + vac * ux, y + vac * uy, z + vac * uz, ux, uy, uz,
+                            length, off_1, slope_1, off_2, slope_2,
+                        )  # fmt: skip
+                        _escape(escaped, w * (e - e_out))
+                        e = e_out
 
         if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
             t = slab_entry_distance(
@@ -2898,7 +3001,9 @@ def electron_kernel_for(tab: Tables) -> wp.Kernel:
     when it uploads the tables), so the kernel and the model data it reads are
     chosen from the same record. Called on the host, before a launch.
     """
-    return make_electron_kernel(int(tab.brems_model), int(tab.positron_model))
+    return make_electron_kernel(
+        int(tab.brems_model), int(tab.positron_model), int(tab.air_gap_model)
+    )
 
 
 @wp.kernel

@@ -28,6 +28,7 @@ from pyradmc import (
 )
 from pyradmc.backends.results import RunProvenance, TransportResult
 from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
     ExteriorAirChoice,
@@ -107,10 +108,17 @@ class ReferenceEngine:
     as given, and refused if derived from another grid. Inert without a uniform non-zero
     field or without usable exterior air. An engine that uses it warns once, at
     construction: a named approximation (AGENTS.md section 8)."""
+    air_gap: AirGap | None = None
+    """The air outside the transport grid, or ``None`` for vacuum there. World data:
+    the box must contain the grid and the cross-section source must answer for its
+    material, both checked here once. How the air is crossed is the run's
+    ``physics.air_gap`` (:mod:`pyradmc.physics_options`)."""
     _exterior: ExteriorAirMap | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Refuse a field map missing the grid or a foreign map; resolve the exterior air."""
+        if self.air_gap is not None:
+            check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if isinstance(self.exterior_air, ExteriorAirMap) and not self.exterior_air.matches(
             self.grid
         ):
@@ -163,8 +171,13 @@ class ReferenceEngine:
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
             exterior_air=None if self._exterior is None else self._exterior.provenance,
+            air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
         )
+
+    def _world(self) -> tuple[str, ...]:
+        """Return the world data this engine holds, for :func:`resolve_physics`."""
+        return ("air_gap",) if self.air_gap is not None else ()
 
     def _exterior_safety(self) -> npt.NDArray[np.float64] | None:
         """Return the safety array this engine's runs step by, or ``None``."""
@@ -302,7 +315,13 @@ class ReferenceEngine:
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
         kinds = run_primary_kinds(source, primary_kind)
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="run",
+        )
         # A source positron annihilating in flight can make a photon harder than
         # the source's maximum energy; the data must reach that too.
         require_energy_domain(
@@ -357,6 +376,7 @@ class ReferenceEngine:
                     msc_model=msc_model,
                     field=self.magnetic_field,
                     exterior_safety=self._exterior_safety(),
+                    air_gap=self.air_gap,
                     physics=resolved,
                 )
             scorer.end_batch(per_batch)
@@ -508,7 +528,13 @@ class ReferenceEngine:
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
         kinds = run_primary_kinds(source, "photon")
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="dij",
+        )
         require_energy_domain(
             self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
         )
@@ -571,6 +597,7 @@ class ReferenceEngine:
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),
+                        air_gap=self.air_gap,
                         physics=resolved,
                     )
             scorer.end_batch(per_batch)

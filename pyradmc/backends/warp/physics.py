@@ -65,6 +65,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
     "pyradmc.physics.rayleigh": None,
     "pyradmc.physics.roulette": None,
     "pyradmc.physics.lorentz": None,
+    "pyradmc.physics.air": None,  # after physics.direction, whose frame it calls
     "pyradmc.data.tables": ("lookup_loglinear_1d", "lookup_loglinear_2d"),
     "pyradmc.geometry.grid": (
         "point_inside",
@@ -75,6 +76,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "nudge_across_face",
     ),
     "pyradmc.geometry.field": ("_lower_cell", "_lerp", "field_at"),
+    "pyradmc.geometry.air_gap": ("air_path_length",),  # after geometry.grid
     "pyradmc.geometry.cylinder": (
         "cylinder_contains",
         "cylinder_radius_squared",

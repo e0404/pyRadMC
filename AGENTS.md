@@ -375,6 +375,17 @@ These outlive the work that produced them. Each is a live constraint, not histor
   electron beam at any energy above the range-validation instruments, so no electron-beam
   result is certified until one passes in the validation tier. Until then an electron-beam
   dose is research output, and the documentation says so wherever it describes one.
+- **Outside the grid is vacuum unless an `AirGap` says otherwise, and its crossing is
+  analytic for now.** With an `AirGap` (world data, section 2.10) the `air_gap` process
+  decides how the air is crossed. `"analytic"` is one sampled Fermi-Eyges step per
+  charged particle with the CSDA loss. Its approximations are named in
+  `pyradmc/physics/air.py`: Gaussian scattering at one energy, no straggling, no
+  secondaries made in the air (so no air-generated delta rays reach the skin), photons
+  crossing as vacuum, and no return of a particle that leaves the grid. It is what
+  `"auto"` resolves to for both entry points until a transported crossing exists. The
+  maintainer's intended split is analytic for `run_dij` and transported for `run`, so a
+  plan optimized on the Dij and recalculated forward differs by what the analytic model
+  leaves out; measure that difference before calling either certified.
 - **Photonuclear and electronuclear interactions are not modelled** (maintainer decision,
   2026-12-02). An order-of-magnitude estimate, not a measurement, puts the dose they
   carry below 0.1 % of the total in a VHEE beam in tissue. Oxygen's photonuclear

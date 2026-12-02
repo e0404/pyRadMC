@@ -30,13 +30,14 @@ from pyradmc.physics_options import (
     run_primary_kinds,
 )
 
-PROCESSES = ("bremsstrahlung", "pair", "positron")
+PROCESSES = ("bremsstrahlung", "pair", "positron")  # the energy-keyed processes
 PHOTONS = frozenset({"photon"})
 
 
 class TestRegistrationTable:
-    def test_the_three_processes_are_registered(self) -> None:
-        assert tuple(PHYSICS_MODELS) == PROCESSES
+    def test_the_processes_are_registered(self) -> None:
+        """The energy-keyed three, then air_gap (keyed on the world and the entry point)."""
+        assert tuple(PHYSICS_MODELS) == (*PROCESSES, "air_gap")
 
     def test_the_registered_models(self) -> None:
         """The shipped table: two models per process."""

@@ -77,6 +77,11 @@ class RunProvenance:
     :attr:`~pyradmc.geometry.exterior.ExteriorAirMap.provenance`; ``None`` for the
     current stepping, including when a map was given but is inert (no field, a zero
     field, a non-uniform field). It distinguishes two otherwise identical field runs."""
+    air_gap: str | None = None
+    """Provenance of the air outside the grid, from
+    :attr:`~pyradmc.geometry.air_gap.AirGap.provenance`; ``None`` when the engine was
+    built without one (the world outside the grid is then vacuum). How the air was
+    crossed is ``physics.air_gap``."""
     physics: ResolvedPhysics | None = None
     """The physics models the run used, resolved — never ``"auto"``.
 
@@ -92,7 +97,7 @@ class RunProvenance:
             f"pcut={self.pcut_mev} ecut={self.ecut_mev} msc={self.msc_model} "
             f"step={self.step_energy_fraction} deposit_res={self.deposit_resolution_cm} "
             f"physics=[{physics}] xs=[{self.cross_sections}] "
-            f"B=[{self.magnetic_field}] air=[{self.exterior_air}]"
+            f"B=[{self.magnetic_field}] air=[{self.exterior_air}] gap=[{self.air_gap}]"
         )
 
 

@@ -111,6 +111,7 @@ from pyradmc import (
     PHOTON_ROULETTE_WEIGHT_CAP,
 )
 from pyradmc.data.interface import CrossSectionSource
+from pyradmc.geometry.air_gap import AirGap
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import (
     VoxelGrid,
@@ -141,6 +142,7 @@ from pyradmc.physics.path import sample_path_length
 from pyradmc.physics.roulette import roulette_weight
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
 from pyradmc.rng import RNGState, uniform
+from pyradmc.transport.air import analytic_air_crossing
 from pyradmc.transport.particles import (
     ELECTRON,
     PHOTON,
@@ -165,6 +167,9 @@ __all__ = [
     "substep_deposit_count",
     "substep_pieces",
 ]
+
+AIR_GAP_MODELS: tuple[str, ...] = ("vacuum", "analytic")
+"""The ``air_gap`` models this loop implements (:mod:`pyradmc.physics_options`)."""
 
 BREMSSTRAHLUNG_MODELS: tuple[str, ...] = ("thin-target", "bethe-heitler")
 """The bremsstrahlung models :func:`electron_steps` implements.
@@ -364,6 +369,7 @@ def electron_steps(
     field: MagneticField | None = None,
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
+    air_gap: AirGap | None = None,
 ) -> float:
     """Transport one electron or positron; secondaries go to ``spawn``.
 
@@ -434,6 +440,12 @@ def electron_steps(
     (:class:`~pyradmc.physics_options.ResolvedPhysics`). This loop reads
     ``physics.bremsstrahlung`` for every particle and ``physics.positron`` for a
     positron; see :data:`BREMSSTRAHLUNG_MODELS` and :data:`POSITRON_MODELS`.
+
+    ``air_gap`` is the engine's :class:`~pyradmc.geometry.air_gap.AirGap`, or
+    ``None`` for vacuum outside the grid. Under ``physics.air_gap == "analytic"`` a
+    particle that starts in its air crosses it in one sampled step before the
+    vacuum flight (:func:`~pyradmc.transport.air.analytic_air_crossing`); the energy
+    left in the air is booked as escaped. Under ``"vacuum"`` it is not read.
     """
     if msc_model not in ("gaussian", "gs"):
         raise ValueError(f"unknown msc_model {msc_model!r}; expected 'gaussian' or 'gs'")
@@ -441,6 +453,7 @@ def electron_steps(
     require_implemented("bremsstrahlung", physics.bremsstrahlung, BREMSSTRAHLUNG_MODELS, where)
     if is_positron:
         require_implemented("positron", physics.positron, POSITRON_MODELS, where)
+    require_implemented("air_gap", physics.air_gap, AIR_GAP_MODELS, where)
     if step_energy_fraction is None:
         step_energy_fraction = default_step_energy_fraction(msc_model)
     if deposit_resolution_cm is not None and deposit_resolution_cm <= 0.0:
@@ -461,17 +474,27 @@ def electron_steps(
     # voxel's density, by the first substep taken in the voxel (see the hinge).
     carry = 0.0
 
+    # The analytic air crossing, for a particle that starts in the air gap: it ends
+    # at the grid surface, and the vacuum flight below nudges it in.
+    if physics.air_gap == "analytic" and air_gap is not None:
+        e, x, y, z, ux, uy, uz, lost = analytic_air_crossing(
+            e, x, y, z, ux, uy, uz, grid, air_gap, cross_sections, ecut, rng_state
+        )
+        escaped += w * lost
+        if e <= 0.0:  # stopped in the air: a positron's latent energy goes too
+            return escaped + w * latent
+
     # Vacuum flight for a primary born outside the phantom (electron beams).
     if not grid.contains(x, y, z):
         t = grid.distance_to_entry(x, y, z, ux, uy, uz)
         if math.isinf(t):
-            return w * (e + latent)
+            return escaped + w * (e + latent)
         t += _ENTRY_NUDGE_CM
         x += t * ux
         y += t * uy
         z += t * uz
         if not grid.contains(x, y, z):
-            return w * (e + latent)
+            return escaped + w * (e + latent)
 
     def deposit_or_escape(px: float, py: float, pz: float, amount: float, factor: float) -> float:
         """Deposit at a point if it is inside the transport grid; else escaped.

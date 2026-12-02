@@ -15,6 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from pyradmc.data.interface import CrossSectionSource
+from pyradmc.geometry.air_gap import AirGap
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics
@@ -57,6 +58,7 @@ def transport_history(
     field: MagneticField | None = None,
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
+    air_gap: AirGap | None = None,
 ) -> float:
     """Transport one primary and all its descendants; returns the escaped energy.
 
@@ -109,6 +111,10 @@ def transport_history(
         an engine resolves it once per run
         (:func:`~pyradmc.physics_options.resolve_physics`). The default is the
         clinical set, for callers that drive a history directly.
+    air_gap
+        The engine's :class:`~pyradmc.geometry.air_gap.AirGap`, or ``None``; handed
+        to the electron loop, which crosses it under ``physics.air_gap``.
+        Photons fly it as vacuum under the ``"analytic"`` model.
     """
     stack: list[StackEntry] = [(kind, energy, weight, x, y, z, ux, uy, uz)]
     escaped = 0.0
@@ -170,5 +176,6 @@ def transport_history(
                 field=field,
                 exterior_safety=exterior_safety,
                 physics=physics,
+                air_gap=air_gap,
             )
     return escaped

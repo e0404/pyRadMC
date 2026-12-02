@@ -57,6 +57,7 @@ from pyradmc.backends.warp import kernels, sparsify
 from pyradmc.backends.warp.dij import DeviceDijResult
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
 from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.collimation import TransmissionMaskSource
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
@@ -859,6 +860,7 @@ class WarpEngine:
     magnetic_field: MagneticField | None = None
     drain_rounds: int | None = None
     exterior_air: ExteriorAirChoice = EXTERIOR_AUTO
+    air_gap: AirGap | None = None
     _exterior: ExteriorAirMap | None = field(default=None, init=False, repr=False, compare=False)
     _auto_chunk: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _drain: _DrainState = field(default_factory=_DrainState, init=False, repr=False, compare=False)
@@ -889,6 +891,8 @@ class WarpEngine:
             raise ValueError("the exterior-air map was derived from another grid")
         if self.drain_rounds is not None and self.drain_rounds < 0:
             raise ValueError(f"drain_rounds must be None or >= 0, got {self.drain_rounds}")
+        if self.air_gap is not None:
+            check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if self.magnetic_field is not None and not self.magnetic_field.covers(self.grid):
             raise ValueError(
                 "the magnetic field map does not cover the transport grid: "
@@ -901,6 +905,10 @@ class WarpEngine:
         if resolved is not None:
             # __post_init__ <- generated __init__ <- the caller who built this engine.
             warn_exterior_air(stacklevel=3)
+
+    def _world(self) -> tuple[str, ...]:
+        """Return the world data this engine holds, for :func:`resolve_physics`."""
+        return ("air_gap",) if self.air_gap is not None else ()
 
     def _provenance(
         self,
@@ -934,6 +942,7 @@ class WarpEngine:
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
             exterior_air=None if self._exterior is None else self._exterior.provenance,
+            air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
         )
 
@@ -1174,7 +1183,13 @@ class WarpEngine:
         # ``primary_kind`` decides the kind only for the in-kernel mono beams; every
         # other route takes it per record, where an unset kind is a photon.
         kinds = run_primary_kinds(source, primary_kind if in_kernel else "photon")
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="run",
+        )
         _kernel_physics_codes(resolved)
         # A source positron annihilating in flight can make a photon harder than
         # the source's maximum energy: the tables are built to that ceiling and
@@ -2031,7 +2046,13 @@ class WarpEngine:
         # A beamlet source declares its kinds (undeclared: photons). The tables are
         # built to the run's energy ceiling, as in run().
         kinds = run_primary_kinds(source, "photon")
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="dij",
+        )
         _kernel_physics_codes(resolved)
         table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
         require_energy_domain(self.cross_sections, table_energy)
@@ -4885,12 +4906,13 @@ class WarpEngine:
                 tab.brems_model = codes["bremsstrahlung"]
                 tab.pair_model = codes["pair"]
                 tab.positron_model = codes["positron"]
+                tab.air_gap_model = codes["air_gap"]
                 _lru_put(state.tables, full_key, tab, _TABLES_RESIDENT)
                 # The model data the electron kernel takes beside this struct,
                 # held with it (strong reference: the identity cannot be
                 # recycled) and dropped when the struct is evicted.
                 model = self._electron_model_tables(
-                    state, bh_host, positron_host, ecut, pcut, e_max, device
+                    state, bh_host, positron_host, ecut, pcut, e_max, device, physics
                 )
                 photon_model = self._photon_model_tables(state, physics, device)
                 resident = {id(t) for t in state.tables.values()}
@@ -4962,7 +4984,15 @@ class WarpEngine:
         return tab
 
     def _electron_model_tables(
-        self, state: _DeviceState, bh_host, positron_host, ecut, pcut, e_max, device
+        self,
+        state: _DeviceState,
+        bh_host,
+        positron_host,
+        ecut,
+        pcut,
+        e_max,
+        device,
+        physics: ResolvedPhysics = CLINICAL_PHYSICS,
     ) -> kernels.ElectronModelTables | int:
         """Build the electron kernel's ``model`` argument for one resident ``Tables``.
 
@@ -4975,9 +5005,23 @@ class WarpEngine:
         ``(ecut, e_max)``. The fields of a model the kernel was not compiled for
         carry a 1-element placeholder it never reads.
         """
-        if bh_host is None and positron_host is None:
+        analytic_air = physics.air_gap == "analytic"
+        if bh_host is None and positron_host is None and not analytic_air:
             return 0
         model = kernels.ElectronModelTables()
+        # The air gap's world data: scalars, read only by a kernel compiled for the
+        # "analytic" model (the resolver refuses that model without an AirGap).
+        gap = self.air_gap
+        if analytic_air and gap is not None:
+            model.air_x_lo, model.air_y_lo, model.air_z_lo = gap.lower
+            model.air_x_hi, model.air_y_hi, model.air_z_hi = gap.upper
+            model.air_density = gap.density
+            model.air_material = gap.material
+        else:
+            model.air_x_lo = model.air_y_lo = model.air_z_lo = 0.0
+            model.air_x_hi = model.air_y_hi = model.air_z_hi = 0.0
+            model.air_density = 0.0
+            model.air_material = 0
 
         def upload(values) -> wp.array:
             return wp.array(values.astype(np.float32), dtype=float, device=device)

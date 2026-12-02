@@ -17,6 +17,23 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Added
 
+- **The air between nozzle and patient, without voxels: `AirGap` and
+  `PhysicsOptions(air_gap=...)`.** An `AirGap` (a box of air containing the grid, given to
+  either engine at construction) makes the space outside the grid air instead of vacuum.
+  The new `air_gap` process says how it is crossed. `"analytic"` moves a charged particle
+  that starts in the air to the grid surface in one sampled step: Fermi-Eyges offsets and
+  slopes per plane at the scattering power of the path's mid energy, and the CSDA energy
+  loss, with the loss booked as escaped. Its approximations are named in
+  `pyradmc.physics.air`: Gaussian scattering at one energy, no straggling, no secondaries
+  made in the air, photons crossing as vacuum, and one-way crossing. `"vacuum"` ignores the
+  air. `"auto"` resolves to `"vacuum"` without an air gap, and to `"analytic"` with one
+  for both `run` and `run_dij`; a transported crossing (option A) will take `run`'s `"auto"`.
+  Pinned: the crossing's Fermi-Eyges moments and CSDA energy against the source; an air
+  gap pinned to `"vacuum"` is bit-identical to none on the reference engine, Warp CPU and
+  CUDA; books close; a one-spot Dij equals the run with the crossing; reference against
+  Warp agrees by the batched chi-squared. **No result without an `AirGap` moves.** The
+  physics summary of every run now names `air_gap=vacuum`.
+
 - **Electron beams in the influence matrix, and electron spot sources.** Both engines'
   `run_dij` used to start every beamlet primary as a photon. They now transport the
   kind each primary carries. `BeamletSource.particle_kinds` declares the kinds (`None`,

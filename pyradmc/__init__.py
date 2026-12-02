@@ -181,6 +181,7 @@ if TYPE_CHECKING:
         MaterialData,
     )
     from pyradmc.data.tabulated.source import TabulatedCrossSections
+    from pyradmc.geometry.air_gap import AirGap
     from pyradmc.geometry.electron_spot import (
         EmittanceElectronSpotBeamletSource,
         EmittanceElectronSpotSource,
@@ -221,6 +222,7 @@ if TYPE_CHECKING:
     from pyradmc.scoring.grid import ScoringGrid
 
 _LAZY_EXPORTS: dict[str, str] = {
+    "AirGap": "pyradmc.geometry.air_gap",
     "EmittanceElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
     "EmittanceElectronSpotSource": "pyradmc.geometry.electron_spot",
     "GaussianElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
@@ -325,6 +327,7 @@ __all__ = [
     "RAYLEIGH_MOMENTUM_TRANSFER_PER_MEV",
     "TUNGSTEN",
     "WATER",
+    "AirGap",
     "AnalyticCrossSections",
     "BeamletGridSource",
     "BeamletSource",

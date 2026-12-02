@@ -351,9 +351,29 @@ Beamlet sources declare the particles they emit (`particle_kinds`). The engines 
 `"auto"` physics from that and transport each primary as what it is. A beamlet source
 that declares nothing emits photons, as before.
 
-Electrons fly straight through vacuum from the emission plane to the grid, which is
-exactly the drift of the beam's phase space. Any air between the nozzle and the patient
-has to be part of the grid for now.
+Without anything else, electrons fly straight through vacuum from the emission plane to
+the grid, which is exactly the drift of the beam's phase space. To account for the air
+between the nozzle and the patient without voxelizing it, build the engine with an
+`AirGap`: a box of air that contains the grid and the emission plane.
+
+```python
+from pyradmc import AirGap
+
+gap = AirGap(lower=(-20.0, -20.0, -101.0), upper=(30.0, 30.0, 11.0))  # dry air by default
+engine = WarpEngine(grid=grid, cross_sections=xs, air_gap=gap)
+```
+
+How the air is crossed is the `air_gap` process of `PhysicsOptions`:
+
+- `"analytic"` moves each charged particle across the air in one sampled step, with
+  Fermi-Eyges position and angle spread and the mean (CSDA) energy loss. No secondaries
+  are made in the air, photons cross it as vacuum, and a particle leaving the grid
+  escapes. This is what `"auto"` resolves to, for `run` and `run_dij` alike.
+- `"vacuum"` ignores the air.
+
+The air's cross-sections are the source's own for the air material, so the analytic
+data (water only) refuses an air gap; use a tabulated source. Energy left in the air is
+booked as escaped.
 
 Photonuclear and electronuclear interactions are not modelled. The estimate in
 [Validation](validation.md) puts their share below 0.1 % of the dose, and neutron dose

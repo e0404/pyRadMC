@@ -1398,6 +1398,36 @@ air-gap transport) and the validation (Fano gates at VHEE energies, an external
 benchmark). Until that benchmark passes, electron-beam results are uncertified research
 output (AGENTS.md section 8).
 
+## Air outside the grid, 2026-12-02
+
+Maintainer decision: the air between a VHEE nozzle and the patient is world data, an
+`AirGap` box, not voxels, and is crossed by one of two models selected per process
+(AGENTS.md 2.10). Option A transports through the air with the full physics. Option B
+crosses in one analytic step. The intended defaults are B for a Dij and A for a forward
+run. B landed first: Fermi-Eyges per plane (the Eyges moments of a homogeneous slab),
+the CSDA inverse for the energy, sampled at the grid surface. It lives where both
+engines used to fly vacuum, so an engine without an air gap, or one pinned to
+`"vacuum"`, is bit-identical to before. The other two options were rejected. A
+source-side correction cannot see where the grid is, nor the scattering power of the
+source's air. A two-stage phase space breaks per-beamlet tagging and correlated sampling.
+
+The `air_gap` row is the first process whose `"auto"` does not key on energy. It keys on
+the world (`world_absent="vacuum"`) and the entry point (`auto_dij`). Both rules live in
+`PHYSICS_MODELS` with the others.
+
+**The default path, as AGENTS.md section 8 asks (2026-12-02).** The analytic arm is
+compiled into its own electron kernel through `wp.static`, and its data rides on
+`ElectronModelTables`. The default kernel's generated CUDA is identical to the
+baseline's (e0dd2f4) once variables are renumbered, apart from one compile-time `false`
+constant that guards nothing. The photon kernel is identical. The only other change is
+one `int32` field on `Tables` (`air_gap_model`): the same kind of field as the three
+model codes there, which were measured as costing nothing. The interleaved CUDA timing
+on the development laptop could not resolve anything. Over 8 rounds of best-of-5, the
+median branch/baseline ratios were 1.021, 1.014 and 1.013 (12 MeV electrons, 6 and
+18 MeV photons), with per-round standard deviations of 0.31, 0.05 and 0.20 from the
+machine's power-state drift (section 8). A timing on stable hardware is still owed
+before this merges to develop.
+
 ## Energy domain and append-only grids, 2026-11-12
 
 Groundwork for energies above 20 MeV, without a scope change: AGENTS.md sections 1 and 6
