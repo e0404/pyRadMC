@@ -375,6 +375,22 @@ These outlive the work that produced them. Each is a live constraint, not histor
   electron beam at any energy above the range-validation instruments, so no electron-beam
   result is certified until one passes in the validation tier. Until then an electron-beam
   dose is research output, and the documentation says so wherever it describes one.
+- **Photonuclear and electronuclear interactions are not modelled** (maintainer decision,
+  2026-12-02). An order-of-magnitude estimate, not a measurement, puts the dose they
+  carry below 0.1 % of the total in a VHEE beam in tissue. Oxygen's photonuclear
+  cross-section integrates to about 0.24 b MeV over the giant dipole resonance (the
+  Thomas-Reiche-Kuhn sum rule) and at most about 0.5 b MeV up to the pion threshold,
+  against about 0.5 b per water molecule of atomic cross-section from 20 to 200 MeV.
+  Over a bremsstrahlung spectrum up to 100 to 200 MeV, that is 0.5 to 1 % of the
+  interacting photon energy. About half of each such event's energy leaves as binding
+  energy and neutrons. Photons carry on the order of a tenth of the dose. Electronuclear
+  reactions, through the electron's virtual-photon flux, are about 4 % of the
+  photonuclear rate over 20 cm of water. Modelling them would need nuclear data, a
+  neutron transport and evaporation products: a general-purpose code (section 1).
+  Neutron dose outside the field is a radiation-protection question this engine does not
+  answer. A measured bound (pyRadMC's photon spectrum folded with evaluated photonuclear
+  data) belongs with the external benchmark. In beam-line components of high Z, such as
+  tungsten, the photonuclear share is larger; they are outside the transport grid.
 - **At clinical energies positrons are Moller-approximated and pairs split uniformly; the
   alternatives exist and are optional.** `"moller-at-rest"` (a positron transported as an
   electron, annihilating only at rest) and `"uniform-split"` (kinetic energy shared

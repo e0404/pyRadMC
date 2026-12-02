@@ -355,6 +355,10 @@ Electrons fly straight through vacuum from the emission plane to the grid, which
 exactly the drift of the beam's phase space. Any air between the nozzle and the patient
 has to be part of the grid for now.
 
+Photonuclear and electronuclear interactions are not modelled. The estimate in
+[Validation](validation.md) puts their share below 0.1 % of the dose, and neutron dose
+outside the field is not computed.
+
 Above 20 MeV the analytic data refuses the run. For VHEE energies, compile tabulated
 data with a high enough `--e-max` (see [Cross-section data](data.md)). Above
 `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models

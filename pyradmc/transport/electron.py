@@ -59,6 +59,9 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   a substep, as in every production code; the decoupling error is bounded by the
   gyration-angle cap :data:`LORENTZ_STEP_ANGLE_MAX`. Outside the grid there is no
   field: a charged particle born outside flies straight to the entry face.
+- **No electronuclear interactions**: an electron or positron loses energy and scatters
+  only electromagnetically. Through the virtual-photon flux the neglected rate is about
+  4 % of the (likewise neglected) photonuclear one; see AGENTS.md section 8.
 - **Long exact-helix steps in exterior air**, a named approximation and the default
   under a uniform field (:mod:`pyradmc.geometry.exterior`; the engines warn once), taken
   in a voxel whose safety distance is non-zero; ``exterior_air=None`` on the engine

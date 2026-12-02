@@ -180,6 +180,19 @@ below the dose level, by the compiled-sampler and table tests. And the Fano gate
 0.5 and 1 MeV electrons, which make no pairs and no positrons, so they say nothing about
 either model; a positron Fano cavity was run instead (`docs/decisions.md`).
 
+### Photonuclear and electronuclear interactions are not modelled
+
+A photon interacts only with an atom's electrons and its Coulomb field, and an electron
+only electromagnetically. For clinical photon beams this is the convention of
+condensed-history codes. For VHEE beams it is an estimate, not a measurement: the dose
+these reactions carry is below about 0.1 % of the total in tissue. Oxygen's
+photonuclear cross-section is at most about 0.5 b MeV integrated up to the pion
+threshold, against about 0.5 b of atomic cross-section per water molecule, so 0.5 to
+1 % of the interacting photon energy over a 100 to 200 MeV bremsstrahlung spectrum.
+About half of each event's energy leaves as binding energy and neutrons, and photons
+carry on the order of a tenth of the dose. Electronuclear reactions are about 4 % of
+that again. Neutron dose outside the field is not computed. See AGENTS.md section 8.
+
 ### Absolute CPU variance-reduction cost is unmeasured
 
 The development machine's power state drifts by several times, so only interleaved-median

@@ -39,6 +39,9 @@ Stated approximations, named here because this is where they are implemented:
   A lepton born at or below ECUT deposits where the pair is made, and such a
   positron annihilates there at rest
   (see :mod:`pyradmc.transport.particles`), under either model.
+- **No photonuclear absorption**: a photon interacts only with the atom's electrons
+  and its Coulomb field. The neglected share of the dose is estimated below 0.1 % in a
+  VHEE beam in tissue (AGENTS.md section 8, where the estimate is derived).
 - **No Rayleigh by default** is a property of the *data*, not of this loop: the loop
   is channel-complete (AGENTS.md 2.10) and samples the coherent channel whenever the
   data source reports it nonzero (see :mod:`pyradmc.physics.rayleigh` for the angular
