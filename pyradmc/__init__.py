@@ -181,6 +181,12 @@ if TYPE_CHECKING:
         MaterialData,
     )
     from pyradmc.data.tabulated.source import TabulatedCrossSections
+    from pyradmc.geometry.electron_spot import (
+        EmittanceElectronSpotBeamletSource,
+        EmittanceElectronSpotSource,
+        GaussianElectronSpotBeamletSource,
+        GaussianElectronSpotSource,
+    )
     from pyradmc.geometry.exterior import ExteriorAirMap
     from pyradmc.geometry.field import MagneticField
     from pyradmc.geometry.fluence import RadialFluence
@@ -215,6 +221,10 @@ if TYPE_CHECKING:
     from pyradmc.scoring.grid import ScoringGrid
 
 _LAZY_EXPORTS: dict[str, str] = {
+    "EmittanceElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
+    "EmittanceElectronSpotSource": "pyradmc.geometry.electron_spot",
+    "GaussianElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
+    "GaussianElectronSpotSource": "pyradmc.geometry.electron_spot",
     "ADIPOSE": "pyradmc.data.materials",
     "AIR": "pyradmc.data.materials",
     "ALI_ROGERS_BEAMS": "pyradmc.geometry.spectrum",
@@ -323,7 +333,11 @@ __all__ = [
     "CrossSectionSource",
     "CylindricalScoringGrid",
     "DijResult",
+    "EmittanceElectronSpotBeamletSource",
+    "EmittanceElectronSpotSource",
     "ExteriorAirMap",
+    "GaussianElectronSpotBeamletSource",
+    "GaussianElectronSpotSource",
     "GaussianSpotBeamSource",
     "GaussianSpotBeamletSource",
     "HostRNG",

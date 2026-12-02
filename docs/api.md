@@ -90,6 +90,14 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.geometry.source.GaussianSpotBeamletSource
 
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotSource
+
 ::: pyradmc.geometry.source.PrimaryFluenceBeamSource
 
 ::: pyradmc.geometry.source.PrimaryFluenceBeamletSource

@@ -201,9 +201,30 @@ class BeamletSource(ABC):
     def n_beamlets(self) -> int:
         """Number of beamlets whose columns the Dij will hold."""
 
+    @property
+    def particle_kinds(self) -> frozenset[str] | None:
+        """The primary kinds this source emits, when it sets ``Primary.kind`` itself.
+
+        ``None`` (the default) means photons: a Dij has no ``primary_kind``
+        argument, so an unset kind is a photon on both engines. An electron spot
+        source declares ``{"electron"}``. The engines read it before the first
+        history to resolve ``"auto"`` physics and the energy ceiling
+        (:func:`pyradmc.physics_options.run_primary_kinds`); transport takes the
+        kind from each emitted primary.
+        """
+        return None
+
+    def primary_kinds(self, fallback: str) -> frozenset[str]:
+        """Return the kinds a Dij of this source starts; see :meth:`Source.primary_kinds`."""
+        declared = self.particle_kinds
+        return frozenset({fallback}) if declared is None else frozenset(declared)
+
     @abstractmethod
     def emit(self, beamlet: int, rng_state: RNGState) -> Primary:
-        """Emit one primary for ``beamlet``, drawing from the per-history RNG ``state``."""
+        """Emit one primary for ``beamlet``, drawing from the per-history RNG ``state``.
+
+        A primary whose ``kind`` is ``None`` is a photon; see :attr:`particle_kinds`.
+        """
 
     def sample_beamlet_batch(
         self, seed: int, history_offset: int, n: int, beamlet: int
@@ -319,6 +340,18 @@ class CompositeBeamletSource(BeamletSource):
     def n_beamlets(self) -> int:
         """The shared beamlet count of every component."""
         return self._n_beamlets
+
+    @property
+    def particle_kinds(self) -> frozenset[str] | None:
+        """Union of the components' declared kinds; ``None`` unless every one declares."""
+        declared = [source.particle_kinds for source in self._sources]
+        if any(kinds is None for kinds in declared):
+            return None
+        return frozenset().union(*(kinds for kinds in declared if kinds is not None))
+
+    def primary_kinds(self, fallback: str) -> frozenset[str]:
+        """Union over the components, each resolving ``fallback`` for itself."""
+        return frozenset().union(*(source.primary_kinds(fallback) for source in self._sources))
 
     def emit(self, beamlet: int, rng_state: RNGState) -> Primary:
         """Choose a component by weight (one uniform), then emit its ``beamlet``."""
