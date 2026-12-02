@@ -316,6 +316,50 @@ research output.
 `examples/pencil_kernel_database.py` sweeps an energy series into a single `.npz`
 kernel table, and reports the achieved statistics per dose band.
 
+## Electron beams
+
+Electron beams, up to very-high-energy electrons (VHEE), are in scope but **not yet
+certified**: no external benchmark has been run for an electron beam. Treat their doses
+as research output.
+
+A scanned electron beam is a set of spots, and each spot is one beamlet of the
+influence matrix. Two spot sources describe the beam at an emission plane, such as the
+nozzle exit:
+
+- `GaussianElectronSpotBeamletSource`: Gaussian position per transverse axis, with every
+  electron travelling along the beam axis.
+- `EmittanceElectronSpotBeamletSource`: a BiGaussian phase space per transverse axis,
+  given by the width, the divergence (rms slope) and their correlation.
+
+Each has a single-spot open-field sibling for `run`: `GaussianElectronSpotSource` and
+`EmittanceElectronSpotSource`.
+
+```python
+from pyradmc import EmittanceElectronSpotBeamletSource
+
+spots = EmittanceElectronSpotBeamletSource(
+    energies=12.0,                                # MeV: one value, or one per spot
+    centers=[(4.0, 4.0, -1.0), (8.0, 4.0, -1.0)], # cm, on the emission plane
+    sigma_u=0.4, sigma_v=0.4,                     # rms width, cm
+    divergence_u=0.01, divergence_v=0.01,         # rms slope, rad
+    correlation_u=0.3,                            # width-slope correlation
+)
+dij = engine.run_dij(spots, n_histories_per_beamlet=2_000, n_batches=4, seed=1)
+```
+
+Beamlet sources declare the particles they emit (`particle_kinds`). The engines resolve
+`"auto"` physics from that and transport each primary as what it is. A beamlet source
+that declares nothing emits photons, as before.
+
+Electrons fly straight through vacuum from the emission plane to the grid, which is
+exactly the drift of the beam's phase space. Any air between the nozzle and the patient
+has to be part of the grid for now.
+
+Above 20 MeV the analytic data refuses the run. For VHEE energies, compile tabulated
+data with a high enough `--e-max` (see [Cross-section data](data.md)). Above
+`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models
+described above.
+
 ## Dose in a magnetic field
 
 An MR-linac's static field is a property of the room, not of a run, so it is handed to

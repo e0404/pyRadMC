@@ -17,6 +17,22 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Added
 
+- **Electron beams in the influence matrix, and electron spot sources.** Both engines'
+  `run_dij` used to start every beamlet primary as a photon. They now transport the
+  kind each primary carries. `BeamletSource.particle_kinds` declares the kinds (`None`,
+  the default, means photons), and `"auto"` physics and the energy ceiling are resolved
+  from it as in `run`. On Warp, pre-sampled electrons and positrons seed the electron
+  queue, a source positron's rest mass is booked, and a `warp_beamlet_sampler` (whose
+  signature has no kind) is refused for a source that declares anything but photons.
+  New sources in `pyradmc.geometry.electron_spot`: `GaussianElectronSpotBeamletSource`
+  (Gaussian position, parallel) and `EmittanceElectronSpotBeamletSource` (BiGaussian
+  width, divergence and correlation per axis), each with an open-field single-spot
+  sibling. Pinned: a one-spot electron Dij column equals the open-field run bit for bit
+  on the reference engine, Warp CPU and Warp CUDA, and reference against Warp agrees
+  per column by the batched chi-squared. **Photon Dij results are unchanged**: an
+  undeclared source makes exactly the photon-queue call it always made. Electron beams
+  are not certified yet (AGENTS.md section 8).
+
 - **Stochastic Dij truncation: `run_dij(..., truncation_mode="stochastic")`.** An opt-in
   second treatment of the entries below `truncation * column_max`, on the reference
   engine and on both Warp paths (`run_dij`, `run_dij_device`). The default hard cut

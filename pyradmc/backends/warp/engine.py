@@ -2028,10 +2028,20 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
-        resolved = resolve_physics(
-            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
-        )
+        # A beamlet source declares its kinds (undeclared: photons). The tables are
+        # built to the run's energy ceiling, as in run().
+        kinds = run_primary_kinds(source, "photon")
+        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
         _kernel_physics_codes(resolved)
+        table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
+        require_energy_domain(self.cross_sections, table_energy)
+        if kinds != frozenset({"photon"}) and source.warp_beamlet_sampler is not None:
+            # The in-kernel sampler's signature returns no kind; it would start
+            # every primary as a photon. Refuse rather than transport the wrong kind.
+            raise ValueError(
+                f"a warp_beamlet_sampler emits photons only, but this source declares "
+                f"{sorted(kinds)}; drop the sampler to use the pre-sampling route"
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
 
         scoring = self._scoring_geometry(scoring_grid)
@@ -2124,6 +2134,7 @@ class WarpEngine:
             deposit_resolution=deposit_resolution,
             msc_model_gs=msc_model_gs,
             physics=resolved,
+            table_energy=table_energy,
             transport_electrons=transport_electrons,
             truncation=truncation,
             correlated=correlated,
@@ -2215,6 +2226,7 @@ class WarpEngine:
         deposit_resolution: float,
         msc_model_gs: int,
         physics: ResolvedPhysics,
+        table_energy: float,
         transport_electrons: bool,
         truncation: float,
         correlated: bool,
@@ -2244,7 +2256,7 @@ class WarpEngine:
         gi, density, material = self._upload_grid(device)
         si, voxel_mass = self._upload_scoring(scoring, device)
         tab = self._upload_tables(
-            source.max_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=physics
+            table_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=physics
         )
         n_beamlets = source.n_beamlets
         n_voxels = scoring.n_voxels
@@ -4670,16 +4682,21 @@ class WarpEngine:
             beamlet = group_start + local
             offset = (0 if correlated else beamlet * n_per) + batch * per_batch
             cols = source.sample_beamlet_batch(seed, offset, per_batch, beamlet)
+            pt = cols["particle_type"]
+            # A source positron brings 2 m_e c^2 of rest mass (see the run path).
+            latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
             emitted += float(
-                np.sum(cols["weight"].astype(np.float64) * cols["energy"].astype(np.float64))
+                np.sum(
+                    cols["weight"].astype(np.float64) * (cols["energy"].astype(np.float64) + latent)
+                )
             )
+            transport_kind = _IAEA_TO_TRANSPORT[pt]
             i = np.arange(per_batch, dtype=np.int64)
             key = (offset + i).astype(np.int32)
             tag = np.full(per_batch, local, dtype=np.int32)
             r0 = 0
             while r0 < per_batch:
                 r1 = min(r0 + chunk, per_batch)
-                nc = r1 - r0
                 sub = slice(r0, r1)
                 sub_batch = {
                     name: cols[name][sub]
@@ -4687,17 +4704,35 @@ class WarpEngine:
                 }
                 for q in queues:
                     _reset_count(q, device, stream)
+                # Photons seed the photon queue, electrons and positrons the
+                # electron queue, each with its own transport kind (the run path's
+                # routing). A photon-only source makes the one photon call it
+                # always made.
+                photon = pt[sub] == 1
                 self._seed_queue(
                     queues[0],
                     seed,
-                    key[sub],
-                    tag[sub],
-                    np.full(nc, PHOTON, dtype=np.int32),
+                    key[sub][photon],
+                    tag[sub][photon],
+                    transport_kind[sub][photon],
                     sub_batch,
-                    np.ones(nc, dtype=bool),
+                    photon,
                     device,
                     stream,
                 )
+                if not photon.all():
+                    charged = ~photon
+                    self._seed_queue(
+                        queues[2],
+                        seed,
+                        key[sub][charged],
+                        tag[sub][charged],
+                        transport_kind[sub][charged],
+                        sub_batch,
+                        charged,
+                        device,
+                        stream,
+                    )
                 self._drain_queues(
                     queues[0],
                     queues[1],

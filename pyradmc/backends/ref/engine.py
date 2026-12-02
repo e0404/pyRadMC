@@ -487,8 +487,11 @@ class ReferenceEngine:
             backends. Treat ``histories_done / histories_total`` as the portable
             signal (see :mod:`pyradmc.progress`).
         physics
-            The physics model per process, as in :meth:`run`. A Dij starts
-            photons only, so ``"auto"`` is resolved from ``source.max_energy``.
+            The physics model per process, as in :meth:`run`, resolved from
+            ``source.max_energy`` and the kinds the source declares
+            (:attr:`~pyradmc.geometry.source.BeamletSource.particle_kinds`; an
+            undeclared source starts photons). Each primary is transported as
+            the kind it carries.
         """
         require_energy_domain(self.cross_sections, source.max_energy)
         if n_histories_per_beamlet < 1:
@@ -504,8 +507,10 @@ class ReferenceEngine:
         deposit_weight = _deposit_weight_for(
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
-        resolved = resolve_physics(
-            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
+        kinds = run_primary_kinds(source, "photon")
+        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        require_energy_domain(
+            self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
         )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         n_beamlets = source.n_beamlets
@@ -539,9 +544,12 @@ class ReferenceEngine:
                     h = beamlet * n_histories_per_beamlet + rw
                     state = self.rng.init_state(seed, rw if correlated else h)
                     primary = source.emit(beamlet, state)
-                    energy_emitted += primary.weight * primary.energy
+                    kind = _KIND_TO_PARTICLE[primary.kind if primary.kind is not None else "photon"]
+                    # A source positron brings 2 m_e c^2 of rest mass; see run().
+                    rest_mass = 2.0 * ELECTRON_MASS_MEV if kind == POSITRON else 0.0
+                    energy_emitted += primary.weight * (primary.energy + rest_mass)
                     energy_escaped += transport_history(
-                        PHOTON,
+                        kind,
                         primary.energy,
                         primary.x,
                         primary.y,
