@@ -364,8 +364,11 @@ These outlive the work that produced them. Each is a live constraint, not histor
   measured below 1 on both the analytic-water Dij and a phase-space source (0.75, 0.48,
   0.28 at `N = 2, 4, 8`), and it cannot reach the low-dose tail. Turning it on requires a
   new measurement, not an argument. The soft-photon roulette stays always-on regardless.
-- **Enabling a coherent channel requires refitting pair production.** The analytic pair
-  channel is calibrated against water totals that *include* coherent scattering. Adding a
+- **Enabling a coherent channel requires a coherent-free decomposition.** The analytic
+  source is now calibrated channel by channel against XCOM's coherent-free values, for
+  every material, so a coherent channel would add to its totals, not double-count. (Until
+  2026-12-03 its water pair channel was fitted to totals that *included* coherent
+  scattering, which is what this constraint guarded.) Adding a
   real coherent channel without recalibrating pair against coherent-free totals
   double-counts attenuation. A backend must take its channels from one consistent
   decomposition of the same library.

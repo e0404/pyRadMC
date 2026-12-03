@@ -382,6 +382,24 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Changed
 
+- **The analytic source covers the low-Z media to 1 GeV, and water is recalibrated.**
+  `AnalyticCrossSections` answers for water, air, lung, adipose tissue and cortical bone
+  (tungsten stays tabulated only) from 25 keV to 1 GeV. Before, it was water only and
+  ended at 20 MeV. Every photon channel is calibrated against NIST XCOM's coherent-free
+  decomposition: a photoelectric power law per material through 50 and 150 keV, and pair
+  production as Tsai's complete-screening limit times a ratio interpolated (PCHIP)
+  through XCOM anchors from 1.25 MeV to 1 GeV. The total attenuation is within 1 % of
+  XCOM above 150 keV and within 7 % below (binding neglected); pair is within 0.5 %.
+  Electron data is per material, with a CSDA table built to 1 GeV. `energy_max` is now
+  1000 MeV. **Analytic-water doses move** (maintainer decision, so that all materials
+  share one decomposition, AGENTS.md section 8): the water pair fit no longer absorbs
+  coherent scattering, and the photoelectric anchor is XCOM's 0.02725 cm²/g at 50 keV
+  instead of 0.030. Total attenuation changes by −0.75 % to +0.14 % from 50 keV to
+  20 MeV (+2.3 % at 30 keV). Measured on depth doses in water on the GPU (40 million
+  photons or 8 million electrons per run): 18 MeV photons up to −0.66 % of the maximum
+  (4.1 σ; integral to 20 cm −0.46 %); 2 and 6 MeV photons and 12 MeV electrons
+  unresolved at 0.2 %, 0.36 % and 0.15 % of the maximum. Tabulated results do not move.
+
 - Warp queue drain: rounds are launched blind at queue capacity and the counts read back
   once per block instead of before every launch (`WarpEngine(drain_rounds=...)`; default
   adaptive on CUDA, host-sized on cpu, `0` restores the old schedule). Results are

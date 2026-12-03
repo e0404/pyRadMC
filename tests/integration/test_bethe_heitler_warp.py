@@ -117,10 +117,10 @@ def _warp_engine(grid: VoxelGrid, device: str = "cpu", wide: bool = False):  # t
 class _WideAnalyticWater(AnalyticCrossSections):
     """Test instrument: analytic water declaring a 250 MeV energy domain.
 
-    The analytic source ends at 20 MeV, so no shipped analytic run reaches the
-    30 MeV threshold of ``"auto"``. This instrument declares the wider domain the
-    way ``tests/unit/test_energy_domain.py`` does, to exercise the *mechanics*
-    above the threshold without the EPICS libraries: range, table and
+    The analytic source now reaches 1 GeV; this instrument keeps the declared
+    domain at 250 MeV so the grids these mechanics tests build stay small. It
+    exercises the *mechanics* above the 30 MeV threshold of ``"auto"`` without the
+    EPICS libraries: range, table and
     bremsstrahlung grids extend to the declared domain; the collision stopping
     power is Berger-Seltzer and the radiative stopping power follows ESTAR to
     1 GeV, both valid there. Its photon data is the analytic fit extrapolated, so
@@ -397,9 +397,10 @@ class TestTables:
         model = engine._model_tables_for(tab, "cpu")
 
         assert tab.brems_model == KERNEL_PHYSICS_CODES["bremsstrahlung"]["bethe-heitler"]
-        assert model.brems_cross_section.shape == (1, tab.n_points)
-        assert model.stopping_radiative_restricted.shape == (1, tab.n_points)
-        assert model.brems_screening.shape == (1, 5)
+        rows = engine.cross_sections.n_materials
+        assert model.brems_cross_section.shape == (rows, tab.n_points)
+        assert model.stopping_radiative_restricted.shape == (rows, tab.n_points)
+        assert model.brems_screening.shape == (rows, 5)
 
     def test_device_tables_are_the_host_queries(self) -> None:
         """On the kernel's electron grid: node j is the interface's answer at E_j."""
@@ -465,7 +466,7 @@ class TestTables:
         screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert engine._model_tables_for(thin, "cpu") == 0
         model = engine._model_tables_for(screened, "cpu")
-        assert model.brems_screening.shape == (1, 5)
+        assert model.brems_screening.shape == (engine.cross_sections.n_materials, 5)
         with pytest.raises(RuntimeError, match="without model data"):
             engine._model_tables_for(kernels.Tables(), "cpu")
 
@@ -514,9 +515,10 @@ class TestAutoAboveTheThreshold:
         )
 
     def test_the_analytic_source_refuses_the_run(self, device: str, energy: float) -> None:
+        """Above its 1 GeV top; ``energy`` scales past it so each case stays distinct."""
         for physics in ("auto", BETHE_HEITLER):
             with pytest.raises(ValueError, match="energy domain"):
-                self._run(device, physics, energy, wide=False)
+                self._run(device, physics, 1000.0 + energy, wide=False)
 
     def test_auto_runs_the_model_and_the_books_close(self, device: str, energy: float) -> None:
         result = self._run(device, "auto", energy)

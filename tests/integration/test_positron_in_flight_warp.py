@@ -293,7 +293,7 @@ class TestTables:
         bhabha = model.bhabha.numpy()[0]
         annihilation = model.annihilation.numpy()[0]
         positron_range = model.positron_restricted_range.numpy()[0]
-        assert model.positron_energy_of_restricted_range.shape == (1, tab.n_points)
+        assert model.positron_energy_of_restricted_range.shape == (xs.n_materials, tab.n_points)
 
         for j in (700, 1100, tab.n_points - 1):
             energy = float(np.exp(tab.e_log_e_min + j / tab.e_inv_dlog))
@@ -345,7 +345,7 @@ class TestTables:
         brems_only = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
         tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=brems_only)
         model = engine._model_tables_for(tab, "cpu")
-        assert model.brems_cross_section.shape == (1, tab.n_points)
+        assert model.brems_cross_section.shape == (engine.cross_sections.n_materials, tab.n_points)
         assert model.bhabha.shape == (1, 1)
         assert model.positron_energy_of_restricted_range.shape == (1, 1)
 

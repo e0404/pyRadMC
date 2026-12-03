@@ -92,8 +92,8 @@ class TestSourceDeclaredMaterials:
     be the silent-bias failure mode AGENTS.md 2.2/2.8 exist to prevent.
     """
 
-    def test_analytic_declares_water_only(self, xs) -> None:
-        assert xs.n_materials == 1
+    def test_analytic_declares_the_low_z_media(self, xs) -> None:
+        assert xs.n_materials == 5  # water, air, lung, adipose, cortical bone
 
     def test_analytic_rejects_material_beyond_declaration(self, xs) -> None:
         with pytest.raises(ValueError, match="material"):

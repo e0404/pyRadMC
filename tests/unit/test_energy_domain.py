@@ -51,8 +51,8 @@ class _WideAnalytic(AnalyticCrossSections):
 
 
 def test_analytic_domain_is_its_calibration_range() -> None:
-    """Pair and radiative anchors stop at 20 MeV; so does the analytic source."""
-    assert AnalyticCrossSections().energy_max == 20.0
+    """Its last pair (XCOM) and radiative (ESTAR) anchors are at 1 GeV; so is its domain."""
+    assert AnalyticCrossSections().energy_max == 1000.0
 
 
 def test_tabulated_domain_is_the_compiled_grid_top() -> None:
@@ -63,10 +63,10 @@ def test_tabulated_domain_is_the_compiled_grid_top() -> None:
 
 def test_require_energy_domain_refuses_above_and_admits_the_edge() -> None:
     xs = AnalyticCrossSections()
-    require_energy_domain(xs, 20.0)
-    require_energy_domain(xs, 20.0 * (1.0 + 0.5 * DOMAIN_EDGE_RTOL))
+    require_energy_domain(xs, 1000.0)
+    require_energy_domain(xs, 1000.0 * (1.0 + 0.5 * DOMAIN_EDGE_RTOL))
     with pytest.raises(ValueError, match="energy domain"):
-        require_energy_domain(xs, 20.5)
+        require_energy_domain(xs, 1000.0 * (1.0 + 2.0 * DOMAIN_EDGE_RTOL))
 
 
 # -- the table build ---------------------------------------------------------
@@ -74,15 +74,17 @@ def test_require_energy_domain_refuses_above_and_admits_the_edge() -> None:
 
 def test_tables_above_the_domain_are_refused() -> None:
     with pytest.raises(ValueError, match="energy domain"):
-        AnalyticCrossSections().build_tables(ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=25.0, n_points=16)
+        AnalyticCrossSections().build_tables(
+            ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=1100.0, n_points=16
+        )
 
 
 def test_tables_at_the_engines_margin_are_admitted() -> None:
-    """The Warp engine builds at ``max_energy * (1 + 1e-6)``; that must pass at 20 MeV."""
+    """The Warp engine builds at ``max_energy * (1 + 1e-6)``; that must pass at the top."""
     tables = AnalyticCrossSections().build_tables(
-        ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=20.0 * (1.0 + 1.0e-6), n_points=16
+        ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=1000.0 * (1.0 + 1.0e-6), n_points=16
     )
-    assert tables.e_max > 20.0
+    assert tables.e_max > 1000.0
 
 
 def test_tabulated_tables_above_the_compiled_grid_are_refused() -> None:
@@ -98,7 +100,7 @@ def test_tabulated_tables_above_the_compiled_grid_are_refused() -> None:
 def test_range_above_the_domain_raises_instead_of_clamping() -> None:
     xs = AnalyticCrossSections()
     with pytest.raises(ValueError, match="energy domain"):
-        xs.restricted_range(30.0, WATER, ECUT_MEV)
+        xs.restricted_range(1100.0, WATER, ECUT_MEV)
 
 
 def test_range_grid_extends_to_a_wide_domain() -> None:
@@ -160,14 +162,14 @@ def _grid() -> VoxelGrid:
 
 def test_reference_run_refuses_a_source_above_the_domain() -> None:
     engine = ReferenceEngine(grid=_grid(), cross_sections=AnalyticCrossSections(), rng=HostRNG())
-    source = PencilBeamSource(50.0, (2.0, 2.0, -1.0), (0.0, 0.0, 1.0))
+    source = PencilBeamSource(1100.0, (2.0, 2.0, -1.0), (0.0, 0.0, 1.0))
     with pytest.raises(ValueError, match="energy domain"):
         engine.run(source, n_histories=2, n_batches=2, seed=SEED)
 
 
 def test_reference_dij_refuses_a_source_above_the_domain() -> None:
     engine = ReferenceEngine(grid=_grid(), cross_sections=AnalyticCrossSections(), rng=HostRNG())
-    source = BeamletGridSource(50.0, -1.0, (0.0, 4.0), (0.0, 4.0), 2, 2)
+    source = BeamletGridSource(1100.0, -1.0, (0.0, 4.0), (0.0, 4.0), 2, 2)
     with pytest.raises(ValueError, match="energy domain"):
         engine.run_dij(source, n_histories_per_beamlet=2, n_batches=2, seed=SEED)
 
@@ -177,10 +179,10 @@ def test_warp_run_refuses_a_source_above_the_domain() -> None:
     from pyradmc.backends.warp.engine import WarpEngine
 
     engine = WarpEngine(grid=_grid(), cross_sections=AnalyticCrossSections(), device="cpu")
-    source = PencilBeamSource(50.0, (2.0, 2.0, -1.0), (0.0, 0.0, 1.0))
+    source = PencilBeamSource(1100.0, (2.0, 2.0, -1.0), (0.0, 0.0, 1.0))
     with pytest.raises(ValueError, match="energy domain"):
         engine.run(source, n_histories=2, n_batches=2, seed=SEED)
-    beamlets = BeamletGridSource(50.0, -1.0, (0.0, 4.0), (0.0, 4.0), 2, 2)
+    beamlets = BeamletGridSource(1100.0, -1.0, (0.0, 4.0), (0.0, 4.0), 2, 2)
     with pytest.raises(ValueError, match="energy domain"):
         engine.run_dij(beamlets, n_histories_per_beamlet=2, n_batches=2, seed=SEED)
 

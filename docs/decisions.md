@@ -1398,6 +1398,36 @@ air-gap transport) and the validation (Fano gates at VHEE energies, an external
 benchmark). Until that benchmark passes, electron-beam results are uncertified research
 output (AGENTS.md section 8).
 
+## Analytic data for the low-Z media, 2026-12-03
+
+Maintainer decision: the analytic source covers air and the ICRP tissues as well as
+water, from 25 keV to 1 GeV, so the air gap and the fast-tier tests no longer need a
+library or a stand-in. The electron side was already material-general. The photon side
+needed a per-material photoelectric anchor and a pair channel that extends past 20 MeV.
+
+**Pair: the complete-screening limit times an interpolated ratio, not a wider
+polynomial.** Each candidate was tested against every XCOM grid point from 1.03 MeV to
+1 GeV for all five media. A polynomial in `ln E` cannot follow both the threshold rise
+and the approach to the limit. The ratio to `(7/9)/X0` (Tsai's `X0` from the
+composition; water's 36.08 g/cm² is the PDG value), with the threshold shape
+`(1 - 2m/E)^3` factored out, varies slowly. Linear interpolation of that ratio leaves up
+to 0.9 % of the total with 11 anchors and 0.4 % with 20. PCHIP through 12 anchors leaves
+0.15 % on the pair channel and 0.12 % on the total, so that is what ships. It runs only
+on the host, since kernels see flattened tables, so scipy's interpolator is fine.
+
+**Photoelectric: a two-anchor power law per material** (50 and 150 keV, exponent 3.15 to
+3.30). A three-anchor log-quadratic did no better above 150 keV. Below 150 keV the error
+is the Klein-Nishina neglect of binding, 9 to 13 % on the incoherent channel at 30 keV,
+not the photoelectric form.
+
+**Water recalibrated (option a).** The water pair fit used to absorb coherent scattering
+because it was fitted to totals that included it, while the other media's pair is
+XCOM's own column. Keeping water bit-identical would have left one backend with two
+decompositions, which AGENTS.md section 8 forbids. The cost, measured in water on the
+GPU: 18 MeV photons move by up to −0.66 % of the maximum dose (4.1 σ); 2 and 6 MeV
+photons and 12 MeV electrons stay within their noise (0.2 %, 0.36 %, 0.15 %). Tungsten
+stays tabulated only: its K edge at 69.5 keV is above PCUT, where no smooth law follows.
+
 ## Air outside the grid, 2026-12-02
 
 Maintainer decision: the air between a VHEE nozzle and the patient is world data, an

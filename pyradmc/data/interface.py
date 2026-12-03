@@ -7,7 +7,7 @@ Two implementations are planned:
 
 ``analytic``
     Closed-form parameterizations. Fast to stand up, adequate for development and
-    for water-only work, insufficient for final accuracy.
+    for the low-Z media, insufficient for final accuracy.
 
 ``tabulated``
     Interpolated tables (e.g. EPDL/EEDL-derived, or NIST XCOM/ESTAR-derived). Must
@@ -120,7 +120,7 @@ class CrossSectionSource(ABC):
         silently answering for a material it has no data for is a silent transport
         bias. The default — the full registry — is for material-*independent*
         sources (test instruments); a calibrated source overrides it with its real
-        coverage (the analytic source: water only; the tabulated source: the
+        coverage (the analytic source: the low-Z registry media; the tabulated source: the
         compiled row count).
         """
         from pyradmc.data.materials import MATERIALS
@@ -141,7 +141,7 @@ class CrossSectionSource(ABC):
 
         The default — unbounded — is for material- and energy-independent test
         instruments. A calibrated source overrides it with what its data actually
-        covers: the analytic source its 20 MeV calibration range, the tabulated
+        covers: the analytic source its 1 GeV calibration range, the tabulated
         source its compiled grid top.
         """
         return math.inf

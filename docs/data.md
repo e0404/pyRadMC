@@ -5,10 +5,14 @@ interaction data, and which one you use is a deliberate accuracy decision.
 
 ## Analytic
 
-Closed-form parameterizations, water only, no data files, correct to a few percent
-between 0.05 and 20 MeV. Klein-Nishina without electron binding, an `E^-3` photoelectric
-power law, a near-threshold pair shape least-squares calibrated so the *total* attenuation
-reproduces the NIST/XCOM water table, and no coherent channel.
+Closed forms anchored to NIST data, no data files, for the low-Z registry media (water,
+air, lung, adipose tissue, cortical bone) from 25 keV to 1 GeV. Klein-Nishina without
+electron binding; a photoelectric power law per material through XCOM at 50 and 150 keV;
+pair production as the material's complete-screening limit times a ratio interpolated
+through XCOM anchors up to 1 GeV; no coherent channel. The total attenuation is within
+1 % of XCOM above 150 keV and within 7 % below it, where neglecting binding dominates.
+Electron stopping is Berger-Seltzer with ESTAR radiative stopping to 1 GeV. Tungsten
+has no analytic data: its K edge sits above the photon cutoff.
 
 Good for standing up a calculation, development, and anything where a few percent in the
 soft spectrum does not matter. It reports itself honestly in `result.provenance`.
@@ -143,5 +147,5 @@ coefficients, and per-material ESTAR radiative anchors: three for the 1–20 MeV
 from pyradmc import MATERIALS, WATER, LUNG, CORTICAL_BONE
 ```
 
-The analytic source answers for water only and raises for anything else — a source that
+The analytic source answers for the low-Z media and raises for tungsten — a source that
 silently answered for a material it has no data for would be a silent transport bias.

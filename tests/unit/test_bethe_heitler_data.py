@@ -547,7 +547,7 @@ class TestBornNormalization:
             assert 0.98 < ratio < 1.01, f"A' = {ratio:.4f} at {energy} MeV"
 
 
-TABLE_E_MAX = 20.0  # the analytic source's declared energy domain
+TABLE_E_MAX = 20.0  # within the analytic source's energy domain
 
 
 @pytest.fixture(scope="module")
@@ -579,9 +579,11 @@ class TestFlattenedTables:
         self, source: AnalyticCrossSections
     ) -> None:
         """Fail closed, like the cross-section tables (CrossSectionSource.energy_max)."""
-        assert source.energy_max == TABLE_E_MAX
+        above = source.energy_max * 1.1
         with pytest.raises(ValueError, match="energy domain"):
-            build_bethe_heitler_tables(source, ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=21.0, n_points=8)
+            build_bethe_heitler_tables(
+                source, ecut=ECUT_MEV, pcut=PCUT_MEV, e_max=above, n_points=8
+            )
 
     def test_lookup_parity_with_host_queries(
         self, source: AnalyticCrossSections, tables: BetheHeitlerTables

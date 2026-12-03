@@ -111,7 +111,7 @@ def test_the_positron_range_is_not_the_electron_range(fixtures: tuple) -> None:
 def test_a_grid_above_the_source_domain_is_refused() -> None:
     xs = AnalyticCrossSections(geometry_densities=((WATER, 1.0),))
     with pytest.raises(ValueError, match="energy domain"):
-        build_positron_tables(xs, ecut=ECUT, e_max=40.0)
+        build_positron_tables(xs, ecut=ECUT, e_max=1100.0)
 
 
 @pytest.mark.parametrize(

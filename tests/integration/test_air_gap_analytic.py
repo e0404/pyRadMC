@@ -13,9 +13,8 @@ Oracles, from the crossing outwards:
   provenance names the air and the model, a one-spot Dij equals the open-field
   run bit for bit, and reference against Warp agrees by the batched chi-squared.
 
-The cross-section source is a test instrument: the analytic water source also
-answering for the registry's air row (index 1). Every expectation is computed from
-what that source answers, so its physics need not be air's.
+The cross-section source is the analytic one, which answers for the registry's air.
+Every expectation is computed from what that source answers.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ import pytest
 from pyradmc import ECUT_MEV
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
-from pyradmc.data.materials import AIR, WATER
+from pyradmc.data.materials import AIR, TUNGSTEN, WATER
 from pyradmc.geometry.air_gap import AirGap
 from pyradmc.geometry.electron_spot import (
     GaussianElectronSpotBeamletSource,
@@ -40,26 +39,18 @@ from pyradmc.rng.host import HostRNG, uniform
 from pyradmc.transport.air import analytic_air_crossing, csda_energy_after
 from tests.conftest import SEED, assert_chi2_consistent_batched
 
-ENERGY = 15.0  # MeV, inside the analytic source's 20 MeV domain
+ENERGY = 15.0  # MeV: about 3 cm of Fermi-Eyges offset over 100 cm of air
 CENTER = (5.0, 5.0, -100.0)  # the nozzle exit: 100 cm of air before the grid at z = 0
 GAP = AirGap(lower=(-20.0, -20.0, -101.0), upper=(30.0, 30.0, 11.0))
 Z_BOUND = 4.0
-
-
-class _WaterAndAir(AnalyticCrossSections):
-    """Test instrument: analytic water that also answers for the air row."""
-
-    @property
-    def n_materials(self) -> int:
-        return 2
 
 
 def _grid() -> VoxelGrid:
     return VoxelGrid.uniform_water(shape=(10, 10, 10), spacing=(1.0, 1.0, 1.0))
 
 
-def _xs() -> _WaterAndAir:
-    return _WaterAndAir(geometry_densities=((WATER, 1.0),))
+def _xs() -> AnalyticCrossSections:
+    return AnalyticCrossSections(geometry_densities=((WATER, 1.0),))
 
 
 def _spot() -> GaussianElectronSpotSource:
@@ -149,11 +140,11 @@ class TestCrossing:
 
 
 class TestEngineSetup:
-    def test_the_analytic_source_has_no_air(self) -> None:
-        with pytest.raises(ValueError, match="air"):
-            ReferenceEngine(
-                grid=_grid(), cross_sections=AnalyticCrossSections(), rng=HostRNG(), air_gap=GAP
-            )
+    def test_a_material_the_source_lacks_is_refused(self) -> None:
+        """The analytic source stops before tungsten; an air gap of it is refused."""
+        tungsten_gap = AirGap(GAP.lower, GAP.upper, density=19.3, material=TUNGSTEN)
+        with pytest.raises(ValueError, match="air-gap material"):
+            _ref(tungsten_gap)
 
     def test_the_box_must_contain_the_grid(self) -> None:
         with pytest.raises(ValueError, match="does not contain"):

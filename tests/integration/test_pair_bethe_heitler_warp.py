@@ -280,8 +280,11 @@ def test_auto_above_the_threshold_runs_the_model(device: str, energy: float) -> 
     assert auto.provenance is not None
     assert auto.provenance.physics.pair == "bethe-heitler"
     _closes(auto)
-    with pytest.raises(ValueError, match="energy domain"):
-        _engine(grid, device).run(beam, **common)
+    above = PencilBeamSource(
+        energy=1000.0 + energy, position=(30.0, 30.0, -0.5), direction=(0, 0, 1.0)
+    )
+    with pytest.raises(ValueError, match="energy domain"):  # the analytic source ends at 1 GeV
+        _engine(grid, device).run(above, **common)
 
 
 # -- signed weights ------------------------------------------------------------------

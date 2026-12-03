@@ -64,10 +64,9 @@ N_ELECTRONS = 12_000
 class _WideAnalyticWater(AnalyticCrossSections):
     """Test instrument: analytic water declaring a 250 MeV energy domain.
 
-    The analytic source ends at 20 MeV (its pair and radiative calibration), so no
-    shipped analytic run reaches the 30 MeV threshold of ``"auto"``. This instrument
-    declares the wider domain the way ``tests/unit/test_energy_domain.py`` does, to
-    exercise the *mechanics* above the threshold without the EPICS libraries: the
+    The analytic source now reaches 1 GeV; this instrument keeps the declared domain
+    at 250 MeV so the grids these mechanics tests build stay small. It exercises the
+    *mechanics* above the 30 MeV threshold of ``"auto"`` without the EPICS libraries: the
     restricted-range and bremsstrahlung grids extend to the declared domain, the
     collision stopping power is Berger-Seltzer and the radiative stopping power
     follows ESTAR to 1 GeV, both valid there. Its photon data is the analytic fit
@@ -556,9 +555,9 @@ def test_auto_selects_the_model_above_the_threshold_end_to_end(
     assert balance == pytest.approx(result.energy_emitted, rel=1.0e-9)
 
 
-@pytest.mark.parametrize("energy", [40.0, 80.0, 200.0])
+@pytest.mark.parametrize("energy", [1100.0, 2000.0])
 def test_the_analytic_source_refuses_a_run_above_its_domain(energy: float) -> None:
-    """Fail closed: no model choice makes analytic data answer above 20 MeV."""
+    """Fail closed: no model choice makes analytic data answer above its 1 GeV top."""
     grid = VoxelGrid.uniform_water(shape=(1, 1, 8), spacing=(20.0, 20.0, 0.5))
     engine = ReferenceEngine(
         grid=grid,

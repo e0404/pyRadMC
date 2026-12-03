@@ -69,8 +69,21 @@ def _grid() -> VoxelGrid:
     return VoxelGrid.uniform_water(shape=(8, 8, 12), spacing=(1.0, 1.0, 1.0))
 
 
+class _AnalyticTo20MeV(AnalyticCrossSections):
+    """Test instrument: the analytic source with its domain capped at 20 MeV.
+
+    These tests need data whose domain ends just above a clinical positron source,
+    so that in-flight annihilation photons cross it while ``"auto"`` stays on the
+    clinical models. The analytic source itself now reaches 1 GeV.
+    """
+
+    @property
+    def energy_max(self) -> float:
+        return 20.0
+
+
 def _xs(grid: VoxelGrid) -> AnalyticCrossSections:
-    return AnalyticCrossSections(geometry_densities=grid.max_density_by_material())
+    return _AnalyticTo20MeV(geometry_densities=grid.max_density_by_material())
 
 
 class TestCeiling:

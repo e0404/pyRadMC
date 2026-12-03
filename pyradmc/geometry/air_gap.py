@@ -70,7 +70,7 @@ class AirGap:
         Mass density of the air, g/cm^3; the registry's dry air by default.
     material
         Registry index of the air's material; the cross-section source must answer
-        for it (the tabulated source does; the analytic one is water only).
+        for it (both the tabulated and the analytic source answer for air).
     """
 
     lower: tuple[float, float, float]
@@ -133,5 +133,6 @@ def check_air_gap(air_gap: AirGap, grid: VoxelGrid, cross_sections: CrossSection
             f"the air-gap material {MATERIALS[air_gap.material].name!r} (index "
             f"{air_gap.material}) is beyond the cross-section source's "
             f"{cross_sections.n_materials} material(s); a tabulated source compiled for "
-            "the registry answers for air, the analytic source (water only) does not"
+            "the registry answers for every registry material, the analytic source for "
+            "the low-Z media up to cortical bone"
         )

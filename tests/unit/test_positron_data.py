@@ -411,10 +411,10 @@ class TestPositronRange:
             with pytest.raises(ValueError, match="energy domain"):
                 query(top * (1.0 + 2.0 * DOMAIN_EDGE_RTOL), WATER, ECUT_MEV)
             with pytest.raises(ValueError, match="energy domain"):
-                query(30.0, WATER, ECUT_MEV)
+                query(1100.0, WATER, ECUT_MEV)
         for step in (xs.energy_after_mass_path, xs.positron_energy_after_mass_path):
             with pytest.raises(ValueError, match="energy domain"):
-                step(30.0, WATER, ECUT_MEV, 0.1)
+                step(1100.0, WATER, ECUT_MEV, 0.1)
 
     def test_grid_extends_to_a_wide_domain(self) -> None:
         """At 200 MeV the range is the integral of 1/S+, not the 64 MeV value."""

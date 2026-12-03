@@ -371,16 +371,16 @@ How the air is crossed is the `air_gap` process of `PhysicsOptions`:
   escapes. This is what `"auto"` resolves to, for `run` and `run_dij` alike.
 - `"vacuum"` ignores the air.
 
-The air's cross-sections are the source's own for the air material, so the analytic
-data (water only) refuses an air gap; use a tabulated source. Energy left in the air is
+The air's cross-sections are the source's own for the air material; both the analytic
+and the tabulated source answer for air. Energy left in the air is
 booked as escaped.
 
 Photonuclear and electronuclear interactions are not modelled. The estimate in
 [Validation](validation.md) puts their share below 0.1 % of the dose, and neutron dose
 outside the field is not computed.
 
-Above 20 MeV the analytic data refuses the run. For VHEE energies, compile tabulated
-data with a high enough `--e-max` (see [Cross-section data](data.md)). Above
+The analytic data reaches 1 GeV for the low-Z media. For tabulated data at VHEE
+energies, compile with a high enough `--e-max` (see [Cross-section data](data.md)). Above
 `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models
 described above.
 
