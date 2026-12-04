@@ -392,7 +392,7 @@ These outlive the work that produced them. Each is a live constraint, not histor
   voxels, a water box gives +0.4 to +0.7 % in the deeper layers of a 10 MeV electron
   field at the shipped substep fraction, the size of the voxels' own dependence on
   voxel size, and agrees within 0.15 % at fraction 0.05
-  (`tests/validation/test_air_gap_transport.py`). `"analytic"` is one sampled
+  (`tests/validation/test_air_gap_transport_converged.py`). `"analytic"` is one sampled
   Fermi-Eyges step per charged particle with the CSDA loss; its approximations are
   named in `pyradmc/physics/air.py`: Gaussian scattering at one energy and the
   ECUT-restricted scattering power (a few percent less variance than transported air),
