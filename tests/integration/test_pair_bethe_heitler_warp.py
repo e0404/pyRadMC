@@ -217,12 +217,12 @@ class TestOneKernelPerModel:
         model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert default.pair_model == kernels.PAIR_UNIFORM_SPLIT
         assert model.pair_model == kernels.PAIR_BETHE_HEITLER
-        assert kernels.photon_kernel_for(default) is kernels.photon_kernel
-        assert kernels.photon_kernel_for(model) is kernels.make_photon_kernel(
-            kernels.PAIR_BETHE_HEITLER
-        )
+        assert kernels.photon_kernel_for(default, kernels.AIR_GAP_VACUUM) is kernels.photon_kernel
+        assert kernels.photon_kernel_for(
+            model, kernels.AIR_GAP_VACUUM
+        ) is kernels.make_photon_kernel(kernels.PAIR_BETHE_HEITLER)
         # The pair model does not touch the electron kernel.
-        assert kernels.electron_kernel_for(model) is kernels.electron_kernel
+        assert kernels.electron_kernel_for(model, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
 
     def test_concurrent_lanes_run_the_model(self, device: str) -> None:
         """Lanes launch from host threads; the model's module is loaded before them."""

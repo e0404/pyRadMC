@@ -128,7 +128,8 @@ _INV_QUANTUM = 1.0 / ENERGY_QUANTUM_MEV
 # --- physics model codes -------------------------------------------------------
 # The run's resolved physics models (pyradmc.physics_options) reach the kernels as
 # ints on the ``Tables`` struct: ``tab.brems_model``, ``tab.pair_model`` and
-# ``tab.positron_model``. These are the values those fields take. No kernel reads
+# ``tab.positron_model`` (the air-gap code travels beside the struct on the host,
+# see ``Tables``). These are the values those fields take. No kernel reads
 # them: the engine does, to pick the kernels compiled for those models
 # (``photon_kernel_for``, ``electron_kernel_for``), and inside a kernel the model
 # is a compile-time constant resolved at the sites marked "model dispatch"
@@ -332,7 +333,10 @@ class Tables:
     measured with nothing reading them (it is passed by value into the helper
     functions). They travel in :class:`PhotonModelTables` and
     :class:`ElectronModelTables`, which only a kernel compiled for a non-default
-    model takes.
+    model takes. Nor does the air-gap model's code: one more ``int`` here cost
+    the default path 1.6 to 2.0 % (2026-12-04), so the engine keeps it beside the
+    resident struct on the host. The layout is pinned in
+    ``tests/unit/test_warp_tables_layout.py``.
     """
 
     mu_compton: wp.array2d(dtype=float)
@@ -367,7 +371,6 @@ class Tables:
     brems_model: int
     pair_model: int
     positron_model: int
-    air_gap_model: int
 
 
 @wp.struct
@@ -2322,12 +2325,12 @@ photon_kernel = make_photon_kernel(PAIR_UNIFORM_SPLIT)
 """The photon kernel of the default physics models; see :func:`make_photon_kernel`."""
 
 
-def photon_kernel_for(tab: Tables) -> wp.Kernel:
+def photon_kernel_for(tab: Tables, air_gap_model: int) -> wp.Kernel:
     """Return the photon kernel compiled for the models ``tab`` was built under.
 
     See :func:`electron_kernel_for`. Called on the host, before a launch.
     """
-    return make_photon_kernel(int(tab.pair_model), int(tab.air_gap_model))
+    return make_photon_kernel(int(tab.pair_model), int(air_gap_model))
 
 
 @wp.struct
@@ -3665,16 +3668,16 @@ electron_kernel = make_electron_kernel(BREMS_THIN_TARGET, POSITRON_MOLLER_AT_RES
 """The electron kernel of the default physics models; see :func:`make_electron_kernel`."""
 
 
-def electron_kernel_for(tab: Tables) -> wp.Kernel:
+def electron_kernel_for(tab: Tables, air_gap_model: int) -> wp.Kernel:
     """Return the electron kernel compiled for the models ``tab`` was built under.
 
-    The ``Tables`` struct carries the run's model codes (stamped by the engine
-    when it uploads the tables), so the kernel and the model data it reads are
-    chosen from the same record. Called on the host, before a launch.
+    The ``Tables`` struct carries the run's process model codes (stamped by the
+    engine when it uploads the tables), so the kernel and the model data it reads
+    are chosen from the same record. The air-gap model's code rides on the host
+    instead, in the engine's record of the resident struct (see :class:`Tables`).
+    Called on the host, before a launch.
     """
-    return make_electron_kernel(
-        int(tab.brems_model), int(tab.positron_model), int(tab.air_gap_model)
-    )
+    return make_electron_kernel(int(tab.brems_model), int(tab.positron_model), int(air_gap_model))
 
 
 @wp.kernel

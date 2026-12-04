@@ -356,10 +356,10 @@ class TestOneKernelPerModel:
         engine = _warp_engine(_phantom())
         thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
         screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
-        assert kernels.electron_kernel_for(thin) is kernels.electron_kernel
-        assert kernels.electron_kernel_for(screened) is kernels.make_electron_kernel(
-            kernels.BREMS_BETHE_HEITLER
-        )
+        assert kernels.electron_kernel_for(thin, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
+        assert kernels.electron_kernel_for(
+            screened, kernels.AIR_GAP_VACUUM
+        ) is kernels.make_electron_kernel(kernels.BREMS_BETHE_HEITLER)
 
     def test_concurrent_lanes_run_the_model(self, device: str) -> None:
         """Lanes launch from host threads; the model's module is loaded before them."""

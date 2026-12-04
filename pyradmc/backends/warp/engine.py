@@ -1482,8 +1482,9 @@ class WarpEngine:
             # Lanes launch from their own host threads and warp module loading is
             # not thread-safe: load the selected model's electron kernel module
             # here (the shared module for the default models, else its own).
-            wp.load_module(kernels.electron_kernel_for(tab).module, device=device)
-            wp.load_module(kernels.photon_kernel_for(tab).module, device=device)
+            photon_kernel, electron_kernel = self._kernels_for(tab, device)
+            wp.load_module(electron_kernel.module, device=device)
+            wp.load_module(photon_kernel.module, device=device)
             # Shared counters use integer atomics and therefore need only one clear
             # for the whole concurrent run (done above). Each lane owns the state
             # whose writes are not commutative (queues, RNG slots, and its batch dose
@@ -4203,9 +4204,8 @@ class WarpEngine:
         # The kernels compiled for the models these tables were built under (one
         # kernel per model, not a run-time branch; see kernels.make_photon_kernel
         # and kernels.make_electron_kernel). Resolved once per drain, on the host.
-        photon_kernel = kernels.photon_kernel_for(tab)
+        photon_kernel, electron_kernel = self._kernels_for(tab, device)
         photon_model_tables = self._photon_model_tables_for(tab, device)
-        electron_kernel = kernels.electron_kernel_for(tab)
         model_tables = self._model_tables_for(tab, device)
 
         def photon_round(dim, q_in, q_electron_out, q_photon_out, max_blocks=0):
@@ -5116,11 +5116,12 @@ class WarpEngine:
                 tab.brems_model = codes["bremsstrahlung"]
                 tab.pair_model = codes["pair"]
                 tab.positron_model = codes["positron"]
-                tab.air_gap_model = codes["air_gap"]
                 _lru_put(state.tables, full_key, tab, _TABLES_RESIDENT)
                 # The model data the electron kernel takes beside this struct,
                 # held with it (strong reference: the identity cannot be
-                # recycled) and dropped when the struct is evicted.
+                # recycled) and dropped when the struct is evicted. The air-gap
+                # code rides here too, not on the struct: an unread field there
+                # slows every kernel that takes it (kernels.Tables).
                 model = self._electron_model_tables(
                     state, bh_host, positron_host, ecut, pcut, e_max, device, physics
                 )
@@ -5128,7 +5129,7 @@ class WarpEngine:
                 resident = {id(t) for t in state.tables.values()}
                 for stale in [k for k in state.model_tables if k not in resident]:
                     del state.model_tables[stale]
-                state.model_tables[id(tab)] = (tab, model, photon_model)
+                state.model_tables[id(tab)] = (tab, model, photon_model, codes["air_gap"])
             return tab
 
     def _build_tables(
@@ -5350,9 +5351,9 @@ class WarpEngine:
             model.air_material = 0
 
     def _model_entry(self, tab: Tables, device: str) -> tuple:
-        """Return the ``(tab, electron model, photon model)`` record of a resident ``tab``.
+        """Return the ``(tab, electron model, photon model, air-gap code)`` record.
 
-        The three are made together by :meth:`_upload_tables`; a ``Tables`` struct
+        The four are made together by :meth:`_upload_tables`; a ``Tables`` struct
         that did not come from there has no model data, and is refused rather
         than run with a placeholder under a model that reads it.
         """
@@ -5372,6 +5373,11 @@ class WarpEngine:
     def _photon_model_tables_for(self, tab: Tables, device: str) -> kernels.PhotonModelTables | int:
         """Return the photon kernel's ``model`` argument for a resident ``tab``."""
         return self._model_entry(tab, device)[2]
+
+    def _kernels_for(self, tab: Tables, device: str) -> tuple[wp.Kernel, wp.Kernel]:
+        """Return the ``(photon, electron)`` kernels compiled for a resident ``tab``'s models."""
+        air_gap = int(self._model_entry(tab, device)[3])
+        return kernels.photon_kernel_for(tab, air_gap), kernels.electron_kernel_for(tab, air_gap)
 
     def _bethe_heitler_host(self, host, ecut: float, pcut: float, e_max: float):
         """Return the screened Bethe-Heitler tables for these tables, built once.

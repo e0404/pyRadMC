@@ -256,12 +256,16 @@ class TestOneKernelPerModel:
         model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert default.positron_model == kernels.POSITRON_MOLLER_AT_REST
         assert model.positron_model == kernels.POSITRON_BHABHA_IN_FLIGHT
-        assert kernels.electron_kernel_for(default) is kernels.electron_kernel
-        assert kernels.electron_kernel_for(model) is kernels.make_electron_kernel(
+        assert (
+            kernels.electron_kernel_for(default, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
+        )
+        assert kernels.electron_kernel_for(
+            model, kernels.AIR_GAP_VACUUM
+        ) is kernels.make_electron_kernel(
             kernels.BREMS_THIN_TARGET, kernels.POSITRON_BHABHA_IN_FLIGHT
         )
         # The positron model does not touch the photon kernel.
-        assert kernels.photon_kernel_for(model) is kernels.photon_kernel
+        assert kernels.photon_kernel_for(model, kernels.AIR_GAP_VACUUM) is kernels.photon_kernel
 
     def test_concurrent_lanes_run_the_model(self, device: str) -> None:
         engine = _engine(_phantom(), device)
