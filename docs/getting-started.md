@@ -418,7 +418,7 @@ described above.
 
 A VHEE spot's column runs through the whole patient and is several centimetres wide,
 so a VHEE matrix is large. These figures were measured in 2.5 mm voxels with 3 mm
-spots under 70 cm of air, 1e5 histories per spot. After the default truncation a
+spots under 70 cm of air, 1e5 histories per spot. Truncated at 1e-3 (the photon default) a
 column holds 1.1 to 2.1e5 entries in water (1.2 to 3.9e5 with lung and bone), which is
 2.7 to 9 MB at 24 bytes per entry. That is 3 to 15 times a 5 mm 6 MV beamlet. A
 10 x 10 cm field at 5 mm spot spacing (400 spots) is 1.1 to 3.7 GB per beam, and 2 mm
