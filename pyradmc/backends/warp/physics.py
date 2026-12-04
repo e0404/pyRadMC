@@ -76,7 +76,14 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "nudge_across_face",
     ),
     "pyradmc.geometry.field": ("_lower_cell", "_lerp", "field_at"),
-    "pyradmc.geometry.air_gap": ("air_path_length",),  # after geometry.grid
+    "pyradmc.geometry.air_gap": (  # after geometry.grid, whose slab clipping it calls
+        "air_path_length",
+        "box_exit_distance",
+        "box_exit_axis",
+        "slab_entry_axis",
+        "air_region_distance",
+        "air_region_face_axis",
+    ),
     "pyradmc.geometry.cylinder": (
         "cylinder_contains",
         "cylinder_radius_squared",
