@@ -145,6 +145,7 @@ not tuning knobs: changing one requires a test demonstrating the dosimetric effe
         - ECUT_MEV
         - PCUT_MEV
         - DIJ_TRUNCATION_RELATIVE
+        - DIJ_TRUNCATION_RELATIVE_CHARGED
         - HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
         - PHOTON_ROULETTE_MEV
         - PHOTON_ROULETTE_SURVIVAL
