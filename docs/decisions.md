@@ -1560,6 +1560,52 @@ the total stopping power at 20 MeV and under 0.05 % below 8 MeV, and under 0.05 
 CSDA range from 6 to 20 MeV. That is too small to resolve in a transport-level dose
 comparison, so none was run.
 
+## Compiled tables widened at launch, 2026-12-04
+
+Maintainer decision: no 300 MeV default table. A run above a compiled table's top runs
+on **the same table, compiled wider**, which the engine obtains at launch. This
+supersedes "no automatically cached compiled table" in the 2026-11-12 record above.
+
+- **The file says how it was built.** The manifest carries a recipe: strategy, PCUT,
+  ECUT, `delta_cut`, the reference node count and grid rule, `e_max`, the materials, the
+  SHA-256 of the two EPICS files, the dtype, the format version and the compiling
+  build. It is an optional key, so the format stays version 2: old files load, and
+  older builds read new ones. A table without a recipe is not widened; its domain error
+  names the `--e-max` to recompile with.
+- **The ladder is 100, 300 and 1000 MeV.** The run's ceiling is rounded up to the next
+  rung, so nearby energies share one cache entry (every ceiling from 100 to 300 MeV,
+  so the upper VHEE range with its positron margin, shares one table). The ladder stops at 1 GeV because the radiative stopping
+  of the default strategy is anchored on ESTAR, which ends there; EPDL and EEDL would
+  reach 100 GeV. A wider table costs compile time and a few MB, nothing per run: the
+  kernel tables span the run's own energies. A single 1 GeV rung was the alternative.
+  It is simpler, but every first VHEE run would then compile 1013 photon and 1259
+  electron nodes above the 2048-node reference span, against 348 and 433 at 100 MeV and
+  665 and 827 at 300 MeV.
+- **The cache is content-addressed and write-once.** The key is the digest of the full
+  widened recipe; the compiling build is part of it, so a release never reuses another
+  release's entry. Entries are written to a temporary file and hard-linked into place,
+  so an existing entry is never rewritten. `PYRADMC_TABLE_CACHE_DIR` relocates the
+  cache, which defaults to `~/.cache/pyradmc/tables`.
+- **The widened table must be the user's table, checked.** It must repeat every node
+  and value of the original, bit for bit; otherwise the compiler has changed since the
+  original was built and the run is refused. Only libraries matching this release's
+  pinned digests are compiled from, and a run never downloads.
+- **Lookups below the original top are bit-identical.** The lookup's inverse spacing is
+  now taken over the 30 MeV reference span when a recipe is present. Before, the spacing
+  over the full span differed in the last bits between a 30 MeV and a wider table, and
+  moved the reference transport by up to 2e-13 relative (measured on a 6 MeV electron
+  pencil in the fast tier). A 30 MeV table's spacing is unchanged, and so is that of a
+  file without a recipe. One edge remains: the restricted-range and bremsstrahlung-step
+  grids (64 MeV reference) each have an interval straddling 30 MeV, which reads the
+  narrow table's clamped value above its top. Queries above 29.96 MeV (range) or 29.8
+  MeV (bremsstrahlung step, used only under an explicit `"bethe-heitler"` at or below
+  the threshold) differ by about 1e-9 relative between the two tables. Matching them
+  would move the 30 MeV table's own numbers, so that was not done.
+- **The engine hands the run to a sibling.** The sibling is the same engine built over
+  the widened source, so every table, grid and majorant is derived from the widened
+  table by the ordinary construction path. The engine keeps it per rung, records the
+  widening in `RunProvenance.cross_section_extension`, and logs it at INFO.
+
 ## Stochastic Dij truncation, 2026-11-25
 
 **The hard truncation's bias depends on the statistics, so a second mode was added

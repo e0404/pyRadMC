@@ -52,14 +52,58 @@ emits above it, a table built above it, and a restricted-range query above it al
 raise instead of answering.
 
 - **Analytic:** 20 MeV, the top of its pair and radiative calibration.
-- **Tabulated:** the compiled grid's top node, 30 MeV by default. To go higher, compile
-  with `--e-max`, for example `--e-max 250`.
+- **Tabulated:** the compiled grid's top node, 30 MeV by default. A run above it is not
+  refused: the engine runs it on the same table widened at launch (see
+  [Widening a table at launch](#widening-a-table-at-launch)). To compile a wider table
+  yourself, use `--e-max`, for example `--e-max 250`.
 
 A wider compile only **appends** grid nodes. The grids take their spacing from the
 30 MeV reference span, so a table compiled for 250 MeV holds every node and every
-value of the 30 MeV table unchanged, and a lower-energy run gives the same result
-(up to float rounding of the lookup). Electron radiative stopping power is gated
-against ESTAR up to 1 GeV for every registry medium.
+value of the 30 MeV table unchanged. A lower-energy run gives the same result bit for
+bit, because the lookup takes its spacing from the 30 MeV reference span. The exception
+is a run whose ceiling lies in the last 0.14 % below the narrower table's top. There,
+the range integral reads the narrow table's clamped value above its top, and the two
+answers differ by about 1e-9. Electron radiative stopping power is gated against ESTAR
+up to 1 GeV for every registry medium.
+
+## Widening a table at launch
+
+A run's energy ceiling is the source's maximum energy, plus the annihilation-in-flight
+margin for a positron source under `"bhabha-in-flight"`. When it lies above a tabulated
+source's `energy_max`, both engines run it on **the same table, compiled wider**.
+This applies to `run`, `run_dij` and `run_dij_device` alike. So a table compiled to the
+default 30 MeV also serves a 50 or 250 MeV electron beam.
+
+- **Same table.** Since this release a compiled file carries its build recipe:
+  stopping strategy, cuts, node count and grid rule, `e_max`, materials, the SHA-256 of
+  the EPICS files, dtype and compiling build. Only `e_max` changes. Before it is used,
+  the widened table is checked to repeat every node and value of yours, bit for bit.
+- **Rounded up.** The new top is the run's ceiling rounded up to 100, 300 or 1000 MeV,
+  so nearby energies share one table. Nothing is widened above 1 GeV, where the
+  ESTAR-anchored radiative stopping ends.
+- **Compiled once, cached.** The widened table is written to
+  `~/.cache/pyradmc/tables/table-<digest>.npz`, where the digest covers the whole
+  recipe. Set `PYRADMC_TABLE_CACHE_DIR` to put the cache elsewhere. Entries are written
+  atomically and never rewritten; deleting one only costs a recompile. A compile
+  takes on the order of ten seconds, most of it reading the libraries.
+- **Fetch first.** A run never downloads. Compiling a widened table needs the two
+  libraries already in `~/.cache/pyradmc/epics` with their pinned SHA-256. Without
+  them the run raises `TableExtensionError`, naming the command that fetches them:
+
+  ```bash
+  python -c "from pyradmc.data.tabulated.build import download_library as d; d('epdl'); d('eedl')"
+  ```
+
+  Running the build tool once does the same. A cached widened table needs no library,
+  so an offline machine can be given the `tables` cache directory instead.
+- **What you see.** Your source object is not changed. The engine logs the widening at
+  INFO, records it in the result's `provenance.cross_section_extension`, and keeps the
+  widened tables for its later runs.
+
+Some tables cannot be widened: one compiled before recipes existed, one compiled from
+unverified libraries, and one compiled with `compile_materials` without its
+`libraries=` argument. The run then raises the energy-domain error, which names the
+`--e-max` to recompile with.
 
 ## Integrity
 

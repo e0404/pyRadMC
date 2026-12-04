@@ -309,6 +309,23 @@ without a field, so results are not byte-identical to the previous release.
   between calls (see Changed), on every device; host-side table caches are kept.
   Results are unaffected.
 
+- **A compiled table that does not reach a run is widened at launch.** When a run's
+  energy ceiling lies above a tabulated source's top, `run`, `run_dij` and
+  `run_dij_device` on both engines run on the same table compiled wider instead of
+  refusing. So a 30 MeV table serves a 50 or 250 MeV electron beam. Compiled files now
+  carry their build recipe: strategy, cuts, node rule, `e_max`, materials, the EPICS
+  files' SHA-256, dtype, format version and compiling build. The optional manifest key
+  leaves the format at version 2. The new top is the ceiling rounded up to 100, 300 or
+  1000 MeV, and nothing is widened above 1 GeV. The widened table is compiled once into
+  `~/.cache/pyradmc/tables` (`PYRADMC_TABLE_CACHE_DIR`), keyed by the digest of its
+  full recipe, written atomically and never rewritten. Before it is used, it is checked
+  to repeat the original's nodes and values bit for bit. A run never downloads. Missing
+  or corrupt libraries raise `TableExtensionError` with the fetch command, and a cache
+  hit needs no library. The user's source is not modified, and the widening is recorded
+  in the new `RunProvenance.cross_section_extension` and logged at INFO. A table
+  without a recipe (compiled before this release) is not widened: its energy-domain
+  error now names the `--e-max` to recompile with. **No result the table covers moves.**
+
 ### Fixed
 
 - **The analytic air crossing's spot was sqrt(2) too wide.** `sample_fermi_eyges_plane`
@@ -475,6 +492,16 @@ without a field, so results are not byte-identical to the previous release.
   construction raises, and mutating the array passed in no longer affects the grid.
   The Warp engine matches a scoring grid by identity, so an in-place edit would
   otherwise have scored against the stale upload.
+
+- **A tabulated lookup takes its spacing from the 30 MeV reference span.** For a table
+  with a recipe, the inverse log spacing of the lookup is computed over the reference
+  span, not over the whole grid. A wider table therefore answers every query below the
+  narrower table's top bit for bit. Before, the two differed by up to 2e-13 relative
+  in a reference-engine dose. A table compiled to 30 MeV, or to less, gives the same
+  numbers as before, because its reference span is its whole grid. A table compiled
+  wider than 30 MeV *with* this release moves in the last bits (about 1e-13) against
+  the same table compiled with an earlier release. A file without a recipe keeps the
+  full-span spacing.
 
 ## [0.2.1] — 2026-09-06
 

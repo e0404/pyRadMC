@@ -72,6 +72,10 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.data.tabulated.source.TabulatedCrossSections
 
+::: pyradmc.data.tabulated.recipe.TableRecipe
+
+::: pyradmc.data.tabulated.extension.TableExtensionError
+
 ::: pyradmc.data.materials.MaterialData
 
 ## Sources

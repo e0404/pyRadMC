@@ -99,8 +99,9 @@ below `pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, provisional) and the 
 of each row above it, so clinical runs compute what they always did.
 A source that high also needs cross-section data whose declared energy domain reaches it
 (`CrossSectionSource.energy_max`: 20 MeV for the analytic source, the compiled grid top
-for a tabulated one, see `--e-max` in [Cross-section data](data.md)); the engines refuse
-the run otherwise, whatever `physics` says. An unknown name raises a `ValueError`
+for a tabulated one, which the engines widen at launch, see
+[Cross-section data](data.md)); the engines refuse the run otherwise, whatever `physics`
+says. An unknown name raises a `ValueError`
 listing the valid ones. An explicit model is your responsibility: only what `"auto"`
 resolves to is what the validation tier certifies.
 
@@ -400,8 +401,12 @@ Photonuclear and electronuclear interactions are not modelled. The estimate in
 [Validation](validation.md) puts their share below 0.1 % of the dose, and neutron dose
 outside the field is not computed.
 
-The analytic data reaches 1 GeV for the low-Z media. For tabulated data at VHEE
-energies, compile with a high enough `--e-max` (see [Cross-section data](data.md)). Above
+The analytic data reaches 1 GeV for the low-Z media. Tabulated data needs nothing
+special at VHEE energies. A table compiled to the default 30 MeV is widened at launch
+to cover the beam. The widened table is the same table, compiled once more from the
+cached EPICS libraries into `~/.cache/pyradmc/tables` and reused afterwards. Fetch the
+libraries first, because a run never downloads; see
+[Widening a table at launch](data.md#widening-a-table-at-launch). Above
 `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models
 described above.
 
