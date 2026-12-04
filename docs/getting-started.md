@@ -98,7 +98,7 @@ result = engine.run(
 below `pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, provisional) and the second
 of each row above it, so clinical runs compute what they always did.
 A source that high also needs cross-section data whose declared energy domain reaches it
-(`CrossSectionSource.energy_max`: 20 MeV for the analytic source, the compiled grid top
+(`CrossSectionSource.energy_max`: 1 GeV for the analytic source, the compiled grid top
 for a tabulated one, which the engines widen at launch, see
 [Cross-section data](data.md)); the engines refuse the run otherwise, whatever `physics`
 says. An unknown name raises a `ValueError`

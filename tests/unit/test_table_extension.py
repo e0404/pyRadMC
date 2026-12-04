@@ -280,7 +280,7 @@ def test_missing_libraries_raise_with_the_fetch_command(
     no_network: None,
 ) -> None:
     pin_fake_digests(monkeypatch, tmp_path / "empty")
-    with pytest.raises(TableExtensionError, match="download_library") as caught:
+    with pytest.raises(TableExtensionError, match="--fetch-only") as caught:
         extended_source(TabulatedCrossSections(analytic_table(30.0)), 50.0)
     assert "EPDL2023.ALL" in str(caught.value)
     assert compiler.calls == []
@@ -298,7 +298,7 @@ def test_a_corrupt_library_raises_with_the_fetch_command(
     (library_dir / build.LIBRARY_FILES["eedl"]).write_bytes(b"truncated")
     with pytest.raises(TableExtensionError, match="SHA-256") as caught:
         extended_source(TabulatedCrossSections(analytic_table(30.0)), 50.0)
-    assert "force=True" in str(caught.value)
+    assert "--fetch-only --force-download" in str(caught.value)
     assert compiler.calls == []
 
 
@@ -435,3 +435,20 @@ def test_a_table_without_a_recipe_keeps_its_full_span_spacing() -> None:
     log_e = np.log(data.photon_energies)
     expected = (log_e.size - 1) / (log_e[-1] - log_e[0])
     assert xs._p_inv_dlog == float(expected)  # the quantity under test
+
+
+def test_the_library_path_variables_are_where_a_launch_finds_the_libraries(
+    table_cache: Path,
+    compiler: FakeCompiler,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    no_network: None,
+) -> None:
+    """Libraries outside the default cache, named as the validation tier names them."""
+    stash = install_fake_libraries(monkeypatch, tmp_path / "stash")
+    monkeypatch.setattr(build, "DEFAULT_CACHE_DIR", tmp_path / "empty")
+    for which, variable in build.LIBRARY_PATH_ENV.items():
+        monkeypatch.setenv(variable, str(stash / build.LIBRARY_FILES[which]))
+    wide = extended_source(TabulatedCrossSections(analytic_table(30.0)), 50.0)
+    assert wide.energy_max >= 50.0
+    assert len(compiler.calls) == 1

@@ -51,7 +51,7 @@ it is enforced fail-closed, like the material coverage below: a run whose source
 emits above it, a table built above it, and a restricted-range query above it all
 raise instead of answering.
 
-- **Analytic:** 20 MeV, the top of its pair and radiative calibration.
+- **Analytic:** 1 GeV, the top of its XCOM pair anchors and ESTAR radiative anchors.
 - **Tabulated:** the compiled grid's top node, 30 MeV by default. A run above it is not
   refused: the engine runs it on the same table widened at launch (see
   [Widening a table at launch](#widening-a-table-at-launch)). To compile a wider table
@@ -91,8 +91,12 @@ default 30 MeV also serves a 50 or 250 MeV electron beam.
   them the run raises `TableExtensionError`, naming the command that fetches them:
 
   ```bash
-  python -c "from pyradmc.data.tabulated.build import download_library as d; d('epdl'); d('eedl')"
+  python -m pyradmc.data.tabulated.build --fetch-only
   ```
+
+  (add `--force-download` to replace a copy that fails its checksum). Libraries kept
+  elsewhere are found through `PYRADMC_EPDL_PATH` and `PYRADMC_EEDL_PATH`, each naming
+  the file itself, as the validation tier reads them.
 
   Running the build tool once does the same. A cached widened table needs no library,
   so an offline machine can be given the `tables` cache directory instead.

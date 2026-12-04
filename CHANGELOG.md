@@ -326,6 +326,19 @@ without a field, so results are not byte-identical to the previous release.
   in the new `RunProvenance.cross_section_extension` and logged at INFO. A table
   without a recipe (compiled before this release) is not widened: its energy-domain
   error now names the `--e-max` to recompile with. **No result the table covers moves.**
+- **`python -m pyradmc.data.tabulated.build --fetch-only`** downloads and verifies the
+  EPICS libraries without compiling; it is the command a launch names when it must widen
+  a table and the libraries are absent. `PYRADMC_EPDL_PATH` and `PYRADMC_EEDL_PATH`,
+  which the validation tier already read, now also tell the build tool and a launch
+  where the library files are.
+- **Fano cavity gates at VHEE energies** (`tests/validation/test_fano_vhee.py`, CUDA).
+  50 and 200 MeV electrons, 2 cm gaps at a tenth of water density and at air density,
+  phantoms one CSDA range thick, field-free, `"auto"` physics, gated on the mean of
+  five seeds. Photon-free gates (PCUT at the source energy: radiative loss deposited
+  along the track, a per-mass process, so Fano holds exactly) at the shipped substep
+  fraction and at 0.02, and a full-physics gate against a full-density control. They
+  measure the hinge's step-size residual at an interface at -0.8 to -1.5 %, converging
+  toward zero with the fraction; no engine change. A 4 s smoke in the fast tier.
 
 ### Fixed
 

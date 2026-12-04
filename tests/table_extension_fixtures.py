@@ -114,6 +114,8 @@ def install_fake_libraries(monkeypatch: pytest.MonkeyPatch, directory: Path) -> 
     """Put the stand-in libraries in ``directory`` and pin their digests there."""
     directory.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(build, "DEFAULT_CACHE_DIR", directory)
+    for variable in build.LIBRARY_PATH_ENV.values():
+        monkeypatch.delenv(variable, raising=False)
     for which, raw in FAKE_LIBRARY_BYTES.items():
         (directory / build.LIBRARY_FILES[which]).write_bytes(raw)
         monkeypatch.setitem(build.LIBRARY_SHA256, which, hashlib.sha256(raw).hexdigest())
@@ -123,5 +125,7 @@ def install_fake_libraries(monkeypatch: pytest.MonkeyPatch, directory: Path) -> 
 def pin_fake_digests(monkeypatch: pytest.MonkeyPatch, library_dir: Path) -> None:
     """Pin the stand-in digests but leave ``library_dir`` (the library cache) empty."""
     monkeypatch.setattr(build, "DEFAULT_CACHE_DIR", library_dir)
+    for variable in build.LIBRARY_PATH_ENV.values():
+        monkeypatch.delenv(variable, raising=False)
     for which, raw in FAKE_LIBRARY_BYTES.items():
         monkeypatch.setitem(build.LIBRARY_SHA256, which, hashlib.sha256(raw).hexdigest())

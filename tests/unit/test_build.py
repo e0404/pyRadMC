@@ -164,3 +164,47 @@ def test_download_progress_goes_through_logging_not_stdout(
         for record in caplog.records
     )
     assert capsys.readouterr().out == ""
+
+
+# --- Library location overrides and the fetch-only CLI (maintainer decision 2026-12-04) --
+
+
+@pytest.mark.parametrize("which", ["epdl", "eedl"])
+def test_a_library_path_variable_overrides_the_default_cache(
+    which: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PYRADMC_EPDL_PATH / PYRADMC_EEDL_PATH name the file itself, as the validation tier does."""
+    elsewhere = tmp_path / "libs" / "my-copy.ALL"
+    monkeypatch.setenv(build.LIBRARY_PATH_ENV[which], str(elsewhere))
+    assert build.library_path(which) == elsewhere
+
+
+def test_an_explicit_cache_dir_beats_the_path_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(build.LIBRARY_PATH_ENV["epdl"], str(tmp_path / "other.ALL"))
+    assert build.library_path("epdl", tmp_path) == tmp_path / "EPDL2023.ALL"
+
+
+def test_fetch_only_downloads_both_libraries_and_compiles_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetched: list[tuple[str, bool]] = []
+
+    def fake_download(which: str, cache_dir=None, *, force=False, verify=True) -> Path:
+        fetched.append((which, force))
+        return Path(which)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("--fetch-only must not compile")
+
+    monkeypatch.setattr(build, "download_library", fake_download)
+    monkeypatch.setattr(build, "compile_materials", refuse)
+    build.main(["--fetch-only"])
+    build.main(["--fetch-only", "--force-download"])
+    assert fetched == [("epdl", False), ("eedl", False), ("epdl", True), ("eedl", True)]
+
+
+def test_a_compile_still_needs_an_output() -> None:
+    with pytest.raises(SystemExit):
+        build.main([])

@@ -106,14 +106,8 @@ DEFAULT_TABLE_CACHE_DIR: Path = Path.home() / ".cache" / "pyradmc" / "tables"
 
 _LIBRARIES = ("epdl", "eedl")
 
-_FETCH_COMMAND = (
-    'python -c "from pyradmc.data.tabulated.build import download_library as d; '
-    "d('epdl'); d('eedl')\""
-)
-_REFETCH_COMMAND = (
-    'python -c "from pyradmc.data.tabulated.build import download_library as d; '
-    "d('epdl', force=True); d('eedl', force=True)\""
-)
+_FETCH_COMMAND = "python -m pyradmc.data.tabulated.build --fetch-only"
+_REFETCH_COMMAND = "python -m pyradmc.data.tabulated.build --fetch-only --force-download"
 
 _compile_lock = threading.Lock()
 """Serializes cache misses in one process: two threads never compile one entry twice."""

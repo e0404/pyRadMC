@@ -551,7 +551,12 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the water-side substep may reach 4 to 10 g/cm², so a 2 cm gap reads -0.8 to -1.0 % at
   a tenth of the density and -1.2 to -1.5 % at air density at 50 to 200 MeV. It shrinks
   toward zero with the fraction (-0.2 / -0.3 % at 0.01, 200 MeV), so it is convergence,
-  not a bias (`tests/validation/test_fano_vhee.py`, docs/decisions.md). Any change to the
+  not a bias (`tests/validation/test_fano_vhee.py`, docs/decisions.md). Its practical
+  meaning: at the shipped fraction a VHEE beam's low-density regions carry about 1 %
+  less dose per mass than converged transport gives. Whether to shorten the step at
+  VHEE energies is open (maintainer, 2026-12-04): it is decided with the performance
+  work, after a measurement at lung density and on a realistic geometry, since the
+  shorter step costs run time. Any change to the
   boundary handling, the nudge or the chord split needs
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
   converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on

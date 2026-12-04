@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import os
 import urllib.request
 from pathlib import Path
 
@@ -68,8 +69,23 @@ class LibraryChecksumError(RuntimeError):
     """A downloaded or cached EPICS library does not match its pinned SHA-256."""
 
 
+LIBRARY_PATH_ENV: dict[str, str] = {"epdl": "PYRADMC_EPDL_PATH", "eedl": "PYRADMC_EEDL_PATH"}
+"""Environment variables naming a library *file* outside the default cache.
+
+The validation tier has always read them; a launch that widens a table reads them too.
+An explicit ``cache_dir`` wins over them."""
+
+
 def library_path(which: str, cache_dir: Path | None = None) -> Path:
-    """Return the cached path a library resolves to (whether or not it exists yet)."""
+    """Return the path a library resolves to (whether or not it exists yet).
+
+    ``cache_dir`` if given; else the file named by ``LIBRARY_PATH_ENV[which]`` if set;
+    else :data:`DEFAULT_CACHE_DIR`.
+    """
+    if cache_dir is None:
+        named = os.environ.get(LIBRARY_PATH_ENV[which])
+        if named:
+            return Path(named)
     return (cache_dir or DEFAULT_CACHE_DIR) / LIBRARY_FILES[which]
 
 
@@ -153,9 +169,18 @@ def download_library(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI: download the libraries (as needed) and compile a materials table."""
+    """CLI: download the libraries (as needed) and compile a materials table.
+
+    With ``--fetch-only`` it downloads (and verifies) the libraries and stops: the
+    command a launch that must widen a table names when they are not cached.
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--output", type=Path, required=True, help="output .npz path")
+    parser.add_argument("--output", type=Path, default=None, help="output .npz path")
+    parser.add_argument(
+        "--fetch-only",
+        action="store_true",
+        help="download and verify the EPICS libraries into the cache, compile nothing",
+    )
     parser.add_argument("--cache-dir", type=Path, default=None, help="library cache directory")
     parser.add_argument(
         "--n-materials",
@@ -185,6 +210,8 @@ def main(argv: list[str] | None = None) -> None:
         help="skip the pinned SHA-256 check; the tables are then unvalidated",
     )
     args = parser.parse_args(argv)
+    if args.output is None and not args.fetch_only:
+        parser.error("--output is required unless --fetch-only is given")
 
     verify = not args.allow_unverified_library
     if not verify:
@@ -194,6 +221,9 @@ def main(argv: list[str] | None = None) -> None:
         )
     epdl = download_library("epdl", args.cache_dir, force=args.force_download, verify=verify)
     eedl = download_library("eedl", args.cache_dir, force=args.force_download, verify=verify)
+    if args.fetch_only:
+        logger.info("libraries cached: %s, %s", epdl, eedl)
+        return
     # The recipe names the bytes compiled from: the pinned digests just verified, or
     # the actual ones when unverified (a launch then refuses to widen that table).
     libraries = {
