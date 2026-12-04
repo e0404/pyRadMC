@@ -412,6 +412,35 @@ libraries first, because a run never downloads; see
 `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models
 described above.
 
+### How big a VHEE influence matrix gets
+
+A VHEE spot's column runs through the whole patient and is several centimetres wide,
+so a VHEE matrix is large. These figures were measured in 2.5 mm voxels with 3 mm
+spots under 70 cm of air, 1e5 histories per spot. After the default truncation a
+column holds 1.1 to 2.1e5 entries in water (1.2 to 3.9e5 with lung and bone), which is
+2.7 to 9 MB at 24 bytes per entry. That is 3 to 15 times a 5 mm 6 MV beamlet. A
+10 x 10 cm field at 5 mm spot spacing (400 spots) is 1.1 to 3.7 GB per beam, and 2 mm
+voxels roughly double it. On the other hand, a spot needs only 4.5e4 (200 to 250 MeV)
+to 1.4e5 (50 MeV) histories for a 2 % column sigma, against about 8e5 for that photon
+beamlet.
+
+`run_dij` needs about twice the matrix in host memory and fits any GPU, because it
+shrinks the beamlet group to fit. `run_dij_device` keeps the whole matrix on the GPU
+and peaks at about twice its size there, and with the automatic group size its dense
+maps already take half the free memory: plan on roughly 19 / 8 / 2 GB of matrix at
+most on a 48 / 24 / 8 GB card, or pass a smaller `beamlet_group_size`. Multi-beam
+VHEE plans exceed an 8 GB card on that route.
+
+The default hard truncation removes a fixed share of a VHEE plan's dose once a spot
+has more than about 3e4 histories. The plan loses 1 to 2 % of the target dose at 100 to
+250 MeV, 3 to 5 % of the integral dose, and a quarter to a third of the dose in
+regions at 1 to 10 % of the prescription, so a forward recalculation of the optimized
+plan comes out higher than the matrix predicts. `truncation_mode="stochastic"` is
+unbiased at 1.5 to 1.8 times the entries; a lower `truncation` reduces the bias
+deterministically. The trade-offs are measured in
+[the decision record](decisions.md#dij-size-and-truncation-at-vhee-energies-2026-12-04).
+The default is not chosen for electron beams yet.
+
 ## Dose in a magnetic field
 
 An MR-linac's static field is a property of the room, not of a run, so it is handed to

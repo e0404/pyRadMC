@@ -1712,6 +1712,238 @@ nothing measurable there. This emulates the chunk only, not the smaller card's c
 and the nine-spot 200 MeV Dij at shipped defaults (adoption numbers in its docstring;
 floor 5e7 MeV/s), plus a toy CPU spot run.
 
+## Dij size and truncation at VHEE energies, 2026-12-04
+
+The truncation rules of section 8 (hard and stochastic at 1e-3 of the column maximum)
+were measured on photon plans only. This section measures VHEE spot columns, the
+matrix a VHEE plan makes, and what the two rules cost there. **No default was
+changed**: the threshold and the mode are maintainer decisions (AGENTS.md 2.8).
+
+**Setup.** Warp on CUDA (RTX A6000, shared with another job, so no timing here is
+precise), analytic cross-sections. Phantom 30 x 30 x 36 cm in 2.5 mm voxels (2.07e6
+voxels): water, and a slab phantom with 2 cm cortical bone at 3-5 cm and 10 cm lung
+(0.26 g/cm³) at 8-18 cm depth. Gaussian spots, sigma 3 mm, 70 cm upstream in an
+`AirGap`, crossed by the `"analytic"` model that `"auto"` gives `run_dij`. The photon
+comparison is a 6 MV (Ali-Rogers Varian) 5 mm `SpectralBeamletSource` from SSD 100 cm
+on the same grid. Ten batches, correlated sampling. The engine ran at `truncation=0`
+and both rules were applied on the host to the dense columns: the hard rule exactly as
+`DijAssembler` applies it, and the stochastic rule through the assembler's own host
+roulette, keyed on the global column. Scripts and raw results are kept out of the tree
+(`local_dij/`).
+
+**Column size** (one central beamlet; VHEE at 1e5 histories, photons at 1e6, about
+what each needs for a 2 % column sigma, below). Stochastic is the expected count.
+z99 / r99: depth and radius containing 99 % of the column's dose; r kept: largest
+radius of a kept entry at 10 / 30 cm depth. Bytes are the stored format, 24 B per
+entry (int64 index, float64 dose, float64 sigma).
+
+| beam | medium | untrunc | hard | stoch | hard keeps | z99 | r99 | r kept 10 / 30 cm | bytes hard | bytes untrunc |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 50 MeV | water | 644k | 209k | 345k | 0.963 | 31.9 cm | 10.1 cm | 10.1 / 13.8 cm | 5.0 MB | 15.5 MB |
+| 100 MeV | water | 753k | 213k | 340k | 0.956 | 35.4 | 10.4 | 4.3 / 11.7 | 5.1 MB | 18.1 MB |
+| 200 MeV | water | 638k | 123k | 205k | 0.967 | 35.6 | 7.8 | 3.1 / 7.4 | 3.0 MB | 15.3 MB |
+| 250 MeV | water | 630k | 112k | 188k | 0.968 | 35.6 | 7.4 | 3.0 / 6.2 | 2.7 MB | 15.1 MB |
+| 6 MV | water | 749k | 26k | 156k | 0.776 | 35.1 | 15.1 | 5.0 / 5.1 | 0.6 MB | 18.0 MB |
+| 50 MeV | slabs | 954k | 388k | 596k | 0.955 | 31.6 | 13.2 | 15.3 / 12.9 | 9.3 MB | 22.9 MB |
+| 100 MeV | slabs | 831k | 239k | 393k | 0.950 | 35.4 | 11.0 | 10.9 / 14.0 | 5.7 MB | 20.0 MB |
+| 200 MeV | slabs | 667k | 132k | 234k | 0.958 | 35.6 | 8.3 | 4.3 / 6.4 | 3.2 MB | 16.0 MB |
+| 250 MeV | slabs | 651k | 117k | 211k | 0.959 | 35.6 | 7.9 | 4.7 / 6.5 | 2.8 MB | 15.6 MB |
+
+A VHEE column runs through the whole phantom (z99 at the far face above 100 MeV) and
+keeps 1.1 to 3.9e5 entries after the hard cut, 3 to 15 times a 6 MV beamlet at
+planning statistics. The lung slab widens it by up to 1.9 times at 50 MeV and by 7 %
+at 200 MeV. The hard count is converged in the histories above 3e4 (200 MeV water:
+137k / 124k / 123k / 122k at 1e4 / 3e4 / 1e5 / 3e5), and so is the dose it keeps (0.986
+/ 0.971 / 0.967 / 0.965). The 6 MV beamlet is not: 35k / 65k / 49k / 26k kept, keeping
+0.99 / 0.95 / 0.84 / 0.78 of its dose at 3e4 / 1e5 / 3e5 / 1e6. The untruncated count
+grows without limit (1.0e6 at 3e5 histories): bremsstrahlung photons reach every
+voxel.
+
+**Histories per beamlet.** Median column sigma over the voxels above half the column
+maximum, scaled as 1/sqrt(N) (measured at 1e5 and 3e5, which agree within 5 %), for
+2 % (AGENTS.md section 1):
+
+| | 50 MeV | 100 MeV | 200 MeV | 250 MeV | 6 MV |
+|---|---|---|---|---|---|
+| water | 1.4e5 | 6.3e4 | 4.5e4 | 4.5e4 | 8e5 |
+| slabs | 1.3e5 | 6.3e4 | 4.7e4 | 4.5e4 | 6.3e5 |
+
+A VHEE spot needs 5 to 18 times fewer histories than a 6 MV beamlet. At the
+throughputs of the previous section (1 cm voxels), that is about 25 ms per spot at
+200 MeV and 50 MeV against 20 ms per 6 MV beamlet. The 400-spot plan dose below has a
+forward-run sigma of 0.54 to 0.63 % in the target at 1e5 histories per spot. The same
+plan in 6 MV photons has 1.7 to 2.1 % at 1e6.
+
+**Plan scale, measured.** 400 spots (10 x 10 cm at 5 mm pitch), uniform weights, 1e5
+histories per spot. Matrix size, hard 1e-3: water 2.0 / 2.0 / 1.2 / 1.1 GB, slabs 3.7 /
+2.3 / 1.3 / 1.1 GB at 50 / 100 / 200 / 250 MeV. Stochastic 1e-3 is 1.5 to 1.8 times
+that, and the untruncated matrix 6 to 9 GB. Memory, per process, measured (Warp
+mempool high-water mark, host peak working set) on the 200 MeV water plan:
+
+| call | group | matrix | device peak | host peak |
+|---|---|---|---|---|
+| `run_dij`, hard | auto (400) | 1.18 GB | 26.4 GB | 3.35 GB |
+| `run_dij`, untruncated | auto (400) | 5.98 GB | 31.2 GB | 13.0 GB |
+| `run_dij`, untruncated | 50 | 5.98 GB | 7.4 GB | 13.0 GB |
+| `run_dij_device`, hard | 50 | 1.18 GB | 7.6 GB | 1.1 GB |
+| `run_dij_device`, untruncated | 50 | 5.98 GB | 15.9 GB | 1.1 GB |
+
+So `run_dij` needs twice the matrix on the host (the per-group blocks and their
+concatenation) plus about 1 GB. On the device it needs the dense group maps, which
+the auto size sets to about half the free memory (19.9 GB here), 5.3 GB of resident
+queues and tables at 200 MeV, and one group's block. The device does not limit it: a
+smaller card gets a smaller group. `run_dij_device` keeps every block on the device,
+then concatenates them into a fresh copy, so it peaks at twice the matrix plus the
+resident state. **With the auto group size its dense maps already take half the free
+memory while the blocks accumulate**, so it holds a matrix up to about 19 / 8 / 2 GB
+on a 48 / 24 / 8 GB card (an explicit smaller `beamlet_group_size` lifts that toward
+the concatenation bound). Nothing in the auto size budgets for the growing output:
+past that size the call fails out of memory part-way, after the transport.
+
+**Plan scale, extrapolated** from the measured per-spot hard nnz at 1e5 histories
+(plan means; per-beam matrix in GB; `run_dij_device` fits on 48 / 24 / 8 GB: Y/n;
+`run_dij` fits on any card and needs about twice the matrix in host RAM). The lung
+target is a 5 cm tumour with margin and one spot ring: a 7 cm disc, 154 spots per
+beam at 5 mm.
+
+| plan | 50 MeV water | 200 MeV water | 250 MeV water | 50 MeV slabs | 200 MeV slabs | 6 MV water (1e6) |
+|---|---|---|---|---|---|---|
+| 10 x 10 cm, 1 beam | 2.0 [YYn] | 1.2 [YYY] | 1.1 [YYY] | 3.7 [YYn] | 1.3 [YYY] | 0.23 [YYY] |
+| 10 x 10 cm, 5 beams | 10.0 [Ynn] | 5.9 [YYn] | 5.4 [YYn] | 18.5 [Ynn] | 6.3 [YYn] | 1.2 [YYY] |
+| 10 x 10 cm, 9 beams | 18.1 [Ynn] | 10.6 [Ynn] | 9.7 [Ynn] | 33.4 [nnn] | 11.4 [Ynn] | 2.1 [YYn] |
+| lung, 9 beams | 7.0 [YYn] | 4.1 [YYn] | 3.7 [YYn] | 12.8 [Ynn] | 4.4 [YYn] | 0.8 [YYY] |
+| lung, 16 beams | 12.4 [Ynn] | 7.3 [YYn] | 6.6 [YYn] | 22.8 [nnn] | 7.8 [YYn] | 1.4 [YYY] |
+| lung, 36 beams | 27.8 [nnn] | 16.4 [Ynn] | 14.9 [Ynn] | 51.4 [nnn] | 17.5 [Ynn] | 3.2 [YYn] |
+
+The stochastic mode multiplies these by 1.5 to 1.8, a threshold of 1e-4 by 2.1 to 2.9
+(below), and 2 mm voxels by about (2.5/2)³ = 1.95. A multi-beam VHEE plan at 2 mm
+does not fit an 8 GB card on the device route, and 36-beam plans exceed 48 GB at
+50 MeV. None of these approaches 2^31 entries in a 64-bit offset (`indptr` and
+`indices` are int64 on both routes, so a 51 GB matrix's 2.1e9 entries are safe).
+
+**The int32 limit that was reachable, fixed.** The dense group maps were indexed in
+int32 throughout (deposit offset, fold, finalize, column maximum, truncation sweeps,
+the compaction's int32 write cursors), with no cap on `group * n_voxels`. At 2.07e6
+voxels the 1024 group cap keeps it at 2.12e9, just under 2^31 - 1. At 2 mm over
+30 x 30 x 40 cm (4.5e6 voxels), 478 columns pass it: about 51 GB of dense maps, which
+the auto size takes on a card with more than about 105 GB free (an H200 or B200), and
+which an explicit group of that size reaches anywhere. The engine now caps the group
+as it caps the history block. The cap is bit-inert and pinned in
+`tests/dij/test_warp_dense_index_range.py`.
+
+**Truncation on the 400-spot plan.** Rx is the untruncated mean dose in the target (a
+6 x 6 x 6 cm box at 10-16 cm depth, in the lung slab on the slab phantom). Errors are
+plan-dose differences in % of Rx, as the mean over a region, or as the region's
+relative sum (rel). Normal-tissue regions are bands of untruncated dose outside the
+target. The hard rule against the untruncated sum, at 1e5 histories per spot (6 MV
+at 1e6):
+
+| beam | medium | target mean (max) | D98 | NT 10-50 % Rx (rel) | NT 1-10 % rel | NT 0.1-1 % rel | body rel | NT V5 % |
+|---|---|---|---|---|---|---|---|---|
+| 50 MeV | water | -0.26 (0.62) | -0.26 | -0.43 (-1.8 %) | -18.4 % | -75 % | -3.6 % | -3.7 % |
+| 100 MeV | water | -0.93 (1.45) | -0.91 | -0.96 (-3.9 %) | -26.6 % | -87 % | -4.3 % | -6.2 % |
+| 200 MeV | water | -1.29 (2.01) | -1.06 | -1.12 (-4.4 %) | -25.9 % | -90 % | -3.3 % | -4.3 % |
+| 250 MeV | water | -1.33 (2.03) | -1.20 | -1.10 (-4.5 %) | -25.5 % | -90 % | -3.1 % | -4.6 % |
+| 50 MeV | slabs | -0.15 (0.65) | -0.12 | -0.50 (-2.1 %) | -22.1 % | -77 % | -4.3 % | -6.2 % |
+| 100 MeV | slabs | -1.12 (1.63) | -1.21 | -1.15 (-4.5 %) | -30.5 % | -92 % | -4.9 % | -6.6 % |
+| 200 MeV | slabs | -1.92 (2.70) | -1.75 | -1.32 (-5.3 %) | -32.3 % | -94 % | -4.1 % | -5.5 % |
+| 250 MeV | slabs | -2.11 (3.09) | -1.86 | -1.33 (-5.4 %) | -32.7 % | -95 % | -4.0 % | -5.8 % |
+| 6 MV | water | -11.6 (16.1) | -11.8 | -6.7 (-21.9 %) | -93.9 % | -100 % | -22.1 % | -30 % |
+| 6 MV | slabs | -8.4 (12.8) | -8.5 | -6.1 (-19.5 %) | -89.3 % | -97 % | -19.3 % | -25 % |
+
+Against the histories, 200 MeV, target mean in % of Rx (body rel):
+
+| histories / spot | 1e4 | 3e4 | 1e5 | 3e5 |
+|---|---|---|---|---|
+| water | -0.53 (-1.4 %) | -1.11 (-2.9 %) | -1.29 (-3.3 %) | -1.34 (-3.4 %) |
+| slabs | -0.72 (-1.5 %) | -1.59 (-3.6 %) | -1.92 (-4.1 %) | -2.03 (-4.3 %) |
+| 6 MV water (1e5 / 3e5 / 1e6) | | | -2.4 / -7.6 / -11.6 | |
+
+The hard rule's dependence on the histories transfers to VHEE, but it **saturates by
+about 3e4 histories per spot**: the VHEE column converges fast, so the tail is dropped
+whole well below planning statistics, and the bias is then a fixed property of the
+geometry and energy. That fixed value is 1.1 to 2.1 % of Rx in the target at 100 to
+250 MeV, larger in the lung target than in water, and smaller at 50 MeV (0.15 to
+0.26 %), whose broader spots keep more of the plan inside 1e-3 of their own maxima.
+Normal tissue loses 3 to 5 % of its integral dose and a quarter to a third of the
+dose in the 1-10 % band. An optimizer on this matrix makes up the target deficit with
+the weights, so a forward recalculation of the optimized plan delivers that much more
+in the target and more again in the low-dose bands. The photon comparison on the same
+grid is worse at its planning statistics (-8 to -12 % of Rx in the target at 1e6
+histories per 5 mm beamlet), beyond the 0.983 above half the maximum that section 8
+quotes for a 6 MeV field at 80k histories. The photon default has not been measured
+at 2 % column statistics on a fine grid before this.
+
+The stochastic rule against the untruncated sum, 1e5 histories (6 MV 1e6): every
+region's mean is within 0.006 % of Rx of zero, and (stochastic minus untruncated)
+over the analytic roulette sigma has a mean within 0.002 of zero and a standard
+deviation of 0.998 to 1.002 over the body, in all 26 configurations. Its noise, median sigma over local dose, against the
+forward run's Monte Carlo sigma of the same total histories:
+
+| beam | medium | entries / hard | roulette: target / NT 1-10 % / 0.1-1 % | MC: target / 1-10 % / 0.1-1 % | D98 shift |
+|---|---|---|---|---|---|
+| 50 MeV | water | 1.6 | 0.03 / 2.1 / 14 % | 0.61 / 3.7 / 10.8 % | +0.01 |
+| 200 MeV | water | 1.7 | 0.12 / 4.0 / 28 % | 0.54 / 3.1 / 9.5 % | -0.04 |
+| 250 MeV | water | 1.7 | 0.13 / 4.0 / 29 % | 0.54 / 3.0 / 9.4 % | -0.03 |
+| 50 MeV | slabs | 1.5 | 0.02 / 2.3 / 12 % | 0.63 / 3.7 / 10.1 % | -0.01 |
+| 200 MeV | slabs | 1.8 | 0.15 / 4.8 / 28 % | 0.55 / 3.3 / 10.2 % | -0.03 |
+| 250 MeV | slabs | 1.8 | 0.16 / 5.0 / 30 % | 0.55 / 3.3 / 10.1 % | -0.03 |
+| 6 MV | water | 6.0 | 0.86 / 21 / 39 % | 1.71 / 9.8 / 17.9 % | -0.27 |
+
+In the target the roulette adds under a third of the Monte Carlo sigma, 4 % in
+quadrature. It exceeds the Monte Carlo sigma in the 1-10 % band from 100 MeV up, and
+by up to three times in the 0.1-1 % band, where neither is small.
+
+**Against a forward run** of the same plan (each history picks a spot by weight; same
+analytic air; same total histories; independent seed), the untruncated and the
+stochastic matrices agree in every configuration: VHEE target means within -0.53
+to +0.18 % of Rx (per-voxel noise 0.4 to 2.5 % rms), body within 0.4 %; 6 MV within
+1.5 % of Rx at its larger noise (2.6 to 10 % rms). The hard matrix sits below the forward dose by the amounts above (200 MeV
+slabs, 1e5: target -1.75, body -4.1 %). The forward-over-Dij difference under the
+shipped split of air models (`"transport"` forward) was not measured here.
+
+**Threshold scan** (post hoc on the same untruncated columns, 1e5 histories, hard:
+target mean % of Rx / NT 1-10 % rel / body rel; entries per column; stochastic:
+roulette sigma over local dose in NT 1-10 % / 0.1-1 %):
+
+| threshold | 200 MeV water hard | entries | stoch sigma | 200 MeV slabs hard | 50 MeV slabs hard | 6 MV water (1e6) hard |
+|---|---|---|---|---|---|---|
+| 1e-5 | -0.00 / -0.1 / -0.0 % | 555k | 0.01 / 0.2 % | -0.00 / -0.0 / -0.0 % | -0.00 / -0.0 / -0.0 % | -0.01 / -0.2 / -0.1 % |
+| 3e-5 | -0.01 / -0.3 / -0.1 % | 480k | 0.06 / 0.7 % | -0.00 / -0.3 / -0.1 % | -0.00 / -0.0 / -0.0 % | -0.05 / -1.8 / -0.3 % |
+| 1e-4 | -0.07 / -2.2 / -0.4 % | 345k | 0.31 / 3.3 % | -0.04 / -2.3 / -0.4 % | -0.00 / -0.4 / -0.1 % | -0.40 / -11.6 / -2.2 % |
+| 3e-4 | -0.38 / -9.6 / -1.4 % | 209k | 1.2 / 11 % | -0.37 / -11.8 / -1.6 % | -0.01 / -3.0 / -0.7 % | -2.9 / -55 / -10.8 % |
+| 1e-3 | -1.29 / -25.9 / -3.3 % | 123k | 4.0 / 28 % | -1.92 / -32.3 / -4.1 % | -0.15 / -22.1 / -4.3 % | -11.6 / -94 / -22 % |
+| 3e-3 | -2.99 / -51.5 / -7.0 % | 71k | 10 / 53 % | -5.19 / -59.9 / -8.5 % | -1.48 / -58.1 / -11.3 % | -18.0 / -98 / -26.6 % |
+
+Hard entries per column at 1e-4 against 1e-3: 2.8 (200 MeV water), 3.2 (slabs), 2.9 /
+3.3 (250 MeV), 2.5 / 2.1 (50 MeV), 2.5 / 2.7 (100 MeV). Stochastic at 3e-4 keeps 2.6 to
+3.0 times the hard 1e-3 count at 200 to 250 MeV.
+
+**Do the photon-chosen defaults transfer?** Partly. Neither rule is changed by the
+energy, and the stochastic rule's unbiasedness and its sigma hold exactly. What does
+not transfer is the size of the hard rule's bias at planning statistics: a VHEE plan
+has a fixed 1.1 to 2.1 % target underdose at 100 to 250 MeV (and 3 to 5 % of the
+integral dose), larger than the 1.7 % above half the maximum that the photon record
+quotes at 80k. The memory the threshold saves is the other side: a VHEE matrix is 4 to
+15 times a 6 MV one per beamlet, so the room to lower the threshold is smaller.
+
+**Recommendation, for the maintainer's decision; nothing here was changed.** For
+VHEE plans, the hard rule at 1e-4 brings the target bias to 0.08 % of Rx or less and
+the body to 0.4 %, deterministically and without added noise, at 2.1 to 3.3 times
+the entries (the 400-spot 200 MeV field: 3.3 GB against 1.2 GB). Where that memory is
+not available, the stochastic rule at 3e-4 is unbiased at 2.6 to 3.0 times the
+entries, with roulette noise below the Monte Carlo sigma in the 1-10 % band (1.2 to
+1.5 % against 3 %). The stochastic rule at the shipped 1e-3 is unbiased at 1.5 to
+1.8 times, but its noise in the low-dose bands exceeds the Monte Carlo sigma from
+100 MeV up. If one default must serve photons and electrons, the 6 MV numbers argue
+for the lower threshold more strongly than the VHEE ones. A per-modality default
+would need its own `"auto"`-style rule, which is a design decision too. Two
+`DijResult` storage savings are possible: int32 `indices` while `n_voxels < 2^31`
+saves a sixth, and float32 `sigma` saves another sixth. Both change a public dtype,
+and float32 rounds the stored sigma, so neither is bit-inert; neither was done.
+`run_dij_device` budgeting its own output in the auto group size would remove the
+out-of-memory failure above; it is scheduling only, but it is not done here.
+
 ## Analytic data for the low-Z media, 2026-12-03
 
 Maintainer decision: the analytic source covers air and the ICRP tissues as well as
