@@ -11,6 +11,7 @@ arc and are enforced by projection (``LeafProjection``, as in
 
 from __future__ import annotations
 
+import collections
 import time
 
 import numpy as np
@@ -372,6 +373,48 @@ def segment_weights(plan: SegmentPlan, tips, weights, n_per_segment: int, max_it
     return res.x, res
 
 
+class MovementLog:
+    """Smoothed movement of the iterates: an exponential moving average and its recent change.
+
+    ``EMA_k = (1 - alpha) EMA_(k-1) + alpha x_k`` for the tips and for the weights, started at
+    the DAO's start (``EMA_0 = x_0``); ``alpha = 1 / 25`` by default, a time constant of 25
+    iterations. :meth:`update` appends one row per iteration ``k``:
+    ``(k, rms, max, w_rel, step)``, with ``rms`` and ``max`` the root mean square and the
+    largest absolute entry of ``EMA_k - EMA_(k - window)`` over all tips (mid-plane cm, the unit
+    of the tips), ``w_rel = |EMA_w,k - EMA_w,(k - window)| / |EMA_w,k|`` (Euclidean norms), both
+    NaN while ``k < window``, and ``step`` the rms of the raw tip step ``x_k - x_(k-1)``.
+    Logging only: it reads the iterates and changes nothing.
+    """
+
+    def __init__(self, tips, weights, alpha: float = 1.0 / 25.0, window: int = 50) -> None:
+        self.alpha, self.window = float(alpha), int(window)
+        self.ema_tips = np.array(tips, dtype=np.float64)
+        self.ema_weights = np.array(weights, dtype=np.float64)
+        self._history = collections.deque([(self.ema_tips.copy(), self.ema_weights.copy())],
+                                          maxlen=self.window + 1)  # fmt: skip
+        self._previous = np.array(tips, dtype=np.float64)
+        self.rows: list[tuple[int, float, float, float, float]] = []
+
+    def update(self, k: int, tips, weights) -> tuple[int, float, float, float, float]:
+        """Fold in iterate ``k`` and return (and keep) its row."""
+        a = self.alpha
+        self.ema_tips = (1.0 - a) * self.ema_tips + a * np.asarray(tips, dtype=np.float64)
+        self.ema_weights = (1.0 - a) * self.ema_weights + a * np.asarray(weights, dtype=np.float64)
+        self._history.append((self.ema_tips.copy(), self.ema_weights.copy()))
+        step = float(np.sqrt(np.mean((np.asarray(tips, dtype=np.float64) - self._previous) ** 2)))
+        self._previous = np.array(tips, dtype=np.float64)
+        rms = big = w_rel = float("nan")
+        if len(self._history) == self.window + 1:
+            old_tips, old_weights = self._history[0]
+            d = self.ema_tips - old_tips
+            rms, big = float(np.sqrt(np.mean(d**2))), float(np.max(np.abs(d)))
+            w_rel = float(np.linalg.norm(self.ema_weights - old_weights)
+                          / np.linalg.norm(self.ema_weights))  # fmt: skip
+        row = (int(k), rms, big, w_rel, step)
+        self.rows.append(row)
+        return row
+
+
 def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              projection, log_every: int = 10, keep_best: bool = False,
              weight_lr: float = 0.05, weight_hold: int = 0, max_iterations: int | None = None,
@@ -379,7 +422,8 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
              secant: list | None = None, stationary: dict | None = None,
              dose_average: float | None = None, dose_filter=None,
              dose_steps: dict | None = None, device: bool = False,
-             rate=None, split=None):  # fmt: skip
+             rate=None, split=None, movement: MovementLog | None = None,
+             snapshot=None, snapshot_every: int = 0, weight_follows_lr: bool = False):  # fmt: skip
     """Projected Adam on tips (mid-plane cm) and weights for ``budget`` seconds.
 
     Step ``lr`` on the tips (mid-plane cm; a constant or ``lr(k)``) and ``weight_lr``
@@ -455,6 +499,13 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
     the remainder afresh, and the device loop reads the doses from it. Needs ``device``;
     excludes ``dose_steps``, ``search``, ``dose_average`` and ``dose_filter``. The forward
     count of ``schedule`` then sets only the edge histories (and the log).
+
+    ``movement`` (a :class:`MovementLog`) is updated with every iterate; ``snapshot``, a
+    callable ``snapshot(k, tips, weights, movement)``, is called after every
+    ``snapshot_every``-th iteration with the iterate and the movement log (to save
+    intermediate plans). ``weight_follows_lr`` scales the weight step by ``lr(k) / lr(1)``
+    when ``lr`` is a schedule (``warm_lr``), so both blocks follow the same relative decay.
+    All three only read the iterates; off (the defaults) the loop is unchanged.
     """
     if split is not None and (not device or dose_steps is not None or search is not None
                               or dose_average is not None or dose_filter is not None):  # fmt: skip
@@ -578,7 +629,8 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
             v += (1 - beta2) * g * g
         metric = np.sqrt(v_t / (1 - beta2**k)) + eps
         step = (lr(k) if callable(lr) else lr) * scale * decay["tips"]
-        step_w = (weight_lr * scale * decay["weights"] * (m_w / (1 - beta1**k))
+        w_lr = weight_lr * lr(k) / lr(1) if weight_follows_lr and callable(lr) else weight_lr
+        step_w = (w_lr * scale * decay["weights"] * (m_w / (1 - beta1**k))
                   / (np.sqrt(v_w / (1 - beta2**k)) + eps))  # fmt: skip
         new_weights = weights if k <= weight_hold else np.maximum(weights * (1.0 - step_w), 0.0)
         if rate is not None:  # the tips' caps follow the weights they will be delivered with
@@ -608,6 +660,10 @@ def optimize(plan: SegmentPlan, tips, weights, budget: float, schedule, lr,
                 scale = min(scale * search["grow"], search["max_scale"])
             else:
                 scale *= fraction if fraction > 0.0 else search["shrink"]
+        if movement is not None:
+            movement.update(k, tips, weights)
+        if snapshot is not None and snapshot_every > 0 and k % snapshot_every == 0:
+            snapshot(k, tips.copy(), weights.copy(), movement)
         if average is not None:
             average[0] += tips
             average[1] += weights

@@ -53,6 +53,7 @@ from case import (
 )
 from plan import (
     LeafProjection,
+    MovementLog,
     NormTest,
     SegmentPlan,
     histories,
@@ -270,6 +271,26 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
     if args.dose_model == "split":
         split, record = split_model(ctx, args, plan)
         split_record = {"dose_model": "split", **record}
+    movement = MovementLog(tips, weights) if args.movement_log or args.snapshot_every else None
+    snapshot = None
+    if args.snapshot_every:
+        stem = out or name
+        prefix, found, seed_part = stem.rpartition("_s")
+
+        def snapshot(k, snap_tips, snap_weights, log_now):
+            """Save iterate ``k`` as a plan ``<prefix>it<k>_s<seed>``, its EMA in the same file."""
+            snap = f"{prefix}it{k:04d}_s{seed_part}" if found else f"{stem}_it{k:04d}"
+            RESULTS.mkdir(parents=True, exist_ok=True)
+            with open(RESULTS / f"{snap}.json", "w") as f:
+                json.dump({"snapshot_of": stem, "iterations": k, "kind": "last iterate",
+                           "ema_alpha": log_now.alpha, "start_from": extra.get("start_from", "")},
+                          f, indent=1)  # fmt: skip
+            np.savez_compressed(
+                RESULTS / f"{snap}.npz", angles=angles, start_tips=tips, start_weights=weights,
+                final_tips=snap_tips, final_weights=snap_weights,
+                ema_tips=log_now.ema_tips, ema_weights=log_now.ema_weights,
+            )  # fmt: skip
+
     final_tips, final_weights, log = optimize(
         plan, tips, weights, args.budget, schedule, lr, projection, weight_lr=args.weight_lr,
         weight_hold=args.weight_hold, max_iterations=args.iterations, search=search,
@@ -277,8 +298,16 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         dose_filter=dose_filter,
         dose_steps=None if args.dose_steps is None else {"histories": args.dose_steps,
                                                          "refresh": args.dose_refresh},
-        device=args.device_loop, rate=rate, split=split,
+        device=args.device_loop, rate=rate, split=split, movement=movement,
+        snapshot=snapshot, snapshot_every=args.snapshot_every,
+        weight_follows_lr=args.weight_lr_follows,
     )  # fmt: skip
+    movement_record = {}  # only when asked for, so a default run's summary stays as it was
+    if movement is not None:
+        movement_record = {"movement_alpha": movement.alpha, "movement_window": movement.window,
+                           "snapshot_every": args.snapshot_every}  # fmt: skip
+    if args.weight_lr_follows:
+        movement_record["weight_lr_follows"] = True
     split_log = np.zeros((0, 4), dtype=np.int64)
     if split is not None:  # per iteration: switched columns, pieces, engine calls, histories
         split_log = np.asarray(split.log, dtype=np.int64)
@@ -335,7 +364,8 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
                "jaw_travel_iso": jaw_travel(machine, final_tips), **rate_record(rate),
                "averaged_from": int(events[events[:, 1] == 1, 0].min())
                if (events[:, 1] == 1).any() else None,
-               **split_record, **collimator_record(), **objective_record(), **extra}  # fmt: skip
+               **split_record, **movement_record, **collimator_record(), **objective_record(),
+               **extra}  # fmt: skip
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = out or name
     with open(RESULTS / f"{out}.json", "w") as f:
@@ -346,6 +376,7 @@ def run_dao(ctx, args, name, angles, tips, weights, projection, extra, out=None,
         start_dose=start_dose.astype(np.float32), final_dose=final_dose.astype(np.float32),
         fmo_dose=fmo_dose.astype(np.float32), search=np.asarray(trace), secant=secant,
         events=events, **({"split_log": split_log} if len(split_log) else {}),
+        **({"movement": np.asarray(movement.rows)} if movement is not None else {}),
     )  # fmt: skip
     if summary["averaged_from"] is not None:  # the last iterate too, for comparison
         last_tips, last_weights = stationary["last"]
@@ -688,6 +719,12 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--weight-lr", type=float, default=0.05,
                         help="relative Adam step on the segment weights")  # fmt: skip
+    parser.add_argument("--weight-lr-follows", action="store_true",
+                        help="MC DAO: weight step times lr(k) / lr(1)")  # fmt: skip
+    parser.add_argument("--movement-log", action="store_true",
+                        help="MC DAO: log the iterates' smoothed movement")  # fmt: skip
+    parser.add_argument("--snapshot-every", type=int, default=0,
+                        help="MC DAO: save the iterate and its EMA every this many")  # fmt: skip
     parser.add_argument(
         "--dao-histories",
         type=int,
