@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -444,6 +443,183 @@ def _auto_group_size(
     budget = max(0, free_bytes - queue_bytes) * _GROUP_MEMORY_FRACTION
     sized = int(budget) // per_beamlet
     return max(1, min(sized, n_beamlets, _GROUP_SIZE_CAP))
+
+
+_DIJ_ENTRY_BYTES = 24
+"""Device bytes per stored Dij entry: int64 row index, float64 dose, float64 sigma."""
+
+_DEVICE_OUTPUT_FRACTION = 0.9
+"""Fraction of the memory free at the start of a device-resident Dij's group loop
+that :class:`_DeviceOutputPlan` may fill; the rest absorbs the per-group transients
+(compaction offsets, uploads) and the allocator's granularity."""
+
+
+class _DeviceOutputPlan:
+    """The memory plan of a Dij whose blocks stay on the device (``run_dij_device``).
+
+    The auto group size budgets the dense group maps and the queues; on the device
+    path the matrix itself accumulates beside them, one compacted block per group,
+    and is then concatenated. This plan books that output. ``room`` is
+    :data:`_DEVICE_OUTPUT_FRACTION` of the memory free once the dense maps are
+    allocated, plus the dense maps themselves: they are released before the
+    concatenation, and a smaller group gives part of them back. With ``nnz``
+    entries the run needs ``dense + 24 * nnz`` while the blocks accumulate and
+    ``32 * nnz`` for the concatenation, which builds the matrix one 8-byte field at
+    a time and frees each block's field once copied (a single block is handed over
+    without one).
+
+    After each group, :meth:`admit` books its block before it is allocated (exact:
+    the entry count is known), and :meth:`next_group` projects the matrix from the
+    mean entries per column so far. If the dense maps no longer fit beside the
+    projection, an auto-sized group shrinks to the largest that does (group size is
+    bit-inert); otherwise, or if the concatenation cannot fit, it raises a
+    ``MemoryError`` before the next group's transport. Scheduling only: the plan
+    changes no stored value.
+    """
+
+    def __init__(
+        self,
+        *,
+        device: str,
+        free: int,
+        dense_per_beamlet: int,
+        group: int,
+        n_beamlets: int,
+        shrinkable: bool,
+    ) -> None:
+        self.device = device
+        self.free = free
+        self.dense_per_beamlet = dense_per_beamlet
+        self.group = group
+        self.n_beamlets = n_beamlets
+        self.shrinkable = shrinkable
+        self.dense = dense_per_beamlet * group  # the maps allocated when free was read
+        self.room = int(free * _DEVICE_OUTPUT_FRACTION) + self.dense
+        self.nnz = 0
+        self.columns = 0
+        self.blocks = 0
+
+    def admit(self, group: int, nnz: int) -> None:
+        """Book a finished group's block of ``nnz`` entries, or raise if it cannot fit."""
+        need = self.dense_per_beamlet * self.group + _DIJ_ENTRY_BYTES * (self.nnz + nnz)
+        if need > self.room:
+            done = self.columns + group
+            projected = self._project(self.nnz + nnz, done)
+            raise self._error(projected, need, done, fit=None)
+        self.nnz += nnz
+        self.columns += group
+        self.blocks += 1
+
+    def next_group(self) -> int:
+        """Return the group size for the remaining columns, or raise ``MemoryError``."""
+        remaining = self.n_beamlets - self.columns
+        if remaining == 0 and self.blocks == 1:
+            return self.group  # handed over whole, and already admitted
+        projected = self._project(self.nnz, self.columns)
+        concat = (_DIJ_ENTRY_BYTES + 8) * projected
+        if concat > self.room:
+            raise self._error(projected, concat, self.columns, fit=None)
+        if remaining == 0:
+            return self.group
+        fit = (self.room - _DIJ_ENTRY_BYTES * projected) // self.dense_per_beamlet
+        if fit >= self.group:
+            return self.group
+        if fit >= 1 and self.shrinkable:
+            logger.info(
+                "run_dij_device: beamlet group %d -> %d so the dense maps fit beside a "
+                "projected %.3g GB matrix on %s",
+                self.group,
+                fit,
+                _DIJ_ENTRY_BYTES * projected / 1e9,
+                self.device,
+            )
+            self.group = fit
+            return fit
+        need = self.dense_per_beamlet * self.group + _DIJ_ENTRY_BYTES * projected
+        raise self._error(projected, need, self.columns, fit=fit if fit >= 1 else None)
+
+    def _project(self, nnz: int, columns: int) -> int:
+        """Entries of the whole matrix, at the mean count of the columns so far."""
+        rest = self.n_beamlets - columns
+        return nnz + -(-nnz * rest // max(columns, 1))
+
+    def _error(self, projected: int, need: int, columns: int, fit: int | None) -> MemoryError:
+        per_call = self.room * self.n_beamlets // max((_DIJ_ENTRY_BYTES + 8) * projected, 1)
+        remaining = self.n_beamlets - columns
+        stopped = (
+            f" Stopped before transporting the remaining {remaining} beamlets." if remaining else ""
+        )
+        explicit = (
+            f" an explicit beamlet_group_size={fit} or less (None sizes it to fit),"
+            if fit is not None
+            else ""
+        )
+        return MemoryError(
+            f"run_dij_device cannot keep this Dij on {self.device}: after {columns} of "
+            f"{self.n_beamlets} beamlets it is projected at "
+            f"{_gb(_DIJ_ENTRY_BYTES * projected)} GB ({projected} entries of "
+            f"{_DIJ_ENTRY_BYTES} bytes), and holding and concatenating it on the device "
+            f"needs {_gb(need)} GB; it may use {_gb(self.room)} GB "
+            f"({_DEVICE_OUTPUT_FRACTION:.0%} of the {self.free / 1e9:.2f} GB free once the "
+            f"transport state was allocated, plus the {_gb(self.dense)} GB of dense group "
+            f"maps it can release)."
+            f"{stopped} Use run_dij, which assembles the matrix in host memory,{explicit} "
+            f"a coarser scoring_grid, or fewer beamlets per call (about "
+            f"{max(per_call, 1)} fit)."
+        )
+
+
+def _gb(n_bytes: int) -> str:
+    """Bytes as GB for a message: two decimals, or two significant digits below 0.1."""
+    value = n_bytes / 1e9
+    return f"{value:.2f}" if value >= 0.1 else f"{value:.2g}"
+
+
+def _dij_dense_maps(workspaces: list, lanes: int, max_group: int, n_voxels: int, device: str):
+    """Allocate a Dij shard's dense group maps for groups of up to ``max_group`` columns.
+
+    Returns ``(lane_resources, s1, s2, n_chunks, voxel_chunk, col_max, chunk_counts)``:
+    each lane's int64 quanta map (as the lane's resources), the two float64 running
+    sums, the truncation tiling and its per-column maximum and per-chunk counts.
+
+    Truncation runs one thread per (column, chunk) rather than one per column; the
+    layout is scheduling only and the output is independent of it. Sized from the
+    widest group and this device's SM count, so the launch fills the card: the chunk
+    count a group needs falls as the group widens. A trailing short group reuses this
+    layout — it launches proportionally fewer threads for proportionally less work,
+    at unchanged per-thread cost.
+    """
+    lane_resources = [
+        ws.lane(wp.zeros(max_group * n_voxels, dtype=wp.int64, device=device), lanes > 1)
+        for ws in workspaces
+    ]
+    s1 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
+    s2 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
+    n_chunks, voxel_chunk = kernels.truncation_chunk_layout(
+        n_voxels, max_group, int(getattr(wp.get_device(device), "sm_count", 0) or 0)
+    )
+    col_max = wp.zeros(max_group, dtype=wp.float64, device=device)
+    chunk_counts = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
+    return lane_resources, s1, s2, n_chunks, voxel_chunk, col_max, chunk_counts
+
+
+def _concatenate_field(blocks: list[list], field: int, nnz: int, dtype, device: str):
+    """Concatenate one field of the per-group device blocks, releasing each as copied.
+
+    ``blocks`` holds each group's ``[indices, dose, sigma]`` in column order; the
+    copied entry is set to ``None``, so a block's field is freed as soon as it is in
+    the result and the next field's result can reuse its memory.
+    """
+    out = wp.empty(nnz, dtype=dtype, device=device)
+    offset = 0
+    for block in blocks:
+        src, block[field] = block[field], None
+        n = int(src.shape[0])
+        if n:
+            wp.copy(out, src, dest_offset=offset, count=n)
+        offset += n
+        del src
+    return out
 
 
 def _index_safe_group_size(group: int, per_batch: int) -> int:
@@ -2265,12 +2441,13 @@ class WarpEngine:
         without truncation, correlated and independent, on ``cpu`` and ``cuda``).
         Only the end differs: each beamlet group's truncated, compacted CSC block
         stays in the device buffers the compaction kernel wrote, and the groups are
-        concatenated there (one preallocation once the total entry count is known,
-        one ``wp.copy`` per group and array; a single group is handed over without
-        a copy). Nothing beyond what ``run_dij`` already reads back crosses to the
-        host — the per-group, per-chunk entry counts that size the compaction — and
-        there is no host assembly. The engine synchronizes the device once before
-        returning, so the arrays are complete on any stream.
+        concatenated there, one array at a time (a preallocation once the total
+        entry count is known, one ``wp.copy`` per group, each group's array released
+        once copied; a single group is handed over without a copy). Nothing beyond
+        what ``run_dij`` already reads back crosses to the host — the per-group,
+        per-chunk entry counts that size the compaction — and there is no host
+        assembly. The engine synchronizes the device once before returning, so the
+        arrays are complete on any stream.
 
         This is for a consumer that keeps the dose matrix on the same device (an
         optimizer recomputing the Dij every iteration), for which the readback and
@@ -2297,6 +2474,27 @@ class WarpEngine:
             ``sigma`` (``wp.float64``) on the computing device, plus the metadata,
             energy books and provenance a :class:`~pyradmc.scoring.dij.DijResult`
             carries.
+
+        Raises
+        ------
+        MemoryError
+            When the matrix cannot be held on the device. Unlike :meth:`run_dij`,
+            which reads each group's block back, this method keeps the whole matrix
+            on the device: 24 bytes an entry (int64 index, float64 dose and sigma)
+            beside the dense group maps while the groups accumulate, and 32 bytes an
+            entry while they are concatenated. After each group it books that output
+            against the memory free once the transport state was allocated,
+            projecting the matrix from the entries per column so far. If the dense
+            maps no longer fit beside it, an auto-sized ``beamlet_group_size``
+            shrinks for the groups still to come (bit-inert, like every grouping);
+            an explicit one is kept. If the matrix still cannot fit, the call raises
+            before transporting the next group, naming the projected size and the
+            memory, instead of failing out of memory part-way. The remedies are
+            :meth:`run_dij` (the matrix in host memory), a coarser
+            ``scoring_grid``, or fewer beamlets per call. On a device that does not
+            report its free memory (cpu) nothing is booked. The projection is a mean
+            over the columns so far; a run whose later columns are much fuller
+            raises when their block is reached, still before allocating it.
         """
         truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if devices is not None:
@@ -2342,20 +2540,14 @@ class WarpEngine:
         if len(run.group_starts) == 1:
             _, indices, dose, sigma = run.blocks.pop(run.group_starts[0])
         else:
-            indices = wp.empty(nnz, dtype=wp.int64, device=device)
-            dose = wp.empty(nnz, dtype=wp.float64, device=device)
-            sigma = wp.empty(nnz, dtype=wp.float64, device=device)
-            offset = 0
-            for gs in run.group_starts:
-                # Popped, so each group's buffers are released once copied: the
-                # peak is the assembled matrix plus the blocks not yet copied.
-                _, b_indices, b_dose, b_sigma = run.blocks.pop(gs)
-                n = int(b_indices.shape[0])
-                if n:
-                    wp.copy(indices, b_indices, dest_offset=offset, count=n)
-                    wp.copy(dose, b_dose, dest_offset=offset, count=n)
-                    wp.copy(sigma, b_sigma, dest_offset=offset, count=n)
-                offset += n
+            # One field at a time, each block's field released once copied: the
+            # peak is the matrix plus one 8-byte field (32 bytes an entry), where
+            # building all three before releasing any held two matrices.
+            fields = [list(run.blocks.pop(gs)[1:]) for gs in run.group_starts]
+            indices, dose, sigma = (
+                _concatenate_field(fields, i, nnz, dtype, device)
+                for i, dtype in enumerate((wp.int64, wp.float64, wp.float64))
+            )
         indptr = wp.array(indptr_host, dtype=wp.int64, device=device)
         wp.synchronize_device(device)
         return DeviceDijResult(
@@ -2490,6 +2682,9 @@ class WarpEngine:
         if not device_list:
             raise ValueError("devices must name at least one device")
 
+        # Only an auto-sized group may shrink to fit a device-resident matrix
+        # (_DeviceOutputPlan); an explicit one is used as given, bar the index caps.
+        group_size_auto = beamlet_group_size is None
         if beamlet_group_size is None:
             # One shared size for every device: group_starts partitions the beamlet
             # axis once, so a multi-device set takes the tightest device's fit. The
@@ -2551,13 +2746,20 @@ class WarpEngine:
         # to run, each column still bit-equal to a whole run of its computing device
         # — pass a single device where strict run-to-run reproducibility on mixed
         # hardware matters. The energy books are exact integer quanta either way.
-        group_starts = list(range(0, n_beamlets, beamlet_group_size))
-        pending = deque(group_starts)
-        pending_lock = threading.Lock()
+        # The queue is a cursor over the beamlet axis and a pull names its size: a
+        # shard pulls ``beamlet_group_size`` columns (the last group may be short),
+        # except that a device-resident Dij may shrink its later groups to fit
+        # (_DeviceOutputPlan). Bit-inert either way: every column is computed whole.
+        cursor = 0
+        cursor_lock = threading.Lock()
 
-        def _next_group() -> int | None:
-            with pending_lock:
-                return pending.popleft() if pending else None
+        def _next_group(size: int) -> tuple[int, int] | None:
+            nonlocal cursor
+            with cursor_lock:
+                if cursor >= n_beamlets:
+                    return None
+                start, cursor = cursor, min(cursor + size, n_beamlets)
+                return start, cursor - start
 
         provenance = self._provenance(
             seed,
@@ -2594,6 +2796,7 @@ class WarpEngine:
             emitter=emitter,
             device_blocks=device_blocks,
             truncation_mode=truncation_mode,
+            group_size_auto=group_size_auto,
         )
         # Kernel modules are loaded up front whenever any host thread beyond this
         # one will launch (device workers or batch lanes): warp's module loading is
@@ -2647,9 +2850,10 @@ class WarpEngine:
             emitted_energy = n_beamlets * n_histories_per_beamlet * source.max_energy
         elif emitted_quanta:
             emitted_energy = float(emitted_quanta) * ENERGY_QUANTUM_MEV
+        blocks = {gs: block for r in shard_results for gs, block in r.blocks.items()}
         return _DijRun(
-            blocks={gs: block for r in shard_results for gs, block in r.blocks.items()},
-            group_starts=group_starts,
+            blocks=blocks,
+            group_starts=sorted(blocks),
             devices=device_list,
             grid_shape=scoring.shape,
             provenance=provenance,
@@ -2662,7 +2866,7 @@ class WarpEngine:
     def _run_dij_shard(
         self,
         device: str,
-        next_group: Callable[[], int | None],
+        next_group: Callable[[int], tuple[int, int] | None],
         *,
         source,
         n_histories_per_beamlet: int,
@@ -2686,6 +2890,7 @@ class WarpEngine:
         emitter: ProgressEmitter,
         device_blocks: bool = False,
         truncation_mode: TruncationMode = "hard",
+        group_size_auto: bool = False,
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -2695,7 +2900,11 @@ class WarpEngine:
         keyed by group start, plus its energy books in exact quanta for the caller
         to merge in a device-order-independent way. ``device_blocks`` leaves each
         block's indices/dose/sigma on the device (``run_dij_device``); the
-        computation is the same either way, only the final copy differs.
+        computation is the same either way, only the final copy differs. On a
+        device that reports its free memory, ``device_blocks`` also books the
+        accumulating output (:class:`_DeviceOutputPlan`): later groups shrink when
+        ``group_size_auto``, or the shard raises ``MemoryError`` before transporting
+        a group the matrix cannot hold.
 
         ``concurrent_batches`` > 1 transports that many batches of the current group
         concurrently, each lane on its own CUDA stream with its own queues, RNG
@@ -2772,10 +2981,9 @@ class WarpEngine:
         # their size is budgeted from free memory at the call, and parking up to half
         # the card between calls would starve whatever runs next.
         workspaces = self._acquire_workspaces(device, lanes, max_capacity, sizing.factor)
-        lane_resources = [
-            ws.lane(wp.zeros(max_group * n_voxels, dtype=wp.int64, device=device), lanes > 1)
-            for ws in workspaces
-        ]
+        (lane_resources, s1, s2, n_chunks, voxel_chunk, col_max_dev, chunk_counts_dev) = (
+            _dij_dense_maps(workspaces, lanes, max_group, n_voxels, device)
+        )
         counters = workspaces[0]
         fold_stream = counters.fold_stream() if lanes > 1 else None
         counters.clear_books()
@@ -2786,20 +2994,7 @@ class WarpEngine:
         emitted_counter = None
         if beamlet_generator is not None or use_spectral or use_segments:
             emitted_counter = counters.book("emitted")
-        s1 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
-        s2 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
         total_q = counters.book("total_q")
-        # Truncation runs one thread per (column, chunk) rather than one per column;
-        # the layout is scheduling only and the output is independent of it. Sized
-        # from the widest group and this device's SM count, so the launch fills the
-        # card: the chunk count a group needs falls as the group widens. A trailing
-        # short group reuses this layout — it launches proportionally fewer threads
-        # for proportionally less work, at unchanged per-thread cost.
-        n_chunks, voxel_chunk = kernels.truncation_chunk_layout(
-            n_voxels, max_group, int(getattr(wp.get_device(device), "sm_count", 0) or 0)
-        )
-        col_max_dev = wp.zeros(max_group, dtype=wp.float64, device=device)
-        chunk_counts_dev = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
         stochastic = truncation_mode == "stochastic"
         # The roulette's own stream (DIJ_ROULETTE_SALT), as on the host assembler.
         roulette_seed = seed ^ DIJ_ROULETTE_SALT
@@ -2844,8 +3039,25 @@ class WarpEngine:
             device=device,
         )
 
-        while (group_start := next_group()) is not None:
-            group = min(beamlet_group_size, n_beamlets - group_start)
+        # A device-resident Dij books its output against the memory left once the
+        # transport state above is allocated (synchronized first, so the allocator
+        # has returned what earlier work freed). Unknown free memory (cpu): no plan.
+        output_plan = None
+        if device_blocks:
+            wp.synchronize_device(device)
+            free = _device_free_bytes(device)
+            if free > 0:
+                output_plan = _DeviceOutputPlan(
+                    device=device,
+                    free=free,
+                    dense_per_beamlet=(8 * lanes + 16) * n_voxels,
+                    group=max_group,
+                    n_beamlets=n_beamlets,
+                    shrinkable=group_size_auto,
+                )
+
+        while (pulled := next_group(beamlet_group_size)) is not None:
+            group_start, group = pulled
             block_histories = group * per_batch  # one batch's block
             chunk = min(shard_chunk, block_histories)
             # The per-group upload for whichever in-kernel route is active: analytic
@@ -3010,6 +3222,8 @@ class WarpEngine:
             np.cumsum(per_chunk[:, :-1], axis=1, out=within_column[:, 1:])  # ... and within one
             chunk_base = (column_base[:, None] + within_column).reshape(-1).astype(np.int32)
             nnz = int(counts.sum())
+            if output_plan is not None:
+                output_plan.admit(group, nnz)  # raises before allocating a block that cannot fit
             out_indices = wp.zeros(nnz, dtype=wp.int64, device=device)
             out_dose = wp.zeros(nnz, dtype=wp.float64, device=device)
             out_sigma = wp.zeros(nnz, dtype=wp.float64, device=device)
@@ -3080,6 +3294,28 @@ class WarpEngine:
             # the last sync is the per-chunk counts readback, so the tick lands with
             # only the (small) compaction launch still in flight.
             emitter.tick(group * n_histories_per_beamlet)
+
+            if output_plan is not None:
+                # Before the next pull: shrink the groups still to come, or raise
+                # before transporting one the matrix cannot hold.
+                planned = output_plan.next_group()
+                if planned < max_group:
+                    beamlet_group_size = max_group = planned
+                    # Release the wider maps, every alias included, before allocating
+                    # the narrower ones: the plan counted them as given back.
+                    fold_args.update(s1=None, s2=None)
+                    lane_resources = res = s1 = s2 = mean_dev = sigma_dev = None
+                    col_max_dev = chunk_counts_dev = None
+                    (
+                        lane_resources,
+                        s1,
+                        s2,
+                        n_chunks,
+                        voxel_chunk,
+                        col_max_dev,
+                        chunk_counts_dev,
+                    ) = _dij_dense_maps(workspaces, lanes, max_group, n_voxels, device)
+                    fold_args.update(s1=s1, s2=s2)
 
         shard.deposited_quanta = deposited_quanta
         shard.escaped_quanta = escaped_quanta
