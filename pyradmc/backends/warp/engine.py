@@ -37,7 +37,7 @@ import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import warp as wp
@@ -859,6 +859,162 @@ class _DrainState:
         self.last_rounds: dict[str, int] = {}
 
 
+class _HostAhead:
+    """Host pre-sampling one chunk ahead of the device.
+
+    The pre-sampled route used to sample chunk ``k + 1`` only after chunk ``k``'s
+    drain had come back, so the device idled while the host sampled: 23 to 64 % of
+    a VHEE spot run's wall time (docs/decisions.md, 2026-12-04). :meth:`fetch`
+    samples the next chunk while the current one drains (the drain's
+    ``while_draining`` hook), and :meth:`take` hands it over. Bit-inert: a chunk's
+    columns are a pure function of ``(seed, offset, n)``, the source is called for
+    the same chunks in the same order on the same thread, and only *when* changes.
+    An error in the early call is kept and raised where the call used to be.
+    """
+
+    def __init__(self, sample: Callable[[int, int], Any]) -> None:
+        self._sample = sample
+        self._key: tuple[int, int] | None = None
+        self._value: Any = None
+        self._error: BaseException | None = None
+
+    def fetch(self, offset: int, n: int) -> None:
+        """Sample ``n`` histories at ``offset`` now, for a later :meth:`take`."""
+        self._key = (offset, n)
+        try:
+            self._value, self._error = self._sample(offset, n), None
+        except Exception as exc:  # re-raised by take(), where the call used to be
+            self._value, self._error = None, exc
+
+    def take(self, offset: int, n: int) -> Any:
+        """Return the columns for ``(offset, n)``: the fetched ones, else sampled now."""
+        if self._key != (offset, n):
+            self._key, self._value, self._error = None, None, None
+            return self._sample(offset, n)
+        value, error = self._value, self._error
+        self._key, self._value, self._error = None, None, None
+        if error is not None:
+            raise error
+        return value
+
+
+def _join_pieces(
+    pieces: list[tuple[dict, np.ndarray, np.ndarray, np.ndarray]], columns: tuple[str, ...]
+) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+    """Concatenate per-beamlet slices into one chunk's ``(columns, kinds, keys, tags)``."""
+    if len(pieces) == 1:
+        return pieces[0]
+    return (
+        {name: np.concatenate([p[0][name] for p in pieces]) for name in columns},
+        np.concatenate([p[1] for p in pieces]),
+        np.concatenate([p[2] for p in pieces]),
+        np.concatenate([p[3] for p in pieces]),
+    )
+
+
+_UPLOAD_FLOATS = ("energy", "x", "y", "z", "ux", "uy", "uz", "weight")
+"""The float columns of a pre-sampled record the queues are seeded from."""
+
+
+def _balanced_chunk(total: int, chunk: int) -> int:
+    """Chunk size that cuts ``total`` into the fewest pieces of at most ``chunk``, evenly.
+
+    Scheduling only (bit-inert). The pre-sampled route overlaps sampling one chunk
+    with draining the one before; a ragged split (a full chunk, then a sliver)
+    would leave the sliver's short drain to hide the next full chunk's sampling.
+    """
+    parts = -(-total // max(1, chunk))
+    return -(-total // max(1, parts))
+
+
+class _PresampledPlan:
+    """One Dij group's pre-sampled primaries, cut into chunks across its beamlets.
+
+    Chunk ``k`` of batch ``b`` holds histories ``[k * size, (k + 1) * size)`` of the
+    batch's block, in beamlet order (beamlet ``local``, history ``i`` at
+    ``local * per_batch + i``), so a chunk may span beamlets. Each beamlet batch is
+    sampled once, when the first chunk that needs it is built, and its emitted
+    energy added to its batch's sum in beamlet order. :meth:`ahead_of` is the
+    drain hook that builds the next chunk, crossing into batch ``b + 1`` when the
+    caller runs batches ``0 .. batches_in_order - 1`` in order with this plan.
+    """
+
+    def __init__(
+        self,
+        source,
+        seed: int,
+        group_start: int,
+        group: int,
+        n_per: int,
+        per_batch: int,
+        correlated: bool,
+        chunk: int,
+        batches_in_order: int,
+    ) -> None:
+        self._source = source
+        self._seed = seed
+        self._group_start = group_start
+        self._n_per = n_per
+        self._per_batch = per_batch
+        self._correlated = correlated
+        self._total = group * per_batch
+        self._size = _balanced_chunk(self._total, chunk)
+        self.n_chunks = -(-self._total // self._size)
+        self._batches = batches_in_order
+        self.emitted: dict[int, float] = {}
+        self._cached: tuple | None = None
+        self._ahead = _HostAhead(self._build)
+
+    def take(self, batch: int, k: int) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+        """Return chunk ``k`` of ``batch``: ``(columns, particle_type, keys, tags)``."""
+        return self._ahead.take(batch, k)
+
+    def ahead_of(self, batch: int, k: int) -> Callable[[], None] | None:
+        """Return the drain hook of chunk ``k`` of ``batch``, which builds the next chunk."""
+        if k + 1 < self.n_chunks:
+            nxt = (batch, k + 1)
+        elif batch + 1 < self._batches:
+            nxt = (batch + 1, 0)
+        else:
+            return None
+        return lambda: self._ahead.fetch(*nxt)
+
+    def _beamlet(self, batch: int, local: int) -> tuple:
+        cached = self._cached
+        if cached is not None and cached[0] == batch and cached[1] == local:
+            return cached[2:]
+        beamlet = self._group_start + local
+        per = self._per_batch
+        offset = (0 if self._correlated else beamlet * self._n_per) + batch * per
+        cols = self._source.sample_beamlet_batch(self._seed, offset, per, beamlet)
+        pt = cols["particle_type"]
+        # A source positron brings 2 m_e c^2 of rest mass (see the run path).
+        latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
+        self.emitted[batch] = self.emitted.get(batch, 0.0) + float(
+            np.sum(cols["weight"].astype(np.float64) * (cols["energy"].astype(np.float64) + latent))
+        )
+        key = (offset + np.arange(per, dtype=np.int64)).astype(np.int32)
+        tag = np.full(per, local, dtype=np.int32)
+        self._cached = (batch, local, cols, pt, key, tag)
+        return cols, pt, key, tag
+
+    def _build(self, batch: int, k: int) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+        start = k * self._size
+        end = min(start + self._size, self._total)
+        pieces = []
+        t = start
+        while t < end:
+            local, i0 = divmod(t, self._per_batch)
+            i1 = min(self._per_batch, i0 + end - t)
+            cols, pt, key, tag = self._beamlet(batch, local)
+            sub = slice(i0, i1)
+            pieces.append(
+                ({name: cols[name][sub] for name in _UPLOAD_FLOATS}, pt[sub], key[sub], tag[sub])
+            )
+            t += i1 - i0
+        return _join_pieces(pieces, _UPLOAD_FLOATS)
+
+
 def _queue_count(q: Queue, stream=None, staging=None) -> int:
     """Read a queue's count back to the host.
 
@@ -1540,12 +1696,24 @@ class WarpEngine:
                 deposited_quanta = books["deposited"]
 
         history = 0
-        for _ in range(n_batches if lanes == 1 else 0):
+        # The pre-sampled route samples the next chunk while this one drains.
+        ahead = _HostAhead(lambda offset, n: source.sample_batch(seed, offset, n))
+        presampled = not (
+            in_kernel
+            or is_device_ps
+            or segment_plan is not None
+            or is_spectral_mask
+            or is_spectral
+            or generator is not None
+        )
+        for batch_index in range(n_batches if lanes == 1 else 0):
             edep.zero_()
             counters.clear_pass_books()
             remaining = per_batch
             while remaining > 0:
-                n_chunk = min(chunk, remaining)
+                # Even chunks on the pre-sampled route, so that every drain is long
+                # enough to hide the next chunk's sampling (_balanced_chunk).
+                n_chunk = _balanced_chunk(remaining, chunk) if presampled else min(chunk, remaining)
                 if in_kernel:
                     self._transport_chunk(
                         source,
@@ -1725,6 +1893,13 @@ class WarpEngine:
                         workspace=counters,
                     )
                 else:
+                    # The chunk after this one: the rest of this batch, else the
+                    # next batch's first chunk (history offsets run on across batches).
+                    following = remaining - n_chunk
+                    if following == 0 and batch_index + 1 < n_batches:
+                        following = per_batch
+                    next_n = _balanced_chunk(following, chunk)
+                    next_offset = history + n_chunk
                     energy_emitted += self._transport_chunk_presampled(
                         source,
                         seed,
@@ -1751,6 +1926,12 @@ class WarpEngine:
                         dose_to_water,
                         device,
                         workspace=counters,
+                        columns=ahead.take(history, n_chunk),
+                        while_draining=(
+                            (lambda o=next_offset, n=next_n: ahead.fetch(o, n))
+                            if next_n > 0
+                            else None
+                        ),
                     )
                 history += n_chunk
                 remaining -= n_chunk
@@ -2659,6 +2840,20 @@ class WarpEngine:
                 # One drain per batch, folded into s1/s2 before the next batch
                 # reuses edep. Batch order is the fold order (accumulate_dij_batch).
                 res = lane_resources[0]
+                # The pre-sampled route samples ahead across the group's batches.
+                plan = None
+                if not (in_kernel_builtin or beamlet_generator is not None):
+                    plan = _PresampledPlan(
+                        source,
+                        seed,
+                        group_start,
+                        group,
+                        n_histories_per_beamlet,
+                        per_batch,
+                        correlated,
+                        chunk,
+                        n_batches,
+                    )
                 for batch in range(n_batches):
                     shard.emitted_energy += self._run_dij_batch(
                         res,
@@ -2668,6 +2863,7 @@ class WarpEngine:
                         chunk,
                         block_histories,
                         group_arrays,
+                        presampled_plan=plan,
                         **route_args,
                     )
                     self._fold_dij_batch(res.edep, group, None, **fold_args)
@@ -2894,6 +3090,7 @@ class WarpEngine:
         transport_electrons,
         dose_to_water,
         device,
+        presampled_plan=None,
     ) -> float:
         """Generate and drain one batch of one group with a lane's resources.
 
@@ -3089,6 +3286,7 @@ class WarpEngine:
             device,
             res.stream,
             res.workspace,
+            presampled_plan,
         )
 
     def _fold_dij_batch(
@@ -3934,6 +4132,8 @@ class WarpEngine:
         device,
         stream=None,
         workspace=None,
+        columns=None,
+        while_draining=None,
     ) -> float:
         """Host-sample a chunk via ``source.sample_batch``, seed queues by kind, drain.
 
@@ -3944,12 +4144,17 @@ class WarpEngine:
         each positron whose annihilation photons the device books into
         deposited/escaped (so the emitted = deposited + escaped ledger closes, as on
         the reference backend).
+
+        ``columns`` is this chunk's ``sample_batch`` output when the caller sampled
+        it already (:class:`_HostAhead`); ``while_draining`` is passed to the drain.
         """
         q_photon, q_photon_alt, q_electron, q_electron_alt = queues
         for q in queues:
             _reset_count(q, device, stream)
 
-        batch = source.sample_batch(seed, history_offset, n_chunk)
+        batch = (
+            columns if columns is not None else source.sample_batch(seed, history_offset, n_chunk)
+        )
         pt = batch["particle_type"]
         hist = (history_offset + np.arange(n_chunk, dtype=np.int64)).astype(np.int32)
         transport_kind = _IAEA_TO_TRANSPORT[pt]
@@ -4013,6 +4218,7 @@ class WarpEngine:
             device,
             stream,
             workspace,
+            while_draining,
         )
 
         latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
@@ -4187,6 +4393,7 @@ class WarpEngine:
         device,
         stream=None,
         workspace=None,
+        while_draining: Callable[[], None] | None = None,
     ) -> None:
         """Ping-pong the photon and electron kernels until every queue is empty.
 
@@ -4200,6 +4407,11 @@ class WarpEngine:
         With ``stream`` set (a Dij batch lane), every launch, count reset, and
         count readback is ordered on that stream, so lanes on the same device
         never observe each other's queues.
+
+        ``while_draining`` is host work to overlap with this drain (the next
+        chunk's pre-sampling, :class:`_HostAhead`): called once, after the first
+        block of rounds is enqueued and before the host first waits on the
+        device. It must not touch this drain's queues; it changes no launch.
         """
         # The kernels compiled for the models these tables were built under (one
         # kernel per model, not a run-time branch; see kernels.make_photon_kernel
@@ -4283,6 +4495,10 @@ class WarpEngine:
         if rounds == 0:
             # Host-sized: read each count back and launch exactly that many threads.
             staging = workspace.staging
+            if while_draining is not None:
+                # Every launch here waits on a count first, so nothing would overlap
+                # it; called up front to keep the hook's contract (once per drain).
+                while_draining()
             while True:
                 n_photon = _queue_count(q_photon, stream, staging)
                 if n_photon > 0:
@@ -4342,6 +4558,11 @@ class WarpEngine:
                 device,
                 stream,
             )
+            if while_draining is not None:
+                # The block is enqueued and the device busy: overlap the host work
+                # with it before the readback below waits.
+                while_draining()
+                while_draining = None
             if stream is None:
                 books = status.numpy()
             else:
@@ -4892,6 +5113,7 @@ class WarpEngine:
         device,
         stream=None,
         workspace=None,
+        plan=None,
     ) -> float:
         """Host pre-sample one batch of each beamlet's primaries and upload them.
 
@@ -4907,92 +5129,83 @@ class WarpEngine:
         energy/position carrying the sampled statistical weight (the collimated sources
         attenuate by weight), and the emitted book sums ``weight * energy``, matching
         the reference Dij. Returns this batch's emitted energy for the group.
+
+        The group's batch is transported in equal chunks of at most ``chunk``
+        histories that run across beamlets, as the in-kernel routes do, rather than
+        one drain per beamlet: a VHEE spot Dij's beamlet batch is far smaller than a
+        chunk, and the per-beamlet drains left the device mostly idle. Each history
+        keeps its key, tag and columns, so this is bit-inert like the group size
+        (test-pinned). ``plan`` (:class:`_PresampledPlan`) cuts and samples the
+        chunks; the next one is sampled while the current one drains, across the
+        batch boundary when the caller runs the group's batches in order and passes
+        one plan for all of them. The emitted sum still adds the beamlets in order.
         """
-        emitted = 0.0
-        for local in range(group):
-            beamlet = group_start + local
-            offset = (0 if correlated else beamlet * n_per) + batch * per_batch
-            cols = source.sample_beamlet_batch(seed, offset, per_batch, beamlet)
-            pt = cols["particle_type"]
-            # A source positron brings 2 m_e c^2 of rest mass (see the run path).
-            latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
-            emitted += float(
-                np.sum(
-                    cols["weight"].astype(np.float64) * (cols["energy"].astype(np.float64) + latent)
-                )
+        if plan is None:
+            plan = _PresampledPlan(
+                source, seed, group_start, group, n_per, per_batch, correlated, chunk, batch + 1
             )
+        for k in range(plan.n_chunks):
+            cols, pt, key, tag = plan.take(batch, k)
             transport_kind = _IAEA_TO_TRANSPORT[pt]
-            i = np.arange(per_batch, dtype=np.int64)
-            key = (offset + i).astype(np.int32)
-            tag = np.full(per_batch, local, dtype=np.int32)
-            r0 = 0
-            while r0 < per_batch:
-                r1 = min(r0 + chunk, per_batch)
-                sub = slice(r0, r1)
-                sub_batch = {
-                    name: cols[name][sub]
-                    for name in ("energy", "x", "y", "z", "ux", "uy", "uz", "weight")
-                }
-                for q in queues:
-                    _reset_count(q, device, stream)
-                # Photons seed the photon queue, electrons and positrons the
-                # electron queue, each with its own transport kind (the run path's
-                # routing). A photon-only source makes the one photon call it
-                # always made.
-                photon = pt[sub] == 1
+            for q in queues:
+                _reset_count(q, device, stream)
+            # Photons seed the photon queue, electrons and positrons the electron
+            # queue, each with its own transport kind (the run path's routing). A
+            # photon-only source makes the one photon call it always made.
+            photon = pt == 1
+            self._seed_queue(
+                queues[0],
+                seed,
+                key[photon],
+                tag[photon],
+                transport_kind[photon],
+                cols,
+                photon,
+                device,
+                stream,
+            )
+            if not photon.all():
+                charged = ~photon
                 self._seed_queue(
-                    queues[0],
-                    seed,
-                    key[sub][photon],
-                    tag[sub][photon],
-                    transport_kind[sub][photon],
-                    sub_batch,
-                    photon,
-                    device,
-                    stream,
-                )
-                if not photon.all():
-                    charged = ~photon
-                    self._seed_queue(
-                        queues[2],
-                        seed,
-                        key[sub][charged],
-                        tag[sub][charged],
-                        transport_kind[sub][charged],
-                        sub_batch,
-                        charged,
-                        device,
-                        stream,
-                    )
-                self._drain_queues(
-                    queues[0],
-                    queues[1],
                     queues[2],
-                    queues[3],
-                    gi,
-                    si,
-                    density,
-                    material,
-                    tab,
-                    slots,
-                    edep,
-                    escaped,
-                    unscored,
-                    deposited,
-                    violations,
-                    pcut,
-                    ecut,
-                    step_energy_fraction,
-                    deposit_resolution,
-                    msc_model_gs,
-                    transport_electrons,
-                    dose_to_water,
+                    seed,
+                    key[charged],
+                    tag[charged],
+                    transport_kind[charged],
+                    cols,
+                    charged,
                     device,
                     stream,
-                    workspace,
                 )
-                r0 = r1
-        return emitted
+            self._drain_queues(
+                queues[0],
+                queues[1],
+                queues[2],
+                queues[3],
+                gi,
+                si,
+                density,
+                material,
+                tab,
+                slots,
+                edep,
+                escaped,
+                unscored,
+                deposited,
+                violations,
+                pcut,
+                ecut,
+                step_energy_fraction,
+                deposit_resolution,
+                msc_model_gs,
+                transport_electrons,
+                dose_to_water,
+                device,
+                stream,
+                workspace,
+                plan.ahead_of(batch, k),
+            )
+        return plan.emitted.pop(batch)
 
     def _upload_grid(self, device: str):
         """Return the transport grid (and field) on ``device``, uploaded once per device."""
