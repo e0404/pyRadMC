@@ -194,6 +194,12 @@ def main(argv: list[str] | None = None) -> None:
         )
     epdl = download_library("epdl", args.cache_dir, force=args.force_download, verify=verify)
     eedl = download_library("eedl", args.cache_dir, force=args.force_download, verify=verify)
+    # The recipe names the bytes compiled from: the pinned digests just verified, or
+    # the actual ones when unverified (a launch then refuses to widen that table).
+    libraries = {
+        which: LIBRARY_SHA256[which] if verify else _file_digest(path)
+        for which, path in (("epdl", epdl), ("eedl", eedl))
+    }
     data = compile_materials(
         epdl.read_text(encoding="latin-1"),
         eedl.read_text(encoding="latin-1"),
@@ -203,6 +209,7 @@ def main(argv: list[str] | None = None) -> None:
         ecut=args.ecut,
         e_max=args.e_max,
         n_points=args.n_points,
+        libraries=libraries,
     )
     written = save_tables(data, args.output, dtype=getattr(np, args.dtype))
     logger.info("compiled %s", data.provenance)

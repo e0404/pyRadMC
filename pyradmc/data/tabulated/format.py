@@ -7,16 +7,25 @@ physics to assemble. The float dtype of the *value* tables is chosen at *compile
 agnostic to which dtype it finds. The energy grids are always stored at float64: they
 are interpolation abscissae, not bulk data. A JSON manifest carries the format version,
 provenance, ``delta_cut`` and the material/process lists needed to rebuild the model.
+
+The manifest also carries the table's build recipe
+(:class:`~pyradmc.data.tabulated.recipe.TableRecipe`) under the optional key
+``"recipe"``, stamped with the dtype and format version it was written at. The key is
+optional rather than a new format version: a file without it (compiled before
+recipes existed) loads exactly as before and simply cannot be widened at launch, and a
+build that predates recipes still reads a file that has one.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
 import numpy as np
 
 from pyradmc.data.tabulated.model import TabulatedData
+from pyradmc.data.tabulated.recipe import TableRecipe
 
 __all__ = ["FORMAT_VERSION", "load_tables", "save_tables"]
 
@@ -66,6 +75,11 @@ def save_tables(data: TabulatedData, path: Path | str, *, dtype: type = np.float
         "processes": processes,
         "has_coherent": has_coherent,
     }
+    if data.recipe is not None:
+        stamped = dataclasses.replace(
+            data.recipe, dtype=np.dtype(dtype).name, format_version=FORMAT_VERSION
+        )
+        manifest["recipe"] = stamped.to_dict()
     arrays["_manifest"] = np.array(json.dumps(manifest))
     with path.open("wb") as handle:
         # numpy's savez stub mistypes the **kwargs of named arrays; the call is valid.
@@ -83,6 +97,7 @@ def load_tables(path: Path | str) -> TabulatedData:
                 f"unsupported compiled-table format version {manifest['version']}; "
                 f"this build reads version {FORMAT_VERSION}. Recompile from source."
             )
+        recipe = manifest.get("recipe")
         return TabulatedData(
             photon_energies=npz["photon_energies"],
             mu_over_rho={proc: npz[f"mu_{proc}"] for proc in manifest["processes"]},
@@ -99,4 +114,5 @@ def load_tables(path: Path | str) -> TabulatedData:
             coherent_cumulative=(
                 npz["coherent_cumulative"] if manifest.get("has_coherent") else None
             ),
+            recipe=None if recipe is None else TableRecipe.from_dict(recipe),
         )
