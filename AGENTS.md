@@ -386,8 +386,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   voxels' physics, in and out of the grid, and books what is left in the air as
   escaped. Its approximations are named in `pyradmc/transport/electron.py`: the air is
   field-free, and a substep there is limited by the energy fraction, the region's
-  surface and `AIR_SUBSTEP_MAX_CM` (5 cm, accuracy-defining; its docstring has the
-  measured convergence of the lateral spread) instead of voxel faces. Against water
+  surface and the AirGap's `max_substep` (default `AIR_SUBSTEP_MAX_CM`, 5 cm,
+  accuracy-defining; its docstring in `pyradmc/geometry/air_gap.py` has the measured
+  convergence of the lateral spread) instead of voxel faces. Against water
   voxels, a water box gives +0.4 to +0.7 % in the deeper layers of a 10 MeV electron
   field at the shipped substep fraction, the size of the voxels' own dependence on
   voxel size, and agrees within 0.15 % at fraction 0.05
@@ -399,9 +400,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the skin), photons crossing as vacuum, and no return of a particle that leaves the
   grid. A plan optimized on the Dij and recalculated forward therefore differs by what
   the analytic model leaves out; measure that difference on a clinical plan before
-  calling either certified. `AIR_SUBSTEP_MAX_CM` was chosen by the agent that
-  implemented the model, from the measurement in its docstring, and awaits the
-  maintainer's confirmation.
+  calling either certified. The 5 cm default was confirmed by the maintainer
+  (2026-12-04) and made configurable per air gap (`AirGap.max_substep`); a different
+  value needs the docstring's measurement repeated.
 - **Photonuclear and electronuclear interactions are not modelled** (maintainer decision,
   2026-12-02). An order-of-magnitude estimate, not a measurement, puts the dose they
   carry below 0.1 % of the total in a VHEE beam in tissue. Oxygen's photonuclear

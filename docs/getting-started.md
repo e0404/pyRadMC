@@ -371,7 +371,9 @@ How the air is crossed is the `air_gap` process of `PhysicsOptions`:
   particle that leaves the grid into the box is followed until it comes back into the
   grid or leaves the box, and the delta rays, bremsstrahlung and scatter it makes in
   the air are transported too. The air is field-free, and a substep in it is at most
-  5 cm long. This is what `"auto"` resolves to for a forward `run`.
+  `AirGap(..., max_substep=5.0)` cm long; the 5 cm default is the measured one, and a
+  shorter cap costs more substeps for no gain in the lateral spread. This is what
+  `"auto"` resolves to for a forward `run`.
 - `"analytic"` moves each charged particle across the air in one sampled step, with
   Fermi-Eyges position and angle spread and the mean (CSDA) energy loss. No secondaries
   are made in the air, photons cross it as vacuum, and a particle leaving the grid

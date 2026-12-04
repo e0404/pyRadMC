@@ -1574,7 +1574,8 @@ memoryless free path makes exact. Energy left in the air goes to the escaped led
 so the books close as before. The exterior-air long steps were not reused: they exist
 to lift the gyration cap inside voxels under a field, and the air outside the grid is
 field-free, as the vacuum there always was. One parameter is new,
-`AIR_SUBSTEP_MAX_CM` (5 cm): without it a 15 MeV electron crossed 100 cm of air in one
+`AIR_SUBSTEP_MAX_CM` (5 cm; the maintainer confirmed the value on 2026-12-04 and asked
+for it to be configurable, so it is the default of `AirGap.max_substep`): without it a 15 MeV electron crossed 100 cm of air in one
 hinge, whose lateral second moment is right but whose shape is not (interquartile
 variance 0.47 of Fermi-Eyges); with it the spread is Gaussian to the measurement's
 resolution (table in its docstring). Measured checks: the per-plane lateral variance

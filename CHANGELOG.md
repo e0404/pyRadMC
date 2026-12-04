@@ -25,7 +25,8 @@ without a field, so results are not byte-identical to the previous release.
   engines; on Warp the model is compiled into photon and electron kernels of its own
   (`wp.static`), and the default kernels' generated CUDA is unchanged apart from dead
   compile-time constants. Named approximations (`pyradmc.transport.electron`): the air
-  is field-free, and a substep there is capped by `AIR_SUBSTEP_MAX_CM` (5 cm) and the
+  is field-free, and a substep there is capped by `AirGap.max_substep` (default
+  `AIR_SUBSTEP_MAX_CM`, 5 cm) and the
   region's surface instead of voxel faces. Pinned: a box on the grid equals no air gap
   (bit for bit on the reference; to float32 rounding between the two Warp kernels);
   books close; a water box around a small water grid gives the dose of water voxels

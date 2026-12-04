@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from pyradmc.data.interface import CrossSectionSource
 
 __all__ = [
+    "AIR_SUBSTEP_MAX_CM",
     "AirGap",
     "air_path_length",
     "air_region_distance",
@@ -46,6 +47,46 @@ __all__ = [
     "check_air_gap",
     "slab_entry_axis",
 ]
+
+AIR_SUBSTEP_MAX_CM: float = 5.0
+"""Default longest substep in the transported air outside the grid, cm.
+
+The default of :attr:`AirGap.max_substep`, read under ``air_gap="transport"``.
+
+In the air nothing else bounds a substep short of the region's surface: the energy
+fraction allows metres (0.2 of a 15 MeV electron's range in air is 12 m), and there
+is no voxel face. One hinge over the whole gap gets the first two moments of the
+lateral displacement right (the Fermi-Eyges values at the step's scattering power)
+but not its shape: the lateral offset of a single random hinge is a Gaussian angle
+times a uniform lever arm, far more peaked than a Gaussian. This cap is the remedy
+PENELOPE's maximum step length ``DSMAX`` provides for thin bodies (Salvat et al.,
+PENELOPE-2018, doi:10.1787/32da5043-en): enough substeps across a gap that their
+sum is Gaussian.
+
+Measured on the reference with the Gaussian hinge instrument, 15 MeV electrons,
+the lateral offset per plane at the grid against the Fermi-Eyges variance at the
+ECUT-restricted scattering power, 20 000 samples (2026-12-04):
+
+=====  ======  =============  ===============  ==================
+gap    cap     var / FE       (IQR/1.349)^2    P(|x| < sigma_FE)
+=====  ======  =============  ===============  ==================
+100    none    1.009 (0.015)  0.47             0.748
+100    20      1.055 (0.018)  1.02             0.679
+100    10      1.052 (0.013)  1.03             0.675
+100    5       1.055 (0.013)  1.04             0.677
+100    2       1.058 (0.012)  1.04             0.674
+30     none    1.010 (0.016)  0.45             0.751
+30     10      1.021 (0.013)  0.98             0.687
+30     5       1.031 (0.012)  1.01             0.677
+30     1       1.050 (0.011)  1.04             0.674
+=====  ======  =============  ===============  ==================
+
+(A Gaussian has the last two columns at 1 and 0.683. The converged variance is
+about 4 % above the ECUT-restricted Fermi-Eyges value because the hard Moller
+collisions it leaves out are transported explicitly: the unrestricted scattering
+power is 4 % higher in air at 15 MeV.) Accuracy-defining in the sense of AGENTS.md
+2.8, like the substep fraction: changing it needs this measurement repeated.
+"""
 
 
 def air_path_length(
@@ -282,12 +323,19 @@ class AirGap:
     material
         Registry index of the air's material; the cross-section source must answer
         for it (both the tabulated and the analytic source answer for air).
+    max_substep
+        Longest condensed-history substep in the air under ``air_gap="transport"``,
+        cm; :data:`AIR_SUBSTEP_MAX_CM` (5 cm) by default. Accuracy-defining
+        (AGENTS.md 2.8): the default is the measured one, and a different value
+        needs that measurement repeated (the table in :data:`AIR_SUBSTEP_MAX_CM`).
+        The analytic crossing does not step and does not read it.
     """
 
     lower: tuple[float, float, float]
     upper: tuple[float, float, float]
     density: float = MATERIALS[AIR].density
     material: int = AIR
+    max_substep: float = AIR_SUBSTEP_MAX_CM
 
     def __post_init__(self) -> None:
         """Normalize the corners to floats and refuse an empty box or a bad density."""
@@ -301,6 +349,8 @@ class AirGap:
             raise ValueError(f"air density must be positive, got {self.density}")
         if not 0 <= self.material < len(MATERIALS):
             raise ValueError(f"material index {self.material} not in the registry")
+        if not (math.isfinite(self.max_substep) and self.max_substep > 0.0):
+            raise ValueError(f"the air's max_substep must be positive, got {self.max_substep}")
         object.__setattr__(self, "lower", lower)
         object.__setattr__(self, "upper", upper)
 
@@ -332,10 +382,13 @@ class AirGap:
 
     @property
     def provenance(self) -> str:
-        """One line naming the box, the material and the density, for a result's record."""
+        """One line naming the box, material, density and any non-default cap, for a record."""
+        cap = ""
+        if self.max_substep != AIR_SUBSTEP_MAX_CM:
+            cap = f", substep cap {self.max_substep:.6g} cm"
         return (
             f"air gap {MATERIALS[self.material].name} at {self.density:.6g} g/cm3, "
-            f"box {self.lower} to {self.upper} cm"
+            f"box {self.lower} to {self.upper} cm{cap}"
         )
 
 

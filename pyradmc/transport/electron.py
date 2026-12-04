@@ -94,8 +94,9 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   implemented: **the air is field-free** (as everywhere outside the grid, AGENTS.md
   section 8: under a magnetic field a particle leaving the grid moves straight in
   the air); and **a substep in the air is limited by the energy fraction, the
-  region's surface and** :data:`AIR_SUBSTEP_MAX_CM` (5 cm) **alone**, where a
-  voxel would also cap it at its face: each hinge gives the exact first two moments
+  region's surface and the AirGap's** ``max_substep`` **alone** (default
+  :data:`~pyradmc.geometry.air_gap.AIR_SUBSTEP_MAX_CM`, 5 cm), where a voxel would
+  also cap it at its face: each hinge gives the exact first two moments
   of its lateral displacement and the Goudsmit-Saunderson angle is exact at any
   length, but the shape of the spread converges only over several substeps, and
   every rate of a substep is read at its start energy over up to 5 cm (the cap's
@@ -134,7 +135,7 @@ from pyradmc import (
     PHOTON_ROULETTE_WEIGHT_CAP,
 )
 from pyradmc.data.interface import CrossSectionSource
-from pyradmc.geometry.air_gap import AirGap
+from pyradmc.geometry.air_gap import AIR_SUBSTEP_MAX_CM, AirGap
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import (
     VoxelGrid,
@@ -315,44 +316,6 @@ where the chords are exact instead; it is not relaxed anywhere else.
 
 Accuracy-defining (AGENTS.md 2.8): changing it needs the Fano-in-field gate and a
 measurement on realistic spectral, heterogeneous geometry, never water alone.
-"""
-
-AIR_SUBSTEP_MAX_CM: float = 5.0
-"""Longest substep in the transported air outside the grid (``air_gap="transport"``), cm.
-
-In the air nothing else bounds a substep short of the region's surface: the energy
-fraction allows metres (0.2 of a 15 MeV electron's range in air is 12 m), and there
-is no voxel face. One hinge over the whole gap gets the first two moments of the
-lateral displacement right (the Fermi-Eyges values at the step's scattering power)
-but not its shape: the lateral offset of a single random hinge is a Gaussian angle
-times a uniform lever arm, far more peaked than a Gaussian. This cap is the remedy
-PENELOPE's maximum step length ``DSMAX`` provides for thin bodies (Salvat et al.,
-PENELOPE-2018, doi:10.1787/32da5043-en): enough substeps across a gap that their
-sum is Gaussian.
-
-Measured on the reference with the Gaussian hinge instrument, 15 MeV electrons,
-the lateral offset per plane at the grid against the Fermi-Eyges variance at the
-ECUT-restricted scattering power, 20 000 samples (2026-12-04):
-
-=====  ======  =============  ===============  ==================
-gap    cap     var / FE       (IQR/1.349)^2    P(|x| < sigma_FE)
-=====  ======  =============  ===============  ==================
-100    none    1.009 (0.015)  0.47             0.748
-100    20      1.055 (0.018)  1.02             0.679
-100    10      1.052 (0.013)  1.03             0.675
-100    5       1.055 (0.013)  1.04             0.677
-100    2       1.058 (0.012)  1.04             0.674
-30     none    1.010 (0.016)  0.45             0.751
-30     10      1.021 (0.013)  0.98             0.687
-30     5       1.031 (0.012)  1.01             0.677
-30     1       1.050 (0.011)  1.04             0.674
-=====  ======  =============  ===============  ==================
-
-(A Gaussian has the last two columns at 1 and 0.683. The converged variance is
-about 4 % above the ECUT-restricted Fermi-Eyges value because the hard Moller
-collisions it leaves out are transported explicitly: the unrestricted scattering
-power is 4 % higher in air at 15 MeV.) Accuracy-defining in the sense of AGENTS.md
-2.8, like the substep fraction: changing it needs this measurement repeated.
 """
 
 BOUNDARY_NUDGE_CM: float = 1.0e-4
@@ -737,8 +700,9 @@ def electron_steps(
             s_max = min(s_max, s_theta)
         if region is not None:
             # In the air the region's surface is far: cap the substep so that the
-            # hinges across a gap sum to a Gaussian spread (AIR_SUBSTEP_MAX_CM).
-            s_max = min(s_max, AIR_SUBSTEP_MAX_CM)
+            # hinges across a gap sum to a Gaussian spread (the AirGap's max_substep,
+            # AIR_SUBSTEP_MAX_CM by default).
+            s_max = min(s_max, region.max_substep)
         if has_field:
             # Curvature cap (LORENTZ_STEP_ANGLE_MAX): bound the gyration angle per
             # substep so each straight chord stays close to the arc it stands for.

@@ -5077,6 +5077,9 @@ class WarpEngine:
         # "analytic" or "transport" model (the resolver refuses both without an
         # AirGap).
         self._set_air_fields(model, physics)
+        # The transported air's substep cap (zero, unread, when there is no air).
+        gap = self.air_gap
+        model.air_max_substep = gap.max_substep if reads_air and gap is not None else 0.0
 
         def upload(values) -> wp.array:
             return wp.array(values.astype(np.float32), dtype=float, device=device)

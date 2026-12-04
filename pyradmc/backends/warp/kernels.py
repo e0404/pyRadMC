@@ -57,7 +57,6 @@ from pyradmc.data.materials import WATER
 from pyradmc.geometry.field import FIELD_NONE
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, spawn_stream, uniform
 from pyradmc.transport.electron import (
-    AIR_SUBSTEP_MAX_CM,
     BOUNDARY_NUDGE_CM,
     LORENTZ_STEP_ANGLE_MAX,
     STEP_HINGE_THETA2_MAX,
@@ -2385,6 +2384,7 @@ class ElectronModelTables:
     air_z_hi: float
     air_density: float
     air_material: int
+    air_max_substep: float
 
 
 _ELECTRON_KERNELS: dict[tuple[int, int, int], wp.Kernel] = {}
@@ -2781,8 +2781,8 @@ def make_electron_kernel(
             if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
                 if in_air:
                     # The hinges across a gap must sum to a Gaussian spread
-                    # (AIR_SUBSTEP_MAX_CM; mirror of the reference loop).
-                    s_max = min(s_max, AIR_SUBSTEP_MAX_CM)
+                    # (the AirGap's max_substep; mirror of the reference loop).
+                    s_max = min(s_max, model.air_max_substep)
             if has_field:
                 # Curvature cap (LORENTZ_STEP_ANGLE_MAX), as in the reference loop; the
                 # safety replaces it on a long step, whose chords are exact at any angle.
