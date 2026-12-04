@@ -86,9 +86,10 @@ voxels of a region and between gap and walls; AGENTS.md section 8 records it two
 times below the seed scatter there. For these regions it is not an underestimate (the
 seed spread is 0.2 to 1.7 times it), but nothing here relies on that.
 
-**Queue factor.** At 200 MeV the engine's default ``queue_factor`` of 16 overflows (it
-raises, nothing is lost silently): about 16.7 secondaries are queued per chunk history.
-The 200 MeV case runs at 64.
+**Queue capacity.** The photon-free 200 MeV case queues about 16.7 particles per chunk
+history at its peak, which overflowed the engine's former fixed ``queue_factor`` of 16.
+The default now sizes the queues from the run's energy (39 per history at 200 MeV), so
+these gates run on the default engine (docs/decisions.md, 2026-12-04).
 
 No field: VHEE in an MR-linac is not a use case. CUDA only.
 """
@@ -135,7 +136,6 @@ class _Geometry:
     dxy: float
     n_histories: int  # per seed
     n_converged: int  # per seed, at the converged substep (gate 2)
-    queue_factor: int  # secondaries queued per history; 16 (the default) overflows at 200 MeV
 
 
 GEOMETRY = {
@@ -145,7 +145,6 @@ GEOMETRY = {
         dxy=4.0,
         n_histories=20_000_000,
         n_converged=20_000_000,
-        queue_factor=16,
     ),
     200.0: _Geometry(
         wall_cm=60.0,
@@ -153,7 +152,6 @@ GEOMETRY = {
         dxy=12.0,
         n_histories=20_000_000,
         n_converged=40_000_000,
-        queue_factor=64,
     ),
 }
 
@@ -186,7 +184,7 @@ def _ratios(
     n_margin = round(g.wall_cm / g.dxy)
     lateral = slice(n_margin, g.nxy - n_margin)  # the whole gap, and the walls above it
     xs = AnalyticCrossSections(geometry_densities=grid.max_density_by_material())
-    engine = WarpEngine(grid=grid, cross_sections=xs, device="cuda:0", queue_factor=g.queue_factor)
+    engine = WarpEngine(grid=grid, cross_sections=xs, device="cuda:0")
     source = FanoElectronSource(grid, energy)
     pcut = {"pcut": energy} if photon_free else {}
     ratios, walls = [], []
