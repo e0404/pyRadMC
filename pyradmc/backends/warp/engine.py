@@ -297,6 +297,120 @@ def _queue_bytes(chunk: int, queue_factor: int, lanes: int) -> int:
     return chunk * queue_factor * _QUEUE_BYTES_PER_SLOT * lanes
 
 
+_QUEUE_FACTOR_BASELINE = 16
+"""The historic fixed ``queue_factor``, and the floor of the auto factor.
+
+Photon beams queue about one particle per history at their peak (the primaries
+themselves; 6 MV and 18 MV, measured 2026-12-04), clinical electron beams 1.2 (6 MeV)
+to 4.2 (20 MeV): 16 is ample there and every such run keeps it."""
+
+_QUEUE_PEAK_PER_HISTORY: tuple[tuple[float, float], ...] = (
+    (6.0, 1.17),
+    (20.0, 4.20),
+    (30.0, 6.56),
+    (50.0, 11.10),
+    (75.0, 15.62),
+    (100.0, 19.51),
+    (150.0, 25.79),
+    (200.0, 30.72),
+    (250.0, 34.71),
+)
+"""Measured peak queue occupancy per chunk history against the run's energy ceiling.
+
+``(MeV, particles)``: the fullest of the four queues at its fullest, divided by the
+chunk's histories; a Gaussian electron spot into a water phantom that contains the
+shower, default cutoffs, 20 chunks of 4096 histories on CUDA, 2026-12-04
+(docs/decisions.md). The peak is the electron queue in the second round: every
+primary has been transported to its end and has queued all of its delta rays above
+ECUT and all of its bremsstrahlung photons above PCUT, and those photons' Compton
+and pair electrons join the delta rays before the electron queue is drained. It
+scales with the chunk; only its scatter depends on the chunk size. The other
+sources measured peak at or below these values within 1.6 %: a photon pencil of the
+same energy (equal at 200 MeV, lower below), the per-mass Fano source (22.5 at
+200 MeV), an ``AirGap`` transported in front of the phantom, ``run_dij`` with spot
+beamlets, and lung (+0.4 %) and cortical bone (+1.6 %) instead of water."""
+
+_QUEUE_FACTOR_MARGIN = 1.25
+"""Auto factor over the measured peak per history (at the default ECUT).
+
+Covers the variation between sources and media (at most +1.6 % measured, cortical
+bone), the photon cutoff (PCUT at 10 keV instead of 50 leaves the 200 MeV peak
+unchanged), linear interpolation between the table's points, and the
+chunk-to-chunk scatter, whose relative standard deviation is about
+``0.3 / sqrt(chunk)`` above 50 MeV and so at least 13 standard deviations inside the
+margin from :data:`_QUEUE_MIN_HISTORIES` histories up (below 50 MeV the floor of 16
+leaves far more)."""
+
+_QUEUE_MIN_HISTORIES = 256
+"""Histories an auto-sized queue capacity is never sized below.
+
+A chunk of few histories averages few showers: one 200 MeV history alone queued up
+to 62 particles at its peak (mean 34), twice the per-history factor. The floor costs
+under 3 MB of device memory per lane even at 250 MeV and leaves a large run alone."""
+
+
+def _queue_peak_per_history(energy_mev: float) -> float:
+    """Interpolate :data:`_QUEUE_PEAK_PER_HISTORY` linearly in energy.
+
+    Proportional to the energy below the first and above the last point. The
+    measured peak grows slower than the energy (0.22 per MeV at 50 MeV, 0.14 at
+    250 MeV), so the extrapolation over-, never under-states it.
+    """
+    table = _QUEUE_PEAK_PER_HISTORY
+    first_e, first_p = table[0]
+    last_e, last_p = table[-1]
+    if energy_mev <= first_e:
+        return first_p * energy_mev / first_e
+    if energy_mev >= last_e:
+        return last_p * energy_mev / last_e
+    return float(np.interp(energy_mev, [e for e, _ in table], [p for _, p in table]))
+
+
+def _auto_queue_factor(energy_mev: float, ecut_mev: float = ECUT_MEV) -> int:
+    """Queue slots per chunk history for a run whose energy ceiling is ``energy_mev``.
+
+    :data:`_QUEUE_FACTOR_MARGIN` over the measured peak, never below the historic
+    :data:`_QUEUE_FACTOR_BASELINE`. Delta rays are made above ECUT, at a rate close
+    to ``1 / ECUT``, so a cutoff below the default scales the whole peak up by
+    ``ECUT_MEV / ecut``; the Compton share does not scale, so this overstates it
+    (measured at ECUT 0.05 MeV: x3.1 at 200 MeV, x3.4 at 50, x3.9 at 20, against
+    x4). A cutoff above the default is not credited. The primary kinds do not
+    enter: a photon beam peaks at or below an electron beam of the same energy.
+    Scheduling only: the capacity changes no scored value as long as nothing
+    overflows.
+    """
+    peak = _queue_peak_per_history(energy_mev) * max(1.0, ECUT_MEV / ecut_mev)
+    return max(_QUEUE_FACTOR_BASELINE, int(np.ceil(_QUEUE_FACTOR_MARGIN * peak)))
+
+
+@dataclass(frozen=True)
+class _QueueSizing:
+    """One run's queue capacity rule: ``factor`` slots per history, floored.
+
+    ``floor`` is the history count the capacity is never sized below: 0 for an
+    explicit ``queue_factor``, which is used exactly as given (capacity = chunk *
+    factor, as before the auto rule), :data:`_QUEUE_MIN_HISTORIES` for the auto one.
+    """
+
+    factor: int
+    floor: int
+
+    @classmethod
+    def resolve(cls, explicit: int | None, energy_mev: float, ecut_mev: float) -> _QueueSizing:
+        """Return an explicit factor as given, else the auto rule for this run."""
+        if explicit is not None:
+            return cls(explicit, 0)
+        return cls(_auto_queue_factor(energy_mev, ecut_mev), _QUEUE_MIN_HISTORIES)
+
+    def histories(self, chunk: int) -> int:
+        """Histories the capacity is sized for: the chunk, or the floor."""
+        return max(chunk, self.floor)
+
+    def capacity(self, chunk: int) -> int:
+        """Slots per queue for a chunk of ``chunk`` histories."""
+        return self.factor * self.histories(chunk)
+
+
 def _auto_group_size(
     free_bytes: int, n_voxels: int, n_beamlets: int, lanes: int, queue_bytes: int = 0
 ) -> int:
@@ -468,6 +582,9 @@ class _Workspace:
     def __init__(self, device: str) -> None:
         self.device = device
         self.slots_allocated = 0
+        # Slots per chunk history the queues were fitted for; the blind drain's
+        # grid is one chunk wide (_blind_max_blocks). Scheduling only.
+        self.queue_factor = _QUEUE_FACTOR_BASELINE
         self.queues: list = []
         self.slots = None
         self.stream = None
@@ -486,8 +603,9 @@ class _Workspace:
         """
         return self.slots_allocated * _QUEUE_BYTES_PER_SLOT
 
-    def fit(self, capacity: int) -> None:
+    def fit(self, capacity: int, queue_factor: int = _QUEUE_FACTOR_BASELINE) -> None:
         """Hold exactly ``capacity`` slots per queue, reallocating only on a change."""
+        self.queue_factor = queue_factor
         if capacity != self.slots_allocated:
             # Release before reallocating, so the peak is the new size, not old + new.
             self.queues = []
@@ -827,8 +945,18 @@ class WarpEngine:
         independent work is resident: measured on a 36-SM 4070, the historic
         fixed 32768 ran a 6 MV open field at **0.55x** the auto size's throughput.
     queue_factor
-        Queue capacity per chunk history. Overflow raises rather than dropping
-        secondaries.
+        Queue slots per chunk history, each of the four transport queues.
+        Bit-inert like ``chunk_size`` as long as nothing overflows (test-pinned);
+        an overflow raises rather than dropping secondaries. Default ``None``
+        derives it per run from the run's energy ceiling and ECUT
+        (:func:`_auto_queue_factor`): 25 % over the peak occupancy measured on
+        showers contained in water, never below the historic 16, and the capacity
+        never sized for fewer than 256 histories. Photon beams and clinical
+        electron beams keep 16; a 200 MeV electron beam takes 39 (it queues about
+        31 particles per history, all of the primaries' delta rays and the
+        electrons of their bremsstrahlung photons at once). With the auto chunk
+        size a larger factor shrinks the chunk within the same memory budget. An
+        explicit integer is used as given, capacity exactly ``chunk * factor``.
     magnetic_field
         Static magnetic field the charged particles are bent by; ``None`` is the
         field-free world; an explicit zero field reproduces it byte for byte on
@@ -861,7 +989,7 @@ class WarpEngine:
     cross_sections: CrossSectionSource
     device: str = "cpu"
     chunk_size: int | None = None
-    queue_factor: int = 16
+    queue_factor: int | None = None
     magnetic_field: MagneticField | None = None
     drain_rounds: int | None = None
     exterior_air: ExteriorAirChoice = EXTERIOR_AUTO
@@ -960,21 +1088,33 @@ class WarpEngine:
             cross_section_extension=self._extension_note,
         )
 
-    def _chunk_histories(self, device: str | None = None) -> int:
+    def _chunk_histories(self, device: str | None = None, queue_factor: int | None = None) -> int:
         """Resolve ``chunk_size``, auto-sizing per device when it was left unset.
 
-        Memoized per device string: a ``devices=[...]`` Dij sizes each shard from
-        the device that will run it, so a mixed set does not inherit one card's
-        width. Bit-inert, so shards may legitimately differ here.
+        Memoized per device string and queue factor: a ``devices=[...]`` Dij sizes
+        each shard from the device that will run it, so a mixed set does not
+        inherit one card's width, and a run whose queues need more slots per
+        history gets a smaller chunk within the same memory budget. Bit-inert, so
+        shards may legitimately differ here. ``queue_factor`` is the run's
+        effective factor (:class:`_QueueSizing`); ``None`` takes the explicit
+        field, else the historic :data:`_QUEUE_FACTOR_BASELINE`.
         """
         if self.chunk_size is not None:
             return self.chunk_size
-        key = device or self.device
+        if queue_factor is None:
+            queue_factor = (
+                self.queue_factor if self.queue_factor is not None else _QUEUE_FACTOR_BASELINE
+            )
+        key = (device or self.device, queue_factor)
         cached = self._auto_chunk.get(key)
         if cached is None:
-            cached = _auto_chunk_size(key, self.queue_factor)
+            cached = _auto_chunk_size(key[0], queue_factor)
             self._auto_chunk[key] = cached
         return int(cached)
+
+    def _queue_sizing(self, energy_mev: float, ecut_mev: float) -> _QueueSizing:
+        """Return a run's queue rule: the explicit factor, or the auto one."""
+        return _QueueSizing.resolve(self.queue_factor, energy_mev, ecut_mev)
 
     # -- device-resident state ----------------------------------------------------
 
@@ -1051,7 +1191,9 @@ class WarpEngine:
             state.spectra[id(spectrum)] = (spectrum, tables)
             return tables
 
-    def _acquire_workspaces(self, device: str, n: int, capacity: int) -> list[_Workspace]:
+    def _acquire_workspaces(
+        self, device: str, n: int, capacity: int, queue_factor: int = _QUEUE_FACTOR_BASELINE
+    ) -> list[_Workspace]:
         """Take ``n`` transport workspaces fitted to exactly ``capacity`` slots per queue.
 
         Idle workspaces are reused and refitted (see :class:`_Workspace`), any idle
@@ -1069,10 +1211,10 @@ class WarpEngine:
             # allocates.
             taken, state.idle = state.idle[:n], []
         for ws in taken:
-            ws.fit(capacity)
+            ws.fit(capacity, queue_factor)
         while len(taken) < n:
             ws = _Workspace(device)
-            ws.fit(capacity)
+            ws.fit(capacity, queue_factor)
             taken.append(ws)
         return taken
 
@@ -1246,13 +1388,14 @@ class WarpEngine:
             table_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=resolved
         )
 
-        chunk = min(self._chunk_histories(device), n_histories)
-        capacity = chunk * self.queue_factor
+        sizing = self._queue_sizing(table_energy, ecut)
+        chunk = min(self._chunk_histories(device, sizing.factor), n_histories)
+        capacity = sizing.capacity(chunk)
         lanes = min(concurrent_batches, n_batches) if wp.get_device(device).is_cuda else 1
         # Queues, RNG slots and counters come from the engine's resident pool (one
         # workspace per lane); the batch dose map is per call, sized by the scoring
         # grid. Handed back to the pool only on success (see _acquire_workspaces).
-        workspaces = self._acquire_workspaces(device, lanes, capacity)
+        workspaces = self._acquire_workspaces(device, lanes, capacity, sizing.factor)
         lane_resources = [
             ws.lane(wp.zeros(scoring.n_voxels, dtype=wp.int64, device=device), lanes > 1)
             for ws in workspaces
@@ -2144,9 +2287,11 @@ class WarpEngine:
             # size and, at the auto chunk size, are the same order as the dense maps.
             # ``n_beamlets * per_batch`` bounds the block a group can ever launch, so
             # this over- rather than under-states the queue cost.
+            sizing = self._queue_sizing(table_energy, ecut)
+
             def _fit(d: str) -> int:
                 lanes_d = min(concurrent_batches, n_batches) if wp.get_device(d).is_cuda else 1
-                chunk_d = min(self._chunk_histories(d), n_beamlets * per_batch)
+                chunk_d = min(self._chunk_histories(d, sizing.factor), n_beamlets * per_batch)
                 free = _device_free_bytes(d)
                 if free > 0:
                     # The shard refits the engine's idle pooled queues to its own
@@ -2158,7 +2303,7 @@ class WarpEngine:
                     scoring.n_voxels,
                     n_beamlets,
                     lanes_d,
-                    _queue_bytes(chunk_d, self.queue_factor, lanes_d),
+                    _queue_bytes(sizing.histories(chunk_d), sizing.factor, lanes_d),
                 )
 
             beamlet_group_size = min(_fit(d) for d in device_list)
@@ -2395,8 +2540,9 @@ class WarpEngine:
         # the mean/sigma they imply (see the finalize_run launch), so the group needs
         # no separate dense output maps.
         max_group = min(beamlet_group_size, n_beamlets)
-        shard_chunk = self._chunk_histories(device)
-        max_capacity = max(1, min(shard_chunk, max_group * per_batch)) * self.queue_factor
+        sizing = self._queue_sizing(table_energy, ecut)
+        shard_chunk = self._chunk_histories(device, sizing.factor)
+        max_capacity = sizing.capacity(max(1, min(shard_chunk, max_group * per_batch)))
         # A cpu device has no streams; lanes beyond the first would serialize on the
         # single device queue anyway, so they collapse to the sequential path.
         lanes = 1
@@ -2406,7 +2552,7 @@ class WarpEngine:
         # workspace per lane, shared with run(). The dense group maps stay per call:
         # their size is budgeted from free memory at the call, and parking up to half
         # the card between calls would starve whatever runs next.
-        workspaces = self._acquire_workspaces(device, lanes, max_capacity)
+        workspaces = self._acquire_workspaces(device, lanes, max_capacity, sizing.factor)
         lane_resources = [
             ws.lane(wp.zeros(max_group * n_voxels, dtype=wp.int64, device=device), lanes > 1)
             for ws in workspaces
@@ -4165,7 +4311,7 @@ class WarpEngine:
         assert (
             q_photon_alt.capacity == q_electron.capacity == q_electron_alt.capacity == capacity
         ), "drain queues differ in capacity"
-        max_blocks = _blind_max_blocks(device, capacity, self.queue_factor)
+        max_blocks = _blind_max_blocks(device, capacity, workspace.queue_factor)
         issued = 0
         block = rounds
         while True:

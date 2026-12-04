@@ -255,7 +255,9 @@ def test_equal_calls_allocate_no_queues_and_a_change_refits(device: str, monkeyp
         return real(capacity, dev)
 
     monkeypatch.setattr(engine_module, "_upload_queue", counting)
-    engine = _engine(device)
+    # An explicit factor is used as given (capacity = chunk * factor, no floor), so
+    # the allocations below are the pool's arithmetic, not the auto sizing rule's.
+    engine = _engine(device, queue_factor=16)
     engine.run(PARALLEL, n_histories=600, n_batches=2, seed=SEED)
     assert len(allocations) == 4  # one lane: two ping-pong pairs
     engine.run(PARALLEL, n_histories=600, n_batches=2, seed=SEED + 1)
@@ -268,7 +270,7 @@ def test_equal_calls_allocate_no_queues_and_a_change_refits(device: str, monkeyp
 
 def test_pool_holds_what_the_last_call_needed(device: str) -> None:
     """Never the largest call so far: a tiny call after a big one shrinks the pool."""
-    engine = _engine(device, chunk_size=4096)
+    engine = _engine(device, chunk_size=4096, queue_factor=16)  # as given: no floor
     engine.run(PARALLEL, n_histories=4096, n_batches=1, seed=SEED)
     assert engine._idle_workspace_bytes(device) == engine_module._queue_bytes(4096, 16, 1)
     engine.run(PARALLEL, n_histories=64, n_batches=1, seed=SEED)
@@ -295,7 +297,7 @@ def test_idle_workspace_bytes_match_the_sizing_model(device: str) -> None:
     The Dij auto sizing counts idle pooled bytes as free (an acquirer reuses or
     releases them before allocating), so the two must use one accounting.
     """
-    engine = _engine(device, chunk_size=256)
+    engine = _engine(device, chunk_size=256, queue_factor=16)
     engine.run(PARALLEL, n_histories=512, n_batches=2, seed=SEED)
     expected = engine_module._queue_bytes(256, engine.queue_factor, 1)
     assert engine._idle_workspace_bytes(device) == expected
@@ -327,11 +329,12 @@ def test_dij_auto_group_size_after_a_run_equals_a_fresh_engine(device: str, monk
     monkeypatch.setattr(WarpEngine, "_run_dij_shard", spy)
     dij = dict(source=LATTICE8, n_histories_per_beamlet=100, n_batches=2, seed=SEED)
 
-    fresh = _engine(device, chunk_size=chunk)
+    # Explicit factor: the queue bytes modeled above are exactly chunk * qf slots.
+    fresh = _engine(device, chunk_size=chunk, queue_factor=qf)
     current[:] = [fresh]
     want = fresh.run_dij(**dij)
 
-    warm = _engine(device, chunk_size=chunk)
+    warm = _engine(device, chunk_size=chunk, queue_factor=qf)
     current[:] = [warm]
     warm.run(PARALLEL, n_histories=4 * chunk, n_batches=1, seed=SEED)
     assert warm._idle_workspace_bytes(device) > 0
