@@ -49,6 +49,21 @@ Stated approximations, named here because this is where they are implemented:
 
 Photons at or below ``pcut`` deposit their energy locally and terminate.
 
+**Air outside the grid** (``air_gap="transport"``, :mod:`pyradmc.physics_options`):
+with an :class:`~pyradmc.geometry.air_gap.AirGap` a photon is tracked through the
+air box with the same interactions as in a voxel, in a homogeneous medium of the
+air's material and density. The air is one region, not voxels, so it is tracked
+*analogically*: a free path sampled from the air's own total cross-section is set
+against the distance to the end of the region
+(:func:`~pyradmc.geometry.air_gap.air_region_distance`), and a photon that reaches
+it is carried across the face by
+:data:`~pyradmc.transport.electron.BOUNDARY_NUDGE_CM` along the face normal, into
+the grid or out of the world. A Woodcock flight that leaves the grid restarts from
+the grid's surface: the free path is memoryless, so dropping its part beyond the
+surface is exact. Energy left in the air (a charged secondary at or below ECUT, a
+photon at or below PCUT) is booked as escaped, like a photon leaving the box.
+Under ``"vacuum"`` and ``"analytic"`` the air is vacuum to a photon.
+
 **Variance reduction** (one configuration, AGENTS.md 2.10):
 
 - *Russian roulette, always on.* A Compton-scattered photon dropping
@@ -81,7 +96,8 @@ from pyradmc import (
     PHOTON_SPLIT_N,
 )
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
-from pyradmc.geometry.grid import VoxelGrid
+from pyradmc.geometry.air_gap import AirGap, box_exit_axis, box_exit_distance
+from pyradmc.geometry.grid import VoxelGrid, nudge_across_face, slab_entry_distance
 from pyradmc.physics.channel import select_photon_process
 from pyradmc.physics.compton import (
     compton_cos_theta,
@@ -97,6 +113,8 @@ from pyradmc.physics.path import sample_path_length
 from pyradmc.physics.roulette import roulette_weight
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
 from pyradmc.rng import RNGState, uniform
+from pyradmc.transport.air import AirLedger
+from pyradmc.transport.electron import AIR_GAP_MODELS, BOUNDARY_NUDGE_CM
 from pyradmc.transport.particles import (
     ELECTRON,
     PHOTON,
@@ -150,6 +168,7 @@ def photon_steps(
     is_primary: bool,
     deposit_weight: DepositWeightFn = unit_weight,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
+    air_gap: AirGap | None = None,
 ) -> float:
     """Transport one photon; secondaries go to ``spawn``. Returns removed energy.
 
@@ -180,54 +199,122 @@ def photon_steps(
 
     ``physics`` carries the run's resolved models
     (:class:`~pyradmc.physics_options.ResolvedPhysics`). This loop reads
-    ``physics.pair``, at the pair branch; see :data:`PAIR_MODELS`.
+    ``physics.pair``, at the pair branch; see :data:`PAIR_MODELS`; and
+    ``physics.air_gap``: under ``"transport"`` the photon is tracked through the
+    air of ``air_gap`` too (module docstring), and every local deposit made there
+    is booked as escaped. Under the other models ``air_gap`` is not read.
     """
-    require_implemented("pair", physics.pair, PAIR_MODELS, "the reference photon loop")
+    where = "the reference photon loop"
+    require_implemented("pair", physics.pair, PAIR_MODELS, where)
+    require_implemented("air_gap", physics.air_gap, AIR_GAP_MODELS, where)
     bethe_heitler_pair = physics.pair == "bethe-heitler"
+    # The air the photon is tracked through, or None: vacuum outside the grid (the
+    # "analytic" crossing moves charged particles only).
+    air: AirGap | None = None
+    if physics.air_gap == "transport":
+        if air_gap is None:
+            raise ValueError('air_gap="transport" needs the engine\'s AirGap')
+        air = air_gap
     escaped = 0.0
+    # Local deposits of an interaction in the air: escaped, returned with ``escaped``.
+    air_lost = AirLedger()
     e = energy
     w = weight
 
-    # Fly through the vacuum outside the grid, if born there.
-    if not grid.contains(x, y, z):
-        t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+    if air is None:
+        # Fly through the vacuum outside the grid, if born there.
+        if not grid.contains(x, y, z):
+            t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+            if math.isinf(t):
+                return w * e
+            t += _ENTRY_NUDGE_CM
+            x += t * ux
+            y += t * uy
+            z += t * uz
+            if not grid.contains(x, y, z):  # grazing-corner numerics
+                return w * e
+    elif not air.contains(x, y, z):
+        # Fly through the vacuum outside the air box, if born there.
+        t = slab_entry_distance(x, y, z, ux, uy, uz, *air.lower, *air.upper)
         if math.isinf(t):
             return w * e
         t += _ENTRY_NUDGE_CM
         x += t * ux
         y += t * uy
         z += t * uz
-        if not grid.contains(x, y, z):  # grazing-corner numerics
+        if not air.contains(x, y, z):  # grazing-corner numerics
             return w * e
 
     while True:
-        mu_majorant = cross_sections.majorant(e)
-        step = sample_path_length(mu_majorant, rng_state)
-        x += step * ux
-        y += step * uy
-        z += step * uz
-        if not grid.contains(x, y, z):
-            return escaped + w * e
+        if air is not None and not grid.contains(x, y, z):
+            # In the air: analog tracking in the one homogeneous region. The free
+            # path competes with the end of the region; reaching it first, the photon
+            # is carried across the face (into the grid, or out of the world) and
+            # its next flight is sampled afresh there: memoryless.
+            rho = air.density
+            material = air.material
+            mu_compton = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.COMPTON)
+            mu_photo = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PHOTOELECTRIC)
+            mu_pair = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PAIR)
+            mu_rayleigh = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.RAYLEIGH)
+            mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+            step = sample_path_length(mu_real, rng_state) if mu_real > 0.0 else math.inf
+            t_region, axis = air.region_step(grid, x, y, z, ux, uy, uz)
+            if step >= t_region:
+                dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                x += t_region * ux + dx
+                y += t_region * uy + dy
+                z += t_region * uz + dz
+                if not air.contains(x, y, z):
+                    return escaped + w * e
+                continue
+            x += step * ux
+            y += step * uy
+            z += step * uz
+            sink: DepositFn = air_lost
+        else:
+            mu_majorant = cross_sections.majorant(e)
+            step = sample_path_length(mu_majorant, rng_state)
+            x_start, y_start, z_start = x, y, z
+            x += step * ux
+            y += step * uy
+            z += step * uz
+            if not grid.contains(x, y, z):
+                if air is None:
+                    return escaped + w * e
+                # Out of the grid into the air: restart from the grid's surface (the
+                # flight beyond it was never taken; the free path is memoryless).
+                lo, hi = grid.origin, grid.upper_corner
+                t_exit = box_exit_distance(x_start, y_start, z_start, ux, uy, uz, *lo, *hi)
+                axis = box_exit_axis(x_start, y_start, z_start, ux, uy, uz, *lo, *hi)
+                dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                x = x_start + t_exit * ux + dx
+                y = y_start + t_exit * uy + dy
+                z = z_start + t_exit * uz + dz
+                if not air.contains(x, y, z):
+                    return escaped + w * e
+                continue
 
-        ix, iy, iz = grid.voxel_index(x, y, z)
-        rho = float(grid.density[ix, iy, iz])
-        material = int(grid.material[ix, iy, iz])
-        mu_compton = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.COMPTON)
-        mu_photo = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PHOTOELECTRIC)
-        mu_pair = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PAIR)
-        mu_rayleigh = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.RAYLEIGH)
-        mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
-        if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
-            raise RuntimeError(
-                f"Woodcock majorant violated: mu_real={mu_real:.6e} > "
-                f"majorant={mu_majorant:.6e} 1/cm at E={e:.4f} MeV, "
-                f"voxel ({ix}, {iy}, {iz}). The geometry contains material or "
-                "density the majorant declaration did not cover."
-            )
+            ix, iy, iz = grid.voxel_index(x, y, z)
+            rho = float(grid.density[ix, iy, iz])
+            material = int(grid.material[ix, iy, iz])
+            mu_compton = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.COMPTON)
+            mu_photo = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PHOTOELECTRIC)
+            mu_pair = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.PAIR)
+            mu_rayleigh = rho * cross_sections.mu_over_rho(e, material, PhotonProcess.RAYLEIGH)
+            mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+            if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
+                raise RuntimeError(
+                    f"Woodcock majorant violated: mu_real={mu_real:.6e} > "
+                    f"majorant={mu_majorant:.6e} 1/cm at E={e:.4f} MeV, "
+                    f"voxel ({ix}, {iy}, {iz}). The geometry contains material or "
+                    "density the majorant declaration did not cover."
+                )
 
-        # Delta (fictitious) scattering: no interaction, keep flying.
-        if uniform(rng_state) * mu_majorant >= mu_real:
-            continue
+            # Delta (fictitious) scattering: no interaction, keep flying.
+            if uniform(rng_state) * mu_majorant >= mu_real:
+                continue
+            sink = deposit
 
         process = select_photon_process(mu_compton, mu_photo, mu_pair, mu_rayleigh, rng_state)
 
@@ -257,13 +344,13 @@ def photon_steps(
                     spawn((ELECTRON, recoil, split_w, x, y, z, *edir))
                 else:
                     amount = split_w * recoil
-                    deposit(x, y, z, amount, deposit_weight(recoil, material) * amount)
+                    sink(x, y, z, amount, deposit_weight(recoil, material) * amount)
                 cos_gamma = compton_cos_theta(e, ratio)
                 gx, gy, gz = rotate_direction(ux, uy, uz, cos_gamma, phi)
                 e_scatter = e * ratio
                 if e_scatter <= pcut:
                     amount = split_w * e_scatter
-                    deposit(x, y, z, amount, deposit_weight(e_scatter, material) * amount)
+                    sink(x, y, z, amount, deposit_weight(e_scatter, material) * amount)
                     continue
                 copy_w = split_w
                 if e_scatter < PHOTON_ROULETTE_MEV and abs(copy_w) < PHOTON_ROULETTE_WEIGHT_CAP:
@@ -275,13 +362,13 @@ def photon_steps(
                         continue
                     copy_w = new_w
                 spawn((PHOTON, e_scatter, copy_w, x, y, z, gx, gy, gz))
-            return escaped
+            return escaped + air_lost.energy
         elif process == PhotonProcess.PHOTOELECTRIC:
             if transport_electrons and e > ecut:
                 spawn((ELECTRON, e, w, x, y, z, ux, uy, uz))  # forward, no fluorescence
             else:
-                deposit(x, y, z, w * e, deposit_weight(e, material) * w * e)
-            return escaped
+                sink(x, y, z, w * e, deposit_weight(e, material) * w * e)
+            return escaped + air_lost.energy
         else:  # pair production
             kinetic = e - 2.0 * ELECTRON_MASS_MEV
             if transport_electrons:
@@ -322,33 +409,33 @@ def photon_steps(
                         else:
                             spawn((kind, share, w, x, y, z, ux, uy, uz))  # forward
                     else:
-                        deposit(x, y, z, w * share, deposit_weight(share, material) * w * share)
+                        sink(x, y, z, w * share, deposit_weight(share, material) * w * share)
                         if kind == POSITRON:
                             annihilate_at_rest(
                                 x,
                                 y,
                                 z,
                                 rng_state,
-                                deposit,
+                                sink,
                                 spawn,
                                 pcut,
                                 w,
                                 deposit_weight(ELECTRON_MASS_MEV, material),
                             )
             else:
-                deposit(x, y, z, w * kinetic, deposit_weight(kinetic, material) * w * kinetic)
+                sink(x, y, z, w * kinetic, deposit_weight(kinetic, material) * w * kinetic)
                 annihilate_at_rest(
                     x,
                     y,
                     z,
                     rng_state,
-                    deposit,
+                    sink,
                     spawn,
                     pcut,
                     w,
                     deposit_weight(ELECTRON_MASS_MEV, material),
                 )
-            return escaped
+            return escaped + air_lost.energy
 
 
 def transport_photon(

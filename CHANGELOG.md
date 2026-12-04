@@ -17,6 +17,25 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Added
 
+- **The air gap transported with full physics: `air_gap="transport"`.** With an
+  `AirGap`, photons, electrons and positrons are transported through the air box with
+  the voxels' physics, in a homogeneous medium that is never voxelized: a particle
+  leaving the grid is followed until it comes back or leaves the box, secondaries made
+  in the air are transported, and energy left in the air is booked as escaped. Both
+  engines; on Warp the model is compiled into photon and electron kernels of its own
+  (`wp.static`), and the default kernels' generated CUDA is unchanged apart from dead
+  compile-time constants. Named approximations (`pyradmc.transport.electron`): the air
+  is field-free, and a substep there is capped by `AIR_SUBSTEP_MAX_CM` (5 cm) and the
+  region's surface instead of voxel faces. Pinned: a box on the grid equals no air gap
+  (bit for bit on the reference; to float32 rounding between the two Warp kernels);
+  books close; a water box around a small water grid gives the dose of water voxels
+  (batched chi-squared; at substep fraction 0.05 in the validation tier, where the
+  step-size effect between the two drops below 0.15 %); the lateral variance and mean
+  energy of a 15 MeV pencil after 50 cm of air are the Fermi-Eyges and CSDA values;
+  reference against Warp agrees on CPU and CUDA. New pure geometry in
+  `pyradmc.geometry.air_gap`: `air_region_distance`, `air_region_face_axis`,
+  `box_exit_distance`, `box_exit_axis`, `slab_entry_axis`, `AirGap.contains`.
+
 - **The air between nozzle and patient, without voxels: `AirGap` and
   `PhysicsOptions(air_gap=...)`.** An `AirGap` (a box of air containing the grid, given to
   either engine at construction) makes the space outside the grid air instead of vacuum.
@@ -292,6 +311,13 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **The analytic air crossing's spot was sqrt(2) too wide.** `sample_fermi_eyges_plane`
+  gave each projected plane the whole polar mean square `T L` of the scattering power;
+  each plane takes half, `<theta_x^2> = T L / 2`, `<x^2> = T L^3 / 6` (the Fermi-Eyges
+  projected moments). A 15 MeV pencil after 100 cm of air: 3.92 cm rms per plane
+  before, 2.87 cm now. Only runs with an `AirGap` under `air_gap="analytic"` move; that
+  model is unreleased.
+
 - **Water's 20 MeV radiative stopping anchor is ESTAR's 0.4086 MeV cm²/g, not 0.4008.**
   A transcription error, made in the registry and copied into three test reference tables,
   so those tests confirmed the typo instead of catching it. A new test checks every
@@ -381,6 +407,14 @@ without a field, so results are not byte-identical to the previous release.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **With an `AirGap`, `"auto"` transports the air in a forward run.** `air_gap="auto"`
+  resolves to `"transport"` for `run` and stays `"analytic"` for `run_dij`, the
+  maintainer's split. A plan optimized on a Dij and recalculated with `run` is
+  therefore computed with two air models; the difference (air-made delta rays and
+  bremsstrahlung, scatter back from the air, straggling, the hard-collision share of
+  the scattering) is not measured on a clinical plan yet. Runs without an `AirGap` do
+  not move.
 
 - **The analytic source covers the low-Z media to 1 GeV, and water is recalibrated.**
   `AnalyticCrossSections` answers for water, air, lung, adipose tissue and cortical bone

@@ -78,6 +78,29 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   Rotation draws no random number, and the hinge decouples from the field exactly as
   above, over a larger angle.
 
+- **Air outside the grid** (``air_gap="transport"``, :mod:`pyradmc.physics_options`):
+  with an :class:`~pyradmc.geometry.air_gap.AirGap`, the space inside its box and
+  outside the grid is one more region the loop steps through, with every piece of
+  the physics above, in a homogeneous medium of the air's material and density. A
+  particle leaving the grid into the box is followed until it comes back into the
+  grid or leaves the box; secondaries made in the air are stacked and transported
+  like any other; energy deposited in the air (continuous loss, a particle ending
+  there) is booked as escaped, since nothing scores outside the grid. The region's
+  surface replaces the voxel face: a substep in the air is capped at the distance
+  to the grid's entry face or the box's exit face
+  (:func:`~pyradmc.geometry.air_gap.air_region_distance`), and a particle reaching
+  it is carried across by the same nudge along the face normal, charged at the new
+  side's density. Approximations of this model, named here where it is
+  implemented: **the air is field-free** (as everywhere outside the grid, AGENTS.md
+  section 8: under a magnetic field a particle leaving the grid moves straight in
+  the air); and **a substep in the air is limited by the energy fraction, the
+  region's surface and** :data:`AIR_SUBSTEP_MAX_CM` (5 cm) **alone**, where a
+  voxel would also cap it at its face: each hinge gives the exact first two moments
+  of its lateral displacement and the Goudsmit-Saunderson angle is exact at any
+  length, but the shape of the spread converges only over several substeps, and
+  every rate of a substep is read at its start energy over up to 5 cm (the cap's
+  docstring has the measured convergence).
+
 The loop is handed the run's resolved choice per process
 (:mod:`pyradmc.physics_options`) and refuses a model it does not implement.
 
@@ -117,6 +140,7 @@ from pyradmc.geometry.grid import (
     VoxelGrid,
     distance_to_voxel_boundary,
     nudge_across_face,
+    slab_entry_distance,
     voxel_face_axis,
 )
 from pyradmc.physics.annihilation import (
@@ -142,7 +166,7 @@ from pyradmc.physics.path import sample_path_length
 from pyradmc.physics.roulette import roulette_weight
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
 from pyradmc.rng import RNGState, uniform
-from pyradmc.transport.air import analytic_air_crossing
+from pyradmc.transport.air import AirLedger, analytic_air_crossing
 from pyradmc.transport.particles import (
     ELECTRON,
     PHOTON,
@@ -154,6 +178,8 @@ from pyradmc.transport.particles import (
 )
 
 __all__ = [
+    "AIR_GAP_MODELS",
+    "AIR_SUBSTEP_MAX_CM",
     "BOUNDARY_NUDGE_CM",
     "BREMSSTRAHLUNG_MODELS",
     "GS_STEP_ENERGY_FRACTION",
@@ -168,8 +194,11 @@ __all__ = [
     "substep_pieces",
 ]
 
-AIR_GAP_MODELS: tuple[str, ...] = ("vacuum", "analytic")
-"""The ``air_gap`` models this loop implements (:mod:`pyradmc.physics_options`)."""
+AIR_GAP_MODELS: tuple[str, ...] = ("vacuum", "analytic", "transport")
+"""The ``air_gap`` models the reference loops implement (:mod:`pyradmc.physics_options`).
+
+Here and in :func:`pyradmc.transport.photon.photon_steps`, which flies
+``"analytic"`` as vacuum: that crossing moves charged particles only."""
 
 BREMSSTRAHLUNG_MODELS: tuple[str, ...] = ("thin-target", "bethe-heitler")
 """The bremsstrahlung models :func:`electron_steps` implements.
@@ -286,6 +315,44 @@ where the chords are exact instead; it is not relaxed anywhere else.
 
 Accuracy-defining (AGENTS.md 2.8): changing it needs the Fano-in-field gate and a
 measurement on realistic spectral, heterogeneous geometry, never water alone.
+"""
+
+AIR_SUBSTEP_MAX_CM: float = 5.0
+"""Longest substep in the transported air outside the grid (``air_gap="transport"``), cm.
+
+In the air nothing else bounds a substep short of the region's surface: the energy
+fraction allows metres (0.2 of a 15 MeV electron's range in air is 12 m), and there
+is no voxel face. One hinge over the whole gap gets the first two moments of the
+lateral displacement right (the Fermi-Eyges values at the step's scattering power)
+but not its shape: the lateral offset of a single random hinge is a Gaussian angle
+times a uniform lever arm, far more peaked than a Gaussian. This cap is the remedy
+PENELOPE's maximum step length ``DSMAX`` provides for thin bodies (Salvat et al.,
+PENELOPE-2018, doi:10.1787/32da5043-en): enough substeps across a gap that their
+sum is Gaussian.
+
+Measured on the reference with the Gaussian hinge instrument, 15 MeV electrons,
+the lateral offset per plane at the grid against the Fermi-Eyges variance at the
+ECUT-restricted scattering power, 20 000 samples (2026-12-04):
+
+=====  ======  =============  ===============  ==================
+gap    cap     var / FE       (IQR/1.349)^2    P(|x| < sigma_FE)
+=====  ======  =============  ===============  ==================
+100    none    1.009 (0.015)  0.47             0.748
+100    20      1.055 (0.018)  1.02             0.679
+100    10      1.052 (0.013)  1.03             0.675
+100    5       1.055 (0.013)  1.04             0.677
+100    2       1.058 (0.012)  1.04             0.674
+30     none    1.010 (0.016)  0.45             0.751
+30     10      1.021 (0.013)  0.98             0.687
+30     5       1.031 (0.012)  1.01             0.677
+30     1       1.050 (0.011)  1.04             0.674
+=====  ======  =============  ===============  ==================
+
+(A Gaussian has the last two columns at 1 and 0.683. The converged variance is
+about 4 % above the ECUT-restricted Fermi-Eyges value because the hard Moller
+collisions it leaves out are transported explicitly: the unrestricted scattering
+power is 4 % higher in air at 15 MeV.) Accuracy-defining in the sense of AGENTS.md
+2.8, like the substep fraction: changing it needs this measurement repeated.
 """
 
 BOUNDARY_NUDGE_CM: float = 1.0e-4
@@ -445,7 +512,10 @@ def electron_steps(
     ``None`` for vacuum outside the grid. Under ``physics.air_gap == "analytic"`` a
     particle that starts in its air crosses it in one sampled step before the
     vacuum flight (:func:`~pyradmc.transport.air.analytic_air_crossing`); the energy
-    left in the air is booked as escaped. Under ``"vacuum"`` it is not read.
+    left in the air is booked as escaped. Under ``"transport"`` the particle is
+    stepped through the air like through a voxel, in and out of the grid, until it
+    stops or leaves the box (module docstring); what it leaves in the air is
+    booked as escaped. Under ``"vacuum"`` it is not read.
     """
     if msc_model not in ("gaussian", "gs"):
         raise ValueError(f"unknown msc_model {msc_model!r}; expected 'gaussian' or 'gs'")
@@ -484,17 +554,43 @@ def electron_steps(
         if e <= 0.0:  # stopped in the air: a positron's latent energy goes too
             return escaped + w * latent
 
-    # Vacuum flight for a primary born outside the phantom (electron beams).
-    if not grid.contains(x, y, z):
-        t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+    # The air the particle is stepped through under "transport", or None: then
+    # outside the grid is vacuum, and the world ends at the grid surface.
+    air: AirGap | None = None
+    if physics.air_gap == "transport":
+        if air_gap is None:
+            raise ValueError('air_gap="transport" needs the engine\'s AirGap')
+        air = air_gap
+
+    if air is None:
+        # Vacuum flight for a primary born outside the phantom (electron beams).
+        if not grid.contains(x, y, z):
+            t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+            if math.isinf(t):
+                return escaped + w * (e + latent)
+            t += _ENTRY_NUDGE_CM
+            x += t * ux
+            y += t * uy
+            z += t * uz
+            if not grid.contains(x, y, z):
+                return escaped + w * (e + latent)
+    elif not air.contains(x, y, z):
+        # Vacuum flight to the air box, for a particle born outside it.
+        t = slab_entry_distance(x, y, z, ux, uy, uz, *air.lower, *air.upper)
         if math.isinf(t):
             return escaped + w * (e + latent)
         t += _ENTRY_NUDGE_CM
         x += t * ux
         y += t * uy
         z += t * uz
-        if not grid.contains(x, y, z):
+        if not air.contains(x, y, z):
             return escaped + w * (e + latent)
+
+    def in_world(px: float, py: float, pz: float) -> bool:
+        """Whether a position is still transported: in the grid, or in the air box."""
+        if air is None:
+            return grid.contains(px, py, pz)
+        return air.contains(px, py, pz)
 
     def deposit_or_escape(px: float, py: float, pz: float, amount: float, factor: float) -> float:
         """Deposit at a point if it is inside the transport grid; else escaped.
@@ -548,6 +644,26 @@ def electron_steps(
         return out
 
     while True:
+        # The air region the particle is in, or None in the grid (always None
+        # unless the air is transported).
+        region = air if air is not None and not grid.contains(x, y, z) else None
+        if e <= ecut and region is not None:
+            # Terminal in the air: the energy stays there, outside the scored grid,
+            # and a positron annihilates at rest there; its photons are transported.
+            left = AirLedger()
+            if is_positron:
+                annihilate_at_rest(
+                    x,
+                    y,
+                    z,
+                    rng_state,
+                    left,
+                    spawn,
+                    pcut,
+                    w,
+                    deposit_weight(ELECTRON_MASS_MEV, region.material),
+                )
+            return escaped + w * e + left.energy
         if e <= ecut:
             # Terminal: local deposit; the current position is inside the grid.
             ix, iy, iz = grid.voxel_index(x, y, z)
@@ -567,20 +683,27 @@ def electron_steps(
                 )
             return escaped
 
-        ix, iy, iz = grid.voxel_index(x, y, z)
-        rho = float(grid.density[ix, iy, iz])
-        material = int(grid.material[ix, iy, iz])
+        ix, iy, iz = 0, 0, 0
+        if region is not None:
+            # The air is one homogeneous medium: no voxel, no face inside it.
+            rho = region.density
+            material = region.material
+        else:
+            ix, iy, iz = grid.voxel_index(x, y, z)
+            rho = float(grid.density[ix, iy, iz])
+            material = int(grid.material[ix, iy, iz])
 
         # --- magnetic field at the substep start -----------------------------------
         # Sampled once per substep and held over both chords (with a face-capped
         # substep a per-voxel map is then exact). A zero vector is the field-free
         # path: no cap, no rotation, no random number — byte-identical to ``None``.
+        # The air outside the grid is field-free (module docstring).
         has_field = False
         b_mag = 0.0
         b_ux = 0.0
         b_uy = 0.0
         b_uz = 0.0
-        if field is not None:
+        if field is not None and region is None:
             bx, by, bz = field.sample(x, y, z)
             b2 = bx * bx + by * by + bz * bz
             if b2 > 0.0:
@@ -612,6 +735,10 @@ def electron_steps(
                 cross_sections.scattering_power(e, material, ecut) * rho
             )
             s_max = min(s_max, s_theta)
+        if region is not None:
+            # In the air the region's surface is far: cap the substep so that the
+            # hinges across a gap sum to a Gaussian spread (AIR_SUBSTEP_MAX_CM).
+            s_max = min(s_max, AIR_SUBSTEP_MAX_CM)
         if has_field:
             # Curvature cap (LORENTZ_STEP_ANGLE_MAX): bound the gyration angle per
             # substep so each straight chord stays close to the arc it stands for.
@@ -629,8 +756,12 @@ def electron_steps(
         # invariant holds to that tolerance and the next substep re-reads its
         # voxel — the stated approximation of this scheme.
         # A long step has no face cap: it crosses faces between exterior voxels freely.
+        # In the air the region's surface is the face: the grid's entry face or the
+        # box's exit face, whichever the path meets first.
         s_boundary = math.inf
-        if exterior <= 0.0:
+        if region is not None:
+            s_boundary = region.region_step(grid, x, y, z, ux, uy, uz)[0] + BOUNDARY_NUDGE_CM
+        elif exterior <= 0.0:
             s_boundary = (
                 distance_to_voxel_boundary(
                     x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
@@ -805,10 +936,10 @@ def electron_steps(
             y += dy
             z += dz
             carry = BOUNDARY_NUDGE_CM
-            if not grid.contains(x, y, z):
+            if not in_world(x, y, z):
                 return escaped + w * (e + latent)
             continue
-        if not grid.contains(x, y, z):
+        if not in_world(x, y, z):
             return escaped + w * (e + latent)
 
         mean_square = cross_sections.scattering_power(e, material, ecut) * rho * path
@@ -861,9 +992,13 @@ def electron_steps(
         if exterior > 0.0:
             cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
         else:
-            s2_face = distance_to_voxel_boundary(
-                x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-            )
+            region_axis = 0
+            if region is not None:
+                s2_face, region_axis = region.region_step(grid, x, y, z, ux, uy, uz)
+            else:
+                s2_face = distance_to_voxel_boundary(
+                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                )
             if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
                 # A face-limited substep ends on its face unless the hinge turned the
                 # particle away from it by more than a nudge. The exact test alone is
@@ -874,9 +1009,12 @@ def electron_steps(
                 s2 = s2_face
                 event_pending = False
                 crossing = True
-                axis = voxel_face_axis(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-                )
+                if region is not None:
+                    axis = region_axis
+                else:
+                    axis = voxel_face_axis(
+                        x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                    )
                 if has_field:
                     half = (
                         lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
@@ -892,13 +1030,15 @@ def electron_steps(
         if crossing:
             # On the face: carry across (along the normal, see above), or stop just
             # inside if terminal; the micron is charged by the next substep there.
+            # In the air the face is the grid's (carried into the grid) or the box's
+            # (carried out of the world).
             nudge = -BOUNDARY_NUDGE_CM if e <= ecut else BOUNDARY_NUDGE_CM
             dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
             x += dx
             y += dy
             z += dz
             carry = BOUNDARY_NUDGE_CM
-        if not grid.contains(x, y, z):
+        if not in_world(x, y, z):
             return escaped + w * (e + latent)
 
         # --- discrete event at the end of the substep ---------------------------------

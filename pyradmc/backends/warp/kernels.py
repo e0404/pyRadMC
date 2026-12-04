@@ -57,6 +57,7 @@ from pyradmc.data.materials import WATER
 from pyradmc.geometry.field import FIELD_NONE
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, spawn_stream, uniform
 from pyradmc.transport.electron import (
+    AIR_SUBSTEP_MAX_CM,
     BOUNDARY_NUDGE_CM,
     LORENTZ_STEP_ANGLE_MAX,
     STEP_HINGE_THETA2_MAX,
@@ -65,6 +66,7 @@ from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
 __all__ = [
     "AIR_GAP_ANALYTIC",
+    "AIR_GAP_TRANSPORT",
     "AIR_GAP_VACUUM",
     "BREMS_BETHE_HEITLER",
     "BREMS_THIN_TARGET",
@@ -143,6 +145,7 @@ POSITRON_MOLLER_AT_REST = 0
 POSITRON_BHABHA_IN_FLIGHT = 1
 AIR_GAP_VACUUM = 0
 AIR_GAP_ANALYTIC = 1
+AIR_GAP_TRANSPORT = 2
 
 KERNEL_PHYSICS_CODES: dict[str, dict[str, int]] = {
     "bremsstrahlung": {"thin-target": BREMS_THIN_TARGET, "bethe-heitler": BREMS_BETHE_HEITLER},
@@ -151,7 +154,11 @@ KERNEL_PHYSICS_CODES: dict[str, dict[str, int]] = {
         "moller-at-rest": POSITRON_MOLLER_AT_REST,
         "bhabha-in-flight": POSITRON_BHABHA_IN_FLIGHT,
     },
-    "air_gap": {"vacuum": AIR_GAP_VACUUM, "analytic": AIR_GAP_ANALYTIC},
+    "air_gap": {
+        "vacuum": AIR_GAP_VACUUM,
+        "analytic": AIR_GAP_ANALYTIC,
+        "transport": AIR_GAP_TRANSPORT,
+    },
 }
 """Process -> model name -> the code the kernels implement it under.
 
@@ -230,6 +237,10 @@ slab_entry_distance = _p.slab_entry_distance
 air_path_length = _p.air_path_length
 sample_fermi_eyges_plane = _p.sample_fermi_eyges_plane
 air_passage = _p.air_passage
+air_region_distance = _p.air_region_distance
+air_region_face_axis = _p.air_region_face_axis
+box_exit_distance = _p.box_exit_distance
+box_exit_axis = _p.box_exit_axis
 distance_to_voxel_boundary = _p.distance_to_voxel_boundary
 voxel_face_axis = _p.voxel_face_axis
 nudge_across_face = _p.nudge_across_face
@@ -891,6 +902,104 @@ def _annihilate_at_rest(
     )
 
 
+# --- the transported air (air_gap="transport") --------------------------------------
+# A kernel compiled for the model may make a local deposit in the air outside the
+# grid, where nothing scores: these two book it as escaped there and act as their
+# grid-only counterparts in the grid. They take the counterparts' arguments first,
+# so a site reads the same in both arms of its wp.static switch. Only a kernel
+# compiled for the model calls them.
+
+
+@wp.func
+def _deposit_in_world(
+    edep: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    si: GridInfo,
+    base: int,
+    x: float,
+    y: float,
+    z: float,
+    energy: float,
+    factor: float,
+    dose_to_water: int,
+    escaped: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+):
+    """:func:`_deposit` inside the transport grid; escaped in the air outside it."""
+    if point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+        _deposit(edep, deposited, unscored, si, base, x, y, z, energy, factor, dose_to_water)
+    else:
+        _escape(escaped, energy)
+
+
+@wp.func
+def _annihilate_in_world(
+    x: float,
+    y: float,
+    z: float,
+    si: GridInfo,
+    state: WarpRNGState,
+    q_photon: Queue,
+    edep: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    pcut: float,
+    beamlet: int,
+    base: int,
+    weight: float,
+    factor: float,
+    dose_to_water: int,
+    escaped: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+):
+    """:func:`_annihilate_at_rest`, whose photons are transported from the air too.
+
+    Only the deposit it makes when PCUT is at or above 511 keV depends on where it
+    happens: in the air it is escaped.
+    """
+    if pcut >= ELECTRON_MASS_MEV and not point_inside(
+        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+    ):
+        _escape(escaped, weight * 2.0 * ELECTRON_MASS_MEV)
+        return
+    _annihilate_at_rest(
+        x,
+        y,
+        z,
+        si,
+        state,
+        q_photon,
+        edep,
+        deposited,
+        unscored,
+        pcut,
+        beamlet,
+        base,
+        weight,
+        factor,
+        dose_to_water,
+    )
+
+
+@wp.func
+def _photon_coefficients(tab: Tables, mat: int, rho: float, e: float):
+    """Return the four linear attenuation coefficients of one medium (transported air).
+
+    Compton, photoelectric, pair and coherent, in the order and with the lookups of
+    the photon kernel's voxel branch.
+    """
+    mu_compton = rho * lookup_2d(
+        tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+    )
+    mu_photo = rho * lookup_2d(tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
+    mu_pair = rho * lookup_2d(tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
+    mu_rayleigh = rho * lookup_2d(
+        tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+    )
+    return mu_compton, mu_photo, mu_pair, mu_rayleigh
+
+
 # --- batch reduction: fixed-point energy maps -> per-voxel dose mean & sigma ------
 #
 # Moves the scoring finalize (the mass divide and the batch mean/variance) onto the
@@ -1361,15 +1470,30 @@ class PhotonModelTables:
     coulomb_high)`` arguments of
     :func:`pyradmc.physics.pair.sample_pair_electron_energy`
     (:class:`pyradmc.data.pair.PairScreening`).
+
+    ``air_*`` are the ``"transport"`` air-gap model's world data, as on
+    :class:`ElectronModelTables`: the air box corners, its density and its
+    material's table row (:class:`pyradmc.geometry.air_gap.AirGap`).
+
+    A kernel that takes this struct gets a 1-element placeholder on the array of a
+    model it was not compiled for, and zeros on the scalars.
     """
 
     pair_screening: wp.array2d(dtype=float)
+    air_x_lo: float
+    air_y_lo: float
+    air_z_lo: float
+    air_x_hi: float
+    air_y_hi: float
+    air_z_hi: float
+    air_density: float
+    air_material: int
 
 
-_PHOTON_KERNELS: dict[tuple[int], wp.Kernel] = {}
+_PHOTON_KERNELS: dict[tuple[int, bool], wp.Kernel] = {}
 
 
-def make_photon_kernel(pair_model: int) -> wp.Kernel:
+def make_photon_kernel(pair_model: int, air_gap_model: int = AIR_GAP_VACUUM) -> wp.Kernel:
     """Compile-time specialisation of the photon kernel on its physics model (cached).
 
     The photon counterpart of :func:`make_electron_kernel`, and the same
@@ -1382,15 +1506,24 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
     other model is compiled in a Warp module of its own (``module="unique"``,
     same options) on the first run that selects it, and reads its data from
     ``model``, a :class:`PhotonModelTables`.
+
+    The air-gap model is the second key, and only ``"transport"`` changes the
+    photon kernel: a photon then is tracked through the air box too, analogically
+    in the one homogeneous region and by Woodcock in the grid (mirror of
+    :func:`pyradmc.transport.photon.photon_steps`), and every local deposit made in
+    the air is escaped. ``"vacuum"`` and ``"analytic"`` share the vacuum kernel.
     """
-    key = (pair_model,)
+    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC, AIR_GAP_TRANSPORT):
+        raise ValueError(f"no photon kernel for air-gap model code {air_gap_model}")
+    transport_air = air_gap_model == AIR_GAP_TRANSPORT
+    key = (pair_model, transport_air)
     cached = _PHOTON_KERNELS.get(key)
     if cached is not None:
         return cached
     if pair_model not in (PAIR_UNIFORM_SPLIT, PAIR_BETHE_HEITLER):
         raise ValueError(f"no photon kernel for pair model code {pair_model}")
     bethe_heitler_pair = pair_model == PAIR_BETHE_HEITLER
-    if key == (PAIR_UNIFORM_SPLIT,):
+    if key == (PAIR_UNIFORM_SPLIT, False):
         decorate = wp.kernel
         model_type: type = int  # placeholder: the default kernel takes no model data
     else:
@@ -1447,56 +1580,179 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
         state.slots = slots
         state.idx = tid
 
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            t = slab_entry_distance(
-                x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
-            )
-            if t >= _INFINITY_CM:
-                _escape(escaped, w * e)
-                return
-            t += _ENTRY_NUDGE_CM
-            x += t * ux
-            y += t * uy
-            z += t * uz
+        # Model dispatch (air gap, compile time): under "transport" the world ends at
+        # the air box, not the grid, and the vacuum flight goes to the box.
+        if wp.static(transport_air):
+            if not point_inside(
+                x, y, z,
+                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+            ):  # fmt: skip
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                )  # fmt: skip
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * e)
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * e)
+                    return
+        else:
             if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * e)
-                return
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * e)
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * e)
+                    return
 
         while True:
-            mu_majorant = lookup_1d(tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
-            step = sample_path_length(mu_majorant, state)
-            x += step * ux
-            y += step * uy
-            z += step * uz
-            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * e)
-                return
+            if wp.static(transport_air):
+                # Mirror of the reference loop's transported air: analog tracking in
+                # the one homogeneous region, Woodcock in the grid; a flight that
+                # leaves the grid restarts from its surface (memoryless), and a
+                # photon reaching a region face is carried across along its normal.
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    rho = model.air_density
+                    mat = model.air_material
+                    mu_compton, mu_photo, mu_pair, mu_rayleigh = _photon_coefficients(
+                        tab, mat, rho, e
+                    )
+                    mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                    step = float(_INFINITY_CM)
+                    if mu_real > 0.0:
+                        step = sample_path_length(mu_real, state)
+                    t_region = air_region_distance(
+                        x, y, z, ux, uy, uz,
+                        gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    )  # fmt: skip
+                    if step >= t_region:
+                        axis = air_region_face_axis(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
+                        dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                        x += t_region * ux + dx
+                        y += t_region * uy + dy
+                        z += t_region * uz + dz
+                        if not point_inside(
+                            x, y, z,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        ):  # fmt: skip
+                            _escape(escaped, w * e)
+                            return
+                        continue
+                    x += step * ux
+                    y += step * uy
+                    z += step * uz
+                else:
+                    mu_majorant = lookup_1d(
+                        tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                    )
+                    step = sample_path_length(mu_majorant, state)
+                    x_start = x
+                    y_start = y
+                    z_start = z
+                    x += step * ux
+                    y += step * uy
+                    z += step * uz
+                    if not point_inside(
+                        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                    ):
+                        t_exit = box_exit_distance(
+                            x_start, y_start, z_start, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        )  # fmt: skip
+                        axis = box_exit_axis(
+                            x_start, y_start, z_start, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        )  # fmt: skip
+                        dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                        x = x_start + t_exit * ux + dx
+                        y = y_start + t_exit * uy + dy
+                        z = z_start + t_exit * uz + dz
+                        if not point_inside(
+                            x, y, z,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        ):  # fmt: skip
+                            _escape(escaped, w * e)
+                            return
+                        continue
+                    ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                    iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                    iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                    rho = density[ix, iy, iz]
+                    mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+                    mu_compton, mu_photo, mu_pair, mu_rayleigh = _photon_coefficients(
+                        tab, mat, rho, e
+                    )
+                    mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                    if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
+                        wp.atomic_add(majorant_violations, 0, 1)
+                        _escape(escaped, w * e)
+                        return
+                    if uniform(state) * mu_majorant >= mu_real:
+                        continue  # delta (fictitious) scattering
+            else:
+                mu_majorant = lookup_1d(
+                    tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                step = sample_path_length(mu_majorant, state)
+                x += step * ux
+                y += step * uy
+                z += step * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * e)
+                    return
 
-            ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-            iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-            iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-            rho = density[ix, iy, iz]
-            mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
-            mu_compton = rho * lookup_2d(
-                tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-            )
-            mu_photo = rho * lookup_2d(
-                tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-            )
-            mu_pair = rho * lookup_2d(
-                tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-            )
-            mu_rayleigh = rho * lookup_2d(
-                tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-            )
-            mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
-            if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
-                wp.atomic_add(majorant_violations, 0, 1)
-                _escape(escaped, w * e)
-                return
+                ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                rho = density[ix, iy, iz]
+                mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+                mu_compton = rho * lookup_2d(
+                    tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_photo = rho * lookup_2d(
+                    tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_pair = rho * lookup_2d(
+                    tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_rayleigh = rho * lookup_2d(
+                    tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
+                    wp.atomic_add(majorant_violations, 0, 1)
+                    _escape(escaped, w * e)
+                    return
 
-            if uniform(state) * mu_majorant >= mu_real:
-                continue  # delta (fictitious) scattering
+                if uniform(state) * mu_majorant >= mu_real:
+                    continue  # delta (fictitious) scattering
 
             process = select_photon_process(mu_compton, mu_photo, mu_pair, mu_rayleigh, state)
 
@@ -1545,37 +1801,71 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                             )
                         else:
                             f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
-                            _deposit(
-                                edep,
-                                deposited,
-                                unscored,
-                                si,
-                                base,
-                                x,
-                                y,
-                                z,
-                                split_w * recoil,
-                                f,
-                                dose_to_water,
-                            )
+                            if wp.static(transport_air):
+                                _deposit_in_world(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * recoil,
+                                    f,
+                                    dose_to_water,
+                                    escaped,
+                                    gi,
+                                )
+                            else:
+                                _deposit(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * recoil,
+                                    f,
+                                    dose_to_water,
+                                )
                         cos_gamma = compton_cos_theta(e, ratio)
                         gx, gy, gz = rotate_direction(ux, uy, uz, cos_gamma, phi)
                         e_scatter = e * ratio
                         if e_scatter <= pcut:
                             f = _spr_factor(tab, dose_to_water, e_scatter, mat, ecut)
-                            _deposit(
-                                edep,
-                                deposited,
-                                unscored,
-                                si,
-                                base,
-                                x,
-                                y,
-                                z,
-                                split_w * e_scatter,
-                                f,
-                                dose_to_water,
-                            )
+                            if wp.static(transport_air):
+                                _deposit_in_world(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * e_scatter,
+                                    f,
+                                    dose_to_water,
+                                    escaped,
+                                    gi,
+                                )
+                            else:
+                                _deposit(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * e_scatter,
+                                    f,
+                                    dose_to_water,
+                                )
                         else:
                             copy_w = split_w
                             keep = True
@@ -1630,26 +1920,70 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                     )
                 else:
                     f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
-                    _deposit(
-                        edep, deposited, unscored, si, base, x, y, z, w * recoil, f, dose_to_water
-                    )
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * recoil,
+                            f,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * recoil,
+                            f,
+                            dose_to_water,
+                        )
                 cos_gamma = compton_cos_theta(e, ratio)
                 ux, uy, uz = rotate_direction(ux, uy, uz, cos_gamma, phi)
                 e *= ratio
                 if e <= pcut:
-                    _deposit(
-                        edep,
-                        deposited,
-                        unscored,
-                        si,
-                        base,
-                        x,
-                        y,
-                        z,
-                        w * e,
-                        _spr_factor(tab, dose_to_water, e, mat, ecut),
-                        dose_to_water,
-                    )
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                        )
                     return
                 if e < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
                     # Basic VR, mirror of the reference loop: roulette the softened
@@ -1676,19 +2010,36 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                         spawn_stream(state),
                     )
                 else:
-                    _deposit(
-                        edep,
-                        deposited,
-                        unscored,
-                        si,
-                        base,
-                        x,
-                        y,
-                        z,
-                        w * e,
-                        _spr_factor(tab, dose_to_water, e, mat, ecut),
-                        dose_to_water,
-                    )
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                        )
                 return
             else:  # pair production
                 kinetic = e - 2.0 * ELECTRON_MASS_MEV
@@ -1752,19 +2103,36 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                             )
                     else:
                         f = _spr_factor(tab, dose_to_water, share_e, mat, ecut)
-                        _deposit(
-                            edep,
-                            deposited,
-                            unscored,
-                            si,
-                            base,
-                            x,
-                            y,
-                            z,
-                            w * share_e,
-                            f,
-                            dose_to_water,
-                        )
+                        if wp.static(transport_air):
+                            _deposit_in_world(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_e,
+                                f,
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _deposit(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_e,
+                                f,
+                                dose_to_water,
+                            )
                     if share_p > ecut:
                         if wp.static(bethe_heitler_pair):
                             one_minus_cos = sample_pair_one_minus_cos_theta(share_p, state)
@@ -1803,6 +2171,93 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                             )
                     else:
                         f = _spr_factor(tab, dose_to_water, share_p, mat, ecut)
+                        if wp.static(transport_air):
+                            _deposit_in_world(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_p,
+                                f,
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _deposit(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_p,
+                                f,
+                                dose_to_water,
+                            )
+                        if wp.static(transport_air):
+                            _annihilate_in_world(
+                                x,
+                                y,
+                                z,
+                                si,
+                                state,
+                                q_photon_out,
+                                edep,
+                                deposited,
+                                unscored,
+                                pcut,
+                                beamlet,
+                                base,
+                                w,
+                                _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _annihilate_at_rest(
+                                x,
+                                y,
+                                z,
+                                si,
+                                state,
+                                q_photon_out,
+                                edep,
+                                deposited,
+                                unscored,
+                                pcut,
+                                beamlet,
+                                base,
+                                w,
+                                _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                                dose_to_water,
+                            )
+                else:
+                    f = _spr_factor(tab, dose_to_water, kinetic, mat, ecut)
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * kinetic,
+                            f,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
                         _deposit(
                             edep,
                             deposited,
@@ -1812,10 +2267,31 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                             x,
                             y,
                             z,
-                            w * share_p,
+                            w * kinetic,
                             f,
                             dose_to_water,
                         )
+                    if wp.static(transport_air):
+                        _annihilate_in_world(
+                            x,
+                            y,
+                            z,
+                            si,
+                            state,
+                            q_photon_out,
+                            edep,
+                            deposited,
+                            unscored,
+                            pcut,
+                            beamlet,
+                            base,
+                            w,
+                            _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
                         _annihilate_at_rest(
                             x,
                             y,
@@ -1833,28 +2309,6 @@ def make_photon_kernel(pair_model: int) -> wp.Kernel:
                             _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
                             dose_to_water,
                         )
-                else:
-                    f = _spr_factor(tab, dose_to_water, kinetic, mat, ecut)
-                    _deposit(
-                        edep, deposited, unscored, si, base, x, y, z, w * kinetic, f, dose_to_water
-                    )
-                    _annihilate_at_rest(
-                        x,
-                        y,
-                        z,
-                        si,
-                        state,
-                        q_photon_out,
-                        edep,
-                        deposited,
-                        unscored,
-                        pcut,
-                        beamlet,
-                        base,
-                        w,
-                        _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
-                        dose_to_water,
-                    )
                 return
 
     # As in make_electron_kernel: the type of ``model`` is the one thing about the
@@ -1874,7 +2328,7 @@ def photon_kernel_for(tab: Tables) -> wp.Kernel:
 
     See :func:`electron_kernel_for`. Called on the host, before a launch.
     """
-    return make_photon_kernel(int(tab.pair_model))
+    return make_photon_kernel(int(tab.pair_model), int(tab.air_gap_model))
 
 
 @wp.struct
@@ -2004,8 +2458,11 @@ def make_electron_kernel(
 
     The air-gap model is the third key: under ``"analytic"`` a particle that
     starts in the air crosses it in one sampled step before the vacuum flight,
-    mirroring :func:`pyradmc.transport.air.analytic_air_crossing`; the air's data
-    is on ``model``.
+    mirroring :func:`pyradmc.transport.air.analytic_air_crossing`; under
+    ``"transport"`` the air box is one more region the loop steps through, with
+    its surface as the face and no field (mirror of
+    :func:`pyradmc.transport.electron.electron_steps`). The air's data is on
+    ``model``.
 
     A further process is one more argument: the model code joins the cache key,
     the body reads it through ``wp.static`` at its marked sites, and
@@ -2020,11 +2477,12 @@ def make_electron_kernel(
         raise ValueError(f"no electron kernel for bremsstrahlung model code {brems_model}")
     if positron_model not in (POSITRON_MOLLER_AT_REST, POSITRON_BHABHA_IN_FLIGHT):
         raise ValueError(f"no electron kernel for positron model code {positron_model}")
-    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC):
+    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC, AIR_GAP_TRANSPORT):
         raise ValueError(f"no electron kernel for air-gap model code {air_gap_model}")
     bethe_heitler = brems_model == BREMS_BETHE_HEITLER
     in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT
     analytic_air = air_gap_model == AIR_GAP_ANALYTIC
+    transport_air = air_gap_model == AIR_GAP_TRANSPORT
     if key == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM):
         decorate = wp.kernel
         model_type: type = int  # placeholder: the default kernel takes no model data
@@ -2129,22 +2587,81 @@ def make_electron_kernel(
                         _escape(escaped, w * (e - e_out))
                         e = e_out
 
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            t = slab_entry_distance(
-                x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
-            )
-            if t >= _INFINITY_CM:
-                _escape(escaped, w * (e + latent))
-                return
-            t += _ENTRY_NUDGE_CM
-            x += t * ux
-            y += t * uy
-            z += t * uz
+        # Model dispatch (air gap, compile time): under "transport" the world ends at
+        # the air box, and the vacuum flight goes to the box (mirror of the reference).
+        if wp.static(transport_air):
+            if not point_inside(
+                x, y, z,
+                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+            ):  # fmt: skip
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                )  # fmt: skip
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * (e + latent))
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+        else:
             if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * (e + latent))
-                return
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * (e + latent))
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * (e + latent))
+                    return
 
         while True:
+            if wp.static(transport_air):
+                # In the air region (outside the grid, inside the box): one more
+                # region of the loop, homogeneous. A particle ending there leaves its
+                # energy in the air (escaped); a positron annihilates at rest there
+                # and its photons are transported (mirror of the reference loop).
+                in_air = not point_inside(
+                    x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if e <= ecut and in_air:
+                    _escape(escaped, w * e)
+                    if is_positron:
+                        _annihilate_in_world(
+                            x,
+                            y,
+                            z,
+                            si,
+                            state,
+                            q_photon,
+                            edep,
+                            deposited,
+                            unscored,
+                            pcut,
+                            beamlet,
+                            base,
+                            w,
+                            1.0,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    return
             if e <= ecut:
                 # Terminal: local deposit; the material lookup is needed for the
                 # dose-to-water factor (a source may inject a sub-cutoff electron,
@@ -2175,11 +2692,25 @@ def make_electron_kernel(
                     )
                 return
 
-            ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-            iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-            iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-            rho = density[ix, iy, iz]
-            mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+            if wp.static(transport_air):
+                # The air is one homogeneous medium: no voxel, no face inside it.
+                ix = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                iy = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                iz = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                rho = model.air_density
+                mat = model.air_material
+                if not in_air:
+                    ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                    iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                    iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                    rho = density[ix, iy, iz]
+                    mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+            else:
+                ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                rho = density[ix, iy, iz]
+                mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
 
             # --- magnetic field at the substep start (mirror of the reference loop) --
             # b_mode == FIELD_NONE is the field-free world: nothing below executes, so
@@ -2217,6 +2748,10 @@ def make_electron_kernel(
                     b_uz = bz / b_mag
                     has_field = True
 
+            if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
+                if in_air:
+                    has_field = False  # the air outside the grid is field-free
+
             # Long exact-helix step in exterior air (mirror of the reference loop): zero is
             # the current stepping, and a field-free substep never reads the map.
             exterior = 0.0
@@ -2243,6 +2778,11 @@ def make_electron_kernel(
                     * rho
                 )
                 s_max = min(s_max, s_theta)
+            if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
+                if in_air:
+                    # The hinges across a gap must sum to a Gaussian spread
+                    # (AIR_SUBSTEP_MAX_CM; mirror of the reference loop).
+                    s_max = min(s_max, AIR_SUBSTEP_MAX_CM)
             if has_field:
                 # Curvature cap (LORENTZ_STEP_ANGLE_MAX), as in the reference loop; the
                 # safety replaces it on a long step, whose chords are exact at any angle.
@@ -2255,27 +2795,75 @@ def make_electron_kernel(
             # chord's bend under a field; see the reference loop).
             # A long step has no face cap (mirror of the reference loop).
             s_boundary = _INFINITY_CM
-            if exterior <= 0.0:
-                s_boundary = (
-                    distance_to_voxel_boundary(
-                        x,
-                        y,
-                        z,
-                        ux,
-                        uy,
-                        uz,
-                        gi.x_lo,
-                        gi.y_lo,
-                        gi.z_lo,
-                        gi.sx,
-                        gi.sy,
-                        gi.sz,
-                        gi.nx,
-                        gi.ny,
-                        gi.nz,
+            if wp.static(transport_air):
+                # In the air the region's surface is the face (mirror of the reference).
+                if in_air:
+                    s_boundary = (
+                        air_region_distance(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.x_hi,
+                            gi.y_hi,
+                            gi.z_hi,
+                            model.air_x_lo,
+                            model.air_y_lo,
+                            model.air_z_lo,
+                            model.air_x_hi,
+                            model.air_y_hi,
+                            model.air_z_hi,
+                        )
+                        + BOUNDARY_NUDGE_CM
                     )
-                    + BOUNDARY_NUDGE_CM
-                )
+                elif exterior <= 0.0:
+                    s_boundary = (
+                        distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                        + BOUNDARY_NUDGE_CM
+                    )
+            else:
+                if exterior <= 0.0:
+                    s_boundary = (
+                        distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                        + BOUNDARY_NUDGE_CM
+                    )
             s_geometry = min(s_max, s_boundary)
             sigma_moller = rho * lookup_2d(
                 tab.moller, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
@@ -2567,13 +3155,33 @@ def make_electron_kernel(
                 y += dy
                 z += dz
                 carry = BOUNDARY_NUDGE_CM
+                if wp.static(transport_air):
+                    if not point_inside(
+                        x, y, z,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    ):  # fmt: skip
+                        _escape(escaped, w * (e + latent))
+                        return
+                else:
+                    if not point_inside(
+                        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                    ):
+                        _escape(escaped, w * (e + latent))
+                        return
+                continue
+            if wp.static(transport_air):
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+            else:
                 if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
                     _escape(escaped, w * (e + latent))
                     return
-                continue
-            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * (e + latent))
-                return
 
             mean_square = (
                 lookup_2d(
@@ -2674,36 +3282,34 @@ def make_electron_kernel(
             if exterior > 0.0:
                 cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
             else:
-                s2_face = distance_to_voxel_boundary(
-                    x,
-                    y,
-                    z,
-                    ux,
-                    uy,
-                    uz,
-                    gi.x_lo,
-                    gi.y_lo,
-                    gi.z_lo,
-                    gi.sx,
-                    gi.sy,
-                    gi.sz,
-                    gi.nx,
-                    gi.ny,
-                    gi.nz,
-                )
-                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                    # A face-limited substep ends on its face unless the hinge turned the
-                    # particle away by more than a nudge; the exact test alone leaves a
-                    # particle a rounding residue short of the face stuck for ever (mirror
-                    # of the reference loop).
-                    d2_scale = 0.0
-                    if s2 > 0.0:
-                        d2_scale = s2_face / s2
-                    d2 = d2 * d2_scale
-                    s2 = s2_face
-                    event_pending = False
-                    crossing = True
-                    axis = voxel_face_axis(
+                if wp.static(transport_air):
+                    if in_air:
+                        s2_face = air_region_distance(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
+                    else:
+                        s2_face = distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                else:
+                    s2_face = distance_to_voxel_boundary(
                         x,
                         y,
                         z,
@@ -2720,6 +3326,62 @@ def make_electron_kernel(
                         gi.ny,
                         gi.nz,
                     )
+                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                    # A face-limited substep ends on its face unless the hinge turned the
+                    # particle away by more than a nudge; the exact test alone leaves a
+                    # particle a rounding residue short of the face stuck for ever (mirror
+                    # of the reference loop).
+                    d2_scale = 0.0
+                    if s2 > 0.0:
+                        d2_scale = s2_face / s2
+                    d2 = d2 * d2_scale
+                    s2 = s2_face
+                    event_pending = False
+                    crossing = True
+                    if wp.static(transport_air):
+                        if in_air:
+                            axis = air_region_face_axis(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                        else:
+                            axis = voxel_face_axis(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                    else:
+                        axis = voxel_face_axis(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
                     if has_field:
                         half = (
                             lorentz_rotation_angle(
@@ -2765,9 +3427,18 @@ def make_electron_kernel(
                 y += dy
                 z += dz
                 carry = BOUNDARY_NUDGE_CM
-            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * (e + latent))
-                return
+            if wp.static(transport_air):
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+            else:
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * (e + latent))
+                    return
 
             # --- discrete event at the end of the substep -----------------------------
             # Positron model dispatch, third site. POSITRON_BHABHA_IN_FLIGHT: one

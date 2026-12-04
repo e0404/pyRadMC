@@ -1471,6 +1471,45 @@ median branch/baseline ratios were 1.021, 1.014 and 1.013 (12 MeV electrons, 6 a
 machine's power-state drift (section 8). A timing on stable hardware is still owed
 before this merges to develop.
 
+**Option A, the transported air, 2026-12-04.** `air_gap="transport"` makes the box
+minus the grid one more region of both step loops, with the voxels' physics in a
+homogeneous medium and no voxels. `"auto"` now resolves to it for `run`, and stays
+`"analytic"` for `run_dij`. Navigation is two boxes: from a point in the air the
+region ends where a straight path enters the grid or leaves the box
+(`air_region_distance`), and that surface takes the voxel face's place in the
+electron substep cap, the second-chord rule and the crossing nudge along the face
+normal, so the boundary handling is the voxels' own. Photons are tracked analogically
+in the air (its own total cross-section against the region's surface), by Woodcock in
+the grid; a Woodcock flight leaving the grid restarts from its surface, which the
+memoryless free path makes exact. Energy left in the air goes to the escaped ledger,
+so the books close as before. The exterior-air long steps were not reused: they exist
+to lift the gyration cap inside voxels under a field, and the air outside the grid is
+field-free, as the vacuum there always was. One parameter is new,
+`AIR_SUBSTEP_MAX_CM` (5 cm): without it a 15 MeV electron crossed 100 cm of air in one
+hinge, whose lateral second moment is right but whose shape is not (interquartile
+variance 0.47 of Fermi-Eyges); with it the spread is Gaussian to the measurement's
+resolution (table in its docstring). Measured checks: the per-plane lateral variance
+of a 15 MeV pencil after 50 cm of air is the Fermi-Eyges value at the unrestricted
+scattering power, the mean energy the CSDA one; a water "air" box around a small
+water grid returns what water voxels return, reference against Warp agrees on CPU and
+CUDA, and the default kernels' generated CUDA is unchanged apart from dead
+compile-time constants. At 2 million histories the water box resolves a step-size
+effect: at the shipped substep fraction a 10 MeV electron field gets +0.4 to +0.7 % in
+the deeper layers of the small grid against water voxels (chi-squared 155 on 64
+voxels), because substeps in the box are not cut at the 1 cm faces. That is the size
+of the voxels' own dependence on voxel size (0.5 cm voxels move the last layer by
+-0.7 %), and at substep fraction 0.05 the layers agree within 0.13 % (chi-squared 76
+on 64), which the validation tier gates. A 100 MeV spot after 50 cm of air
+(`examples/air_gap_demo.py`) shows what the forward run and the Dij differ by: 2 %
+more skin dose on the axis and 5 to 10 % less 0.5 cm off it under transport (the
+Goudsmit-Saunderson core and tail against the analytic Gaussian, and air-made delta
+rays), depth doses within 1 %. Comparing A with B exposed an error in B: the analytic
+crossing sampled each projected plane with the whole polar mean square `T L`, a spot
+√2 too wide; it now takes half, as the Fermi-Eyges projected moments say
+(`fix(physics)` before the model). With that, A and B agree at the grid face within
+the hard-collision share of the scattering power B leaves out (4 % of the variance in
+air at 15 MeV).
+
 ## Energy domain and append-only grids, 2026-11-12
 
 Groundwork for energies above 20 MeV, without a scope change: AGENTS.md sections 1 and 6

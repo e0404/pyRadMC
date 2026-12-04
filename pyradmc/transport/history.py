@@ -70,7 +70,8 @@ def transport_history(
     energy
         Primary energy in MeV (kinetic, for charged particles).
     x, y, z, ux, uy, uz
-        Start position (cm) and unit direction; outside the grid is vacuum.
+        Start position (cm) and unit direction; outside the grid is vacuum, or
+        the air of ``air_gap``.
     grid, cross_sections, rng_state, deposit
         As in the step loops.
     pcut, ecut
@@ -113,8 +114,10 @@ def transport_history(
         clinical set, for callers that drive a history directly.
     air_gap
         The engine's :class:`~pyradmc.geometry.air_gap.AirGap`, or ``None``; handed
-        to the electron loop, which crosses it under ``physics.air_gap``.
-        Photons fly it as vacuum under the ``"analytic"`` model.
+        to both step loops, which cross it under ``physics.air_gap``: under
+        ``"transport"`` every particle is transported through it and what is left
+        there is escaped; under ``"analytic"`` only the electron loop reads it and
+        photons fly it as vacuum.
     """
     stack: list[StackEntry] = [(kind, energy, weight, x, y, z, ux, uy, uz)]
     escaped = 0.0
@@ -150,6 +153,7 @@ def transport_history(
                 is_primary=is_primary,
                 deposit_weight=deposit_weight,
                 physics=physics,
+                air_gap=air_gap,
             )
         else:
             escaped += electron_steps(

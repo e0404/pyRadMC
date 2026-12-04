@@ -135,12 +135,17 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         ),
         # "vacuum": outside the grid is vacuum (no AirGap, or the air ignored).
         # "analytic": a charged particle starting in the air crosses it in one
-        # sampled Fermi-Eyges step to the grid (pyradmc.physics.air). Its choice
-        # keys on the world (an AirGap) and the entry point, not on energy.
+        # sampled Fermi-Eyges step to the grid (pyradmc.physics.air).
+        # "transport": every particle is transported through the air with the
+        # voxels' physics until it enters the grid or leaves the box, and may come
+        # back (pyradmc.transport.electron, pyradmc.transport.photon). The choice
+        # keys on the world (an AirGap) and the entry point, not on energy: the
+        # maintainer's split is the transported air for a forward run and the
+        # analytic crossing for a Dij.
         "air_gap": ProcessModels(
-            models=("vacuum", "analytic"),
-            auto_clinical="analytic",
-            auto_high_energy="analytic",
+            models=("vacuum", "analytic", "transport"),
+            auto_clinical="transport",
+            auto_high_energy="transport",
             auto_dij="analytic",
             world_absent="vacuum",
         ),
@@ -236,8 +241,19 @@ class PhysicsOptions:
         the grid in one sampled step: Fermi-Eyges position and angle offsets and
         the mean CSDA energy loss (:mod:`pyradmc.physics.air`, which names the
         approximations). Photons fly the air as vacuum, and a particle leaving the
-        grid escapes. What ``"auto"`` resolves to with an air gap, for ``run`` and
-        ``run_dij`` alike.
+        grid escapes. What ``"auto"`` resolves to with an air gap in ``run_dij``.
+
+        ``"transport"`` — photons, electrons and positrons are transported through
+        the air with the physics of the voxels, in a homogeneous medium of the air
+        gap's material and density that is never voxelized. A particle leaving the
+        grid into the air box is followed until it comes back into the grid or
+        leaves the box, and the secondaries it makes there are transported too.
+        Energy left in the air is booked as escaped. Its approximations (the air
+        is field-free, and a substep there ends only on the grid or box surface)
+        are named in :mod:`pyradmc.transport.electron`. What ``"auto"`` resolves
+        to with an air gap in a forward ``run``: a plan optimized on a Dij and
+        recalculated forward therefore differs by what the analytic crossing
+        leaves out.
 
     An unknown name raises ``ValueError`` listing the valid ones.
     """

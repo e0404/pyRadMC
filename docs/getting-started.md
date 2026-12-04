@@ -365,15 +365,36 @@ engine = WarpEngine(grid=grid, cross_sections=xs, air_gap=gap)
 
 How the air is crossed is the `air_gap` process of `PhysicsOptions`:
 
+- `"transport"` transports photons, electrons and positrons through the air with the
+  same physics as in the voxels, in a homogeneous medium that is never voxelized. A
+  particle that leaves the grid into the box is followed until it comes back into the
+  grid or leaves the box, and the delta rays, bremsstrahlung and scatter it makes in
+  the air are transported too. The air is field-free, and a substep in it is at most
+  5 cm long. This is what `"auto"` resolves to for a forward `run`.
 - `"analytic"` moves each charged particle across the air in one sampled step, with
   Fermi-Eyges position and angle spread and the mean (CSDA) energy loss. No secondaries
   are made in the air, photons cross it as vacuum, and a particle leaving the grid
-  escapes. This is what `"auto"` resolves to, for `run` and `run_dij` alike.
+  escapes. This is what `"auto"` resolves to for `run_dij`, where one step per primary
+  keeps a beamlet's cost in the patient.
 - `"vacuum"` ignores the air.
+
+A plan optimized on a Dij and recalculated with `run` is therefore computed with two
+air models, and the forward dose differs from the Dij's by what the analytic crossing
+leaves out: delta rays and bremsstrahlung made in the air that reach the skin, scatter
+and backscatter from the air back into the grid, energy-loss straggling, the
+single-scattering tail of the angular spread (the analytic spread is Gaussian), and
+the hard-collision share of the scattering in the air (a few percent of its
+variance). For a 100 MeV spot after 50 cm of air, `examples/air_gap_demo.py`
+measures 2 % more skin dose on the axis and 5 to 10 % less half a centimetre off it
+under transport, and depth doses within 1 %; it has not been measured on a clinical
+plan yet. To
+compare like with like, pin both entry points to one model, with
+`PhysicsOptions(air_gap="analytic")` in `run` or `"transport"` in `run_dij`.
 
 The air's cross-sections are the source's own for the air material; both the analytic
 and the tabulated source answer for air. Energy left in the air is
-booked as escaped.
+booked as escaped. The box's medium need not be air: any material the cross-section
+source answers for, at any density, is transported the same way.
 
 Photonuclear and electronuclear interactions are not modelled. The estimate in
 [Validation](validation.md) puts their share below 0.1 % of the dose, and neutron dose

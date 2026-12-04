@@ -38,7 +38,28 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.physics.air import air_passage, sample_fermi_eyges_plane
 from pyradmc.rng import RNGState
 
-__all__ = ["AirCrossing", "analytic_air_crossing", "csda_energy_after"]
+__all__ = ["AirCrossing", "AirLedger", "analytic_air_crossing", "csda_energy_after"]
+
+
+class AirLedger:
+    """Deposit callback for energy left in the air: it is escaped, never scored.
+
+    The ``"transport"`` model's step loops hand it, in place of the scorer, to the
+    sites that deposit locally when the particle is in the air (an interaction
+    there, a particle ending there): the air is outside the transport grid, where
+    nothing scores, so the energy joins the escaped ledger the loop returns. Has
+    the signature of :data:`~pyradmc.transport.particles.DepositFn` and books only
+    the physical amount, like every escaped entry.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing booked."""
+        self.energy = 0.0
+
+    def __call__(self, x: float, y: float, z: float, amount: float, scored: float) -> None:
+        """Book ``amount`` (weight-energy, MeV) as left in the air."""
+        self.energy += amount
+
 
 _BISECTION_STEPS = 60  # halves the log-energy bracket below float64 resolution
 

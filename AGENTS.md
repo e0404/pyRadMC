@@ -378,17 +378,30 @@ These outlive the work that produced them. Each is a live constraint, not histor
   electron beam at any energy above the range-validation instruments, so no electron-beam
   result is certified until one passes in the validation tier. Until then an electron-beam
   dose is research output, and the documentation says so wherever it describes one.
-- **Outside the grid is vacuum unless an `AirGap` says otherwise, and its crossing is
-  analytic for now.** With an `AirGap` (world data, section 2.10) the `air_gap` process
-  decides how the air is crossed. `"analytic"` is one sampled Fermi-Eyges step per
-  charged particle with the CSDA loss. Its approximations are named in
-  `pyradmc/physics/air.py`: Gaussian scattering at one energy, no straggling, no
-  secondaries made in the air (so no air-generated delta rays reach the skin), photons
-  crossing as vacuum, and no return of a particle that leaves the grid. It is what
-  `"auto"` resolves to for both entry points until a transported crossing exists. The
-  maintainer's intended split is analytic for `run_dij` and transported for `run`, so a
-  plan optimized on the Dij and recalculated forward differs by what the analytic model
-  leaves out; measure that difference before calling either certified.
+- **Outside the grid is vacuum unless an `AirGap` says otherwise; a forward run
+  transports the air and a Dij crosses it analytically.** With an `AirGap` (world data,
+  section 2.10) the `air_gap` process decides how the air is crossed, and `"auto"`
+  takes the maintainer's split: `"transport"` for `run`, `"analytic"` for `run_dij`.
+  `"transport"` steps photons, electrons and positrons through the air box with the
+  voxels' physics, in and out of the grid, and books what is left in the air as
+  escaped. Its approximations are named in `pyradmc/transport/electron.py`: the air is
+  field-free, and a substep there is limited by the energy fraction, the region's
+  surface and `AIR_SUBSTEP_MAX_CM` (5 cm, accuracy-defining; its docstring has the
+  measured convergence of the lateral spread) instead of voxel faces. Against water
+  voxels, a water box gives +0.4 to +0.7 % in the deeper layers of a 10 MeV electron
+  field at the shipped substep fraction, the size of the voxels' own dependence on
+  voxel size, and agrees within 0.15 % at fraction 0.05
+  (`tests/validation/test_air_gap_transport.py`). `"analytic"` is one sampled
+  Fermi-Eyges step per charged particle with the CSDA loss; its approximations are
+  named in `pyradmc/physics/air.py`: Gaussian scattering at one energy and the
+  ECUT-restricted scattering power (a few percent less variance than transported air),
+  no straggling, no secondaries made in the air (so no air-generated delta rays reach
+  the skin), photons crossing as vacuum, and no return of a particle that leaves the
+  grid. A plan optimized on the Dij and recalculated forward therefore differs by what
+  the analytic model leaves out; measure that difference on a clinical plan before
+  calling either certified. `AIR_SUBSTEP_MAX_CM` was chosen by the agent that
+  implemented the model, from the measurement in its docstring, and awaits the
+  maintainer's confirmation.
 - **Photonuclear and electronuclear interactions are not modelled** (maintainer decision,
   2026-12-02). An order-of-magnitude estimate, not a measurement, puts the dose they
   carry below 0.1 % of the total in a VHEE beam in tissue. Oxygen's photonuclear
@@ -546,7 +559,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the loss bookkeeping by varying `LORENTZ_STEP_ANGLE_MAX` on the air-density Fano cavity.
 - **Outside the transport grid there is no magnetic field.** The world beyond the grid
   is vacuum and field-free: a charged particle born outside flies straight to the entry
-  face, and one that leaves does not come back. An MR-linac setup therefore extends the
+  face, and one that leaves does not come back. An `AirGap` transported as air
+  (`air_gap="transport"`) is field-free too: a particle there scatters and slows but is
+  not bent, and may come back into the grid. An MR-linac setup therefore extends the
   transport grid with real air voxels to the phase-space or head exit plane; the head
   pre-solve's straight slide of contaminant electrons and the fringe field in the head
   are not modelled. On each target, `None` is pinned byte-identical to an explicit

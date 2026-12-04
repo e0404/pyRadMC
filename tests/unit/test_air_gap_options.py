@@ -5,7 +5,8 @@ see: whether the engine has an :class:`~pyradmc.geometry.air_gap.AirGap` at all
 (world data, AGENTS.md 2.10), and whether the run is a forward ``run`` or a
 ``run_dij``. Without an air gap the only model is ``"vacuum"``, today's
 behaviour; ``"auto"`` resolves to it and naming another model is an error. With
-one, ``"auto"`` takes the row's per-entry choice.
+one, ``"auto"`` takes the row's per-entry choice: the transported crossing for a
+forward ``run`` and the analytic one for a ``run_dij`` (the maintainer's split).
 """
 
 from __future__ import annotations
@@ -31,8 +32,15 @@ class TestRegistration:
     def test_models(self) -> None:
         row = PHYSICS_MODELS["air_gap"]
         assert row.models[0] == "vacuum"
-        assert "analytic" in row.models
+        assert row.models == ("vacuum", "analytic", "transport")
         assert row.world_absent == "vacuum"
+
+    def test_auto_rule(self) -> None:
+        """Transported for a forward run at any energy, analytic for a Dij."""
+        row = PHYSICS_MODELS["air_gap"]
+        assert row.auto_clinical == "transport"
+        assert row.auto_high_energy == "transport"
+        assert row.auto_dij == "analytic"
 
     def test_default_resolution_is_vacuum(self) -> None:
         assert CLINICAL_PHYSICS.air_gap == "vacuum"
@@ -51,9 +59,10 @@ class TestWithoutAnAirGap:
     def test_auto_is_vacuum(self, entry: str) -> None:
         assert _resolve(entry=entry).air_gap == "vacuum"
 
-    def test_naming_a_model_that_needs_air_raises(self) -> None:
+    @pytest.mark.parametrize("model", ["analytic", "transport"])
+    def test_naming_a_model_that_needs_air_raises(self, model: str) -> None:
         with pytest.raises(ValueError, match="AirGap"):
-            _resolve(PhysicsOptions(air_gap="analytic"))
+            _resolve(PhysicsOptions(air_gap=model))
 
     def test_other_processes_are_unaffected(self) -> None:
         plain = resolve_physics("auto", max_energy_mev=150.0, primary_kinds=("electron",))
@@ -67,9 +76,16 @@ class TestWithAnAirGap:
         expected = row.auto_dij if entry == "dij" else row.auto_clinical
         assert _resolve(world=("air_gap",), entry=entry).air_gap == expected
 
-    def test_auto_does_not_depend_on_energy(self) -> None:
-        for energy in (6.0, 150.0):
-            assert _resolve(world=("air_gap",), energy=energy).air_gap == "analytic"
+    @pytest.mark.parametrize("energy", [6.0, 150.0])
+    def test_auto_does_not_depend_on_energy(self, energy: float) -> None:
+        assert _resolve(world=("air_gap",), energy=energy).air_gap == "transport"
+        assert _resolve(world=("air_gap",), energy=energy, entry="dij").air_gap == "analytic"
+
+    @pytest.mark.parametrize("model", ["analytic", "transport"])
+    @pytest.mark.parametrize("entry", ["run", "dij"])
+    def test_explicit_model_wins_at_either_entry(self, model: str, entry: str) -> None:
+        resolved = _resolve(PhysicsOptions(air_gap=model), world=("air_gap",), entry=entry)
+        assert resolved.air_gap == model
 
     def test_explicit_vacuum_is_allowed(self) -> None:
         """Ignoring the air is an explicit, user-owned choice."""

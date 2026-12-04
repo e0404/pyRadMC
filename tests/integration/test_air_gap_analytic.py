@@ -13,6 +13,10 @@ Oracles, from the crossing outwards:
   provenance names the air and the model, a one-spot Dij equals the open-field
   run bit for bit, and reference against Warp agrees by the batched chi-squared.
 
+A forward run resolves ``"auto"`` to the transported air (``"transport"``,
+``tests/integration/test_air_gap_transport.py``) and a Dij to this model, so the
+runs here name ``"analytic"`` explicitly (:data:`ANALYTIC`).
+
 The cross-section source is the analytic one, which answers for the registry's air.
 Every expectation is computed from what that source answers.
 """
@@ -43,6 +47,7 @@ ENERGY = 15.0  # MeV: about 3 cm of Fermi-Eyges offset over 100 cm of air
 CENTER = (5.0, 5.0, -100.0)  # the nozzle exit: 100 cm of air before the grid at z = 0
 GAP = AirGap(lower=(-20.0, -20.0, -101.0), upper=(30.0, 30.0, 11.0))
 Z_BOUND = 4.0
+ANALYTIC = PhysicsOptions(air_gap="analytic")
 
 
 def _grid() -> VoxelGrid:
@@ -160,7 +165,7 @@ class TestReference:
         assert plain.energy_escaped == pinned.energy_escaped
 
     def test_books_close_and_provenance_names_the_air(self) -> None:
-        result = _ref().run(_spot(), n_histories=200, n_batches=2, seed=SEED)
+        result = _ref().run(_spot(), n_histories=200, n_batches=2, seed=SEED, physics=ANALYTIC)
         balance = result.energy_deposited + result.energy_escaped + result.energy_unscored
         assert balance == pytest.approx(result.energy_emitted, rel=1e-12)
         assert result.provenance.physics.air_gap == "analytic"
@@ -170,7 +175,7 @@ class TestReference:
         """Lateral spread at the first layer: about 3 cm of Fermi-Eyges offset at 15 MeV."""
         kwargs = dict(n_histories=400, n_batches=2, seed=SEED)
         vacuum = _ref(None).run(_spot(), **kwargs).dose
-        air = _ref().run(_spot(), **kwargs).dose
+        air = _ref().run(_spot(), physics=ANALYTIC, **kwargs).dose
         centre = (5, 5, 0)
         assert air[centre] < 0.5 * vacuum[centre]
 
@@ -182,7 +187,7 @@ class TestReference:
         dij = engine.run_dij(
             spots, n_histories_per_beamlet=200, n_batches=2, seed=SEED, truncation=0.0
         )
-        run = engine.run(_spot(), n_histories=200, n_batches=2, seed=SEED)
+        run = engine.run(_spot(), n_histories=200, n_batches=2, seed=SEED, physics=ANALYTIC)
         np.testing.assert_array_equal(dij.column_dense(0), run.dose)
         assert dij.provenance.physics.air_gap == "analytic"
 
@@ -214,8 +219,10 @@ class TestWarp:
         np.testing.assert_array_equal(plain.dose, pinned.dose)
 
     def test_matches_the_reference(self, device: str) -> None:
-        ref = _ref().run(_spot(), n_histories=1_600, n_batches=8, seed=SEED)
-        warp = _warp(device).run(_spot(), n_histories=16_000, n_batches=8, seed=SEED)
+        ref = _ref().run(_spot(), n_histories=1_600, n_batches=8, seed=SEED, physics=ANALYTIC)
+        warp = _warp(device).run(
+            _spot(), n_histories=16_000, n_batches=8, seed=SEED, physics=ANALYTIC
+        )
         mask = (ref.dose > 0.1 * ref.dose.max()) & (ref.dose_sigma > 0) & (warp.dose_sigma > 0)
         assert np.count_nonzero(mask) > 50
         assert_chi2_consistent_batched(
@@ -229,7 +236,9 @@ class TestWarp:
         )
 
     def test_books_close(self, device: str) -> None:
-        result = _warp(device).run(_spot(), n_histories=4_000, n_batches=2, seed=SEED)
+        result = _warp(device).run(
+            _spot(), n_histories=4_000, n_batches=2, seed=SEED, physics=ANALYTIC
+        )
         balance = result.energy_deposited + result.energy_escaped + result.energy_unscored
         assert balance == pytest.approx(result.energy_emitted, rel=1e-4)
         assert result.provenance.physics.air_gap == "analytic"
@@ -241,5 +250,7 @@ class TestWarp:
         dij = _warp(device).run_dij(
             spots, n_histories_per_beamlet=2_000, n_batches=2, seed=SEED, truncation=0.0
         )
-        run = _warp(device).run(_spot(), n_histories=2_000, n_batches=2, seed=SEED)
+        run = _warp(device).run(
+            _spot(), n_histories=2_000, n_batches=2, seed=SEED, physics=ANALYTIC
+        )
         np.testing.assert_array_equal(dij.column_dense(0), run.dose)

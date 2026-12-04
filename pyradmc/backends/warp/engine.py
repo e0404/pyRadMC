@@ -108,6 +108,9 @@ logger = logging.getLogger(__name__)
 
 _E_MAX_MARGIN = 1.0 + 1.0e-6  # table upper edge strictly above the primary energy
 
+_AIR_GAP_MODELS_WITH_DATA = ("analytic", "transport")
+"""The ``air_gap`` models whose kernels read the air's box, density and material."""
+
 # Salt so the device pre-solve buffer's record-sampling stream is independent of the
 # transport stream, which is seeded from the bare (seed, history) — a within-device
 # concern only; cross-target agreement is statistical (AGENTS.md 2.3).
@@ -5005,23 +5008,14 @@ class WarpEngine:
         ``(ecut, e_max)``. The fields of a model the kernel was not compiled for
         carry a 1-element placeholder it never reads.
         """
-        analytic_air = physics.air_gap == "analytic"
-        if bh_host is None and positron_host is None and not analytic_air:
+        reads_air = physics.air_gap in _AIR_GAP_MODELS_WITH_DATA
+        if bh_host is None and positron_host is None and not reads_air:
             return 0
         model = kernels.ElectronModelTables()
         # The air gap's world data: scalars, read only by a kernel compiled for the
-        # "analytic" model (the resolver refuses that model without an AirGap).
-        gap = self.air_gap
-        if analytic_air and gap is not None:
-            model.air_x_lo, model.air_y_lo, model.air_z_lo = gap.lower
-            model.air_x_hi, model.air_y_hi, model.air_z_hi = gap.upper
-            model.air_density = gap.density
-            model.air_material = gap.material
-        else:
-            model.air_x_lo = model.air_y_lo = model.air_z_lo = 0.0
-            model.air_x_hi = model.air_y_hi = model.air_z_hi = 0.0
-            model.air_density = 0.0
-            model.air_material = 0
+        # "analytic" or "transport" model (the resolver refuses both without an
+        # AirGap).
+        self._set_air_fields(model, physics)
 
         def upload(values) -> wp.array:
             return wp.array(values.astype(np.float32), dtype=float, device=device)
@@ -5092,9 +5086,22 @@ class WarpEngine:
         from the source here and uploaded once per device: they depend on
         neither cutoff nor the energy grid.
         """
-        if physics.pair != "bethe-heitler":
+        transported_air = physics.air_gap == "transport"
+        if physics.pair != "bethe-heitler" and not transported_air:
             return 0
         model = kernels.PhotonModelTables()
+        # The air box a photon is tracked through, under "transport" only (the
+        # analytic crossing moves charged particles): zeros otherwise, unread.
+        self._set_air_fields(model, physics if transported_air else CLINICAL_PHYSICS)
+        if physics.pair != "bethe-heitler":
+            placeholder = _lru_get(state.table_arrays, ("model-placeholder",))
+            if placeholder is None:
+                placeholder = wp.zeros((1, 1), dtype=float, device=device)
+                _lru_put(
+                    state.table_arrays, ("model-placeholder",), placeholder, 2 * _TABLES_RESIDENT
+                )
+            model.pair_screening = placeholder
+            return model
         key = ("pair-bethe-heitler",)
         screening = _lru_get(state.table_arrays, key)
         if screening is None:
@@ -5109,6 +5116,28 @@ class WarpEngine:
             _lru_put(state.table_arrays, key, screening, 2 * _TABLES_RESIDENT)
         model.pair_screening = screening
         return model
+
+    def _set_air_fields(
+        self,
+        model: kernels.ElectronModelTables | kernels.PhotonModelTables,
+        physics: ResolvedPhysics,
+    ) -> None:
+        """Write the air gap's box, density and material onto a model struct.
+
+        Zeros when the resolved model reads no air (or the engine has none): a
+        kernel not compiled for an air model never reads them.
+        """
+        gap = self.air_gap
+        if physics.air_gap in _AIR_GAP_MODELS_WITH_DATA and gap is not None:
+            model.air_x_lo, model.air_y_lo, model.air_z_lo = gap.lower
+            model.air_x_hi, model.air_y_hi, model.air_z_hi = gap.upper
+            model.air_density = gap.density
+            model.air_material = gap.material
+        else:
+            model.air_x_lo = model.air_y_lo = model.air_z_lo = 0.0
+            model.air_x_hi = model.air_y_hi = model.air_z_hi = 0.0
+            model.air_density = 0.0
+            model.air_material = 0
 
     def _model_entry(self, tab: Tables, device: str) -> tuple:
         """Return the ``(tab, electron model, photon model)`` record of a resident ``tab``.
