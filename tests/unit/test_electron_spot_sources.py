@@ -274,3 +274,74 @@ class TestPhaseSpaceStatistics:
         slope_v = cols["uz"].astype(np.float64) / -cols["ux"].astype(np.float64)
         assert abs(_z_std(slope_v, DIV_V)) < Z_BOUND
         assert np.all(cols["ux"] < 0.0)
+
+
+def _array_formula(source, spot: int, seed: int, offset: int, n: int) -> dict[str, np.ndarray]:
+    """The batch as first written, on ``(n, 3)`` arrays: the bits the engine was pinned on.
+
+    Kept here verbatim so that a faster rewrite of ``sample_batch`` is held to the
+    same IEEE operations in the same order, not to the same statistics.
+    """
+    m = source._model
+    bitgen = np.random.PCG64(seed)
+    bitgen.advance(4 * offset)
+    draws = np.random.Generator(bitgen).random((n, 4))
+    r1 = np.sqrt(-2.0 * np.log(np.maximum(draws[:, 0], 1.0e-300)))
+    a1 = 2.0 * np.pi * draws[:, 1]
+    r2 = np.sqrt(-2.0 * np.log(np.maximum(draws[:, 2], 1.0e-300)))
+    a2 = 2.0 * np.pi * draws[:, 3]
+    z1u, z1v = r1 * np.cos(a1), r1 * np.sin(a1)
+    z2u, z2v = r2 * np.cos(a2), r2 * np.sin(a2)
+    off_u = m.sigma_u * z1u
+    off_v = m.sigma_v * z1v
+    slope_u = m.divergence_u * (m.correlation_u * z1u + math.sqrt(1.0 - m.correlation_u**2) * z2u)
+    slope_v = m.divergence_v * (m.correlation_v * z1v + math.sqrt(1.0 - m.correlation_v**2) * z2v)
+    u = np.asarray(m.u_axis)
+    v = np.asarray(m.v_axis)
+    position = np.asarray(m.centers[spot]) + off_u[:, None] * u + off_v[:, None] * v
+    direction = np.asarray(m.direction) + slope_u[:, None] * u + slope_v[:, None] * v
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    return {
+        "x": position[:, 0].astype(np.float32),
+        "y": position[:, 1].astype(np.float32),
+        "z": position[:, 2].astype(np.float32),
+        "ux": direction[:, 0].astype(np.float32),
+        "uy": direction[:, 1].astype(np.float32),
+        "uz": direction[:, 2].astype(np.float32),
+    }
+
+
+_ROOT_HALF = math.sqrt(0.5)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"divergence_u": 0.0, "divergence_v": 0.0, "correlation_u": 0.0, "correlation_v": 0.0},
+        {"direction": (-1.0, 0.0, 0.0), "u_axis": (0.0, 1.0, 0.0), "v_axis": (0.0, 0.0, 1.0)},
+        {
+            "direction": (_ROOT_HALF, 0.0, _ROOT_HALF),
+            "u_axis": (_ROOT_HALF, 0.0, -_ROOT_HALF),
+            "v_axis": (0.0, -1.0, 0.0),
+        },
+        {"direction": (0.0, -0.0, 1.0), "u_axis": (-0.0, 1.0, 0.0), "v_axis": (-1.0, 0.0, -0.0)},
+        {"divergence_u": 0.05, "divergence_v": 0.08, "correlation_u": -1.0, "correlation_v": 1.0},
+    ],
+    ids=["emittance", "parallel", "rotated", "oblique", "signed-zeros", "wide"],
+)
+def test_batch_is_bit_identical_to_the_array_formula(overrides: dict[str, object]) -> None:
+    """``sample_batch`` reproduces the original ``(n, 3)`` formula bit for bit.
+
+    Its per-component, block-threaded form is a performance rewrite
+    (docs/decisions.md, 2026-12-04): the same float64 operations in the same order,
+    each block drawing its slice of the one stream, so every engine result keyed on
+    these columns is unchanged. Compared as bit patterns, so a signed zero counts.
+    """
+    source = _emittance(**overrides)
+    # 300 000 histories run threaded, in blocks (electron_spot._PARALLEL_BLOCK).
+    for spot, offset, n in ((0, 0, 300_000), (1, 123_457, 20_000), (2, 10**9, 1_000)):
+        got = source.sample_beamlet_batch(SEED, offset, n, spot)
+        want = _array_formula(source, spot, SEED, offset, n)
+        for name, column in want.items():
+            np.testing.assert_array_equal(got[name].view(np.uint32), column.view(np.uint32))
