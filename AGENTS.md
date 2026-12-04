@@ -564,20 +564,39 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the engine gave an
   air-density gap 2.9 times the Fano dose per mass; after it the field-free residual at
   air contrast is a step-size effect of about -2 % at the shipped substep fraction for a
-  thin gap, halving at 0.03 and within 1 % at 0.02. At VHEE energies every gap is thin:
-  the water-side substep may reach 4 to 10 g/cm², so a 2 cm gap reads -0.8 to -1.0 % at
-  a tenth of the density and -1.2 to -1.5 % at air density at 50 to 200 MeV. It shrinks
-  toward zero with the fraction (-0.2 / -0.3 % at 0.01, 200 MeV), so it is convergence,
-  not a bias (`tests/validation/test_fano_vhee.py`, docs/decisions.md). Its practical
-  meaning: at the shipped fraction a VHEE beam's low-density regions carry about 1 %
-  less dose per mass than converged transport gives. Whether to shorten the step at
-  VHEE energies is open (maintainer, 2026-12-04): it is decided with the performance
-  work, after a measurement at lung density and on a realistic geometry, since the
-  shorter step costs run time. Any change to the
+  thin gap, halving at 0.03 and within 1 % at 0.02. At VHEE energies every gap is thin
+  where the substep is long: in the VHEE Fano fixture (lateral voxels 4 to 12 cm) the
+  water-side substep reaches 4 to 10 g/cm², and a 2 or 5 cm gap reads -0.55 to -0.80 % at
+  lung density (0.26), -0.8 to -1.1 % at a tenth and -1.2 to -1.5 % at air density at 50
+  to 200 MeV. It shrinks toward zero with the fraction (-0.2 / -0.3 % at 0.01, 200 MeV),
+  so it is convergence, not a bias (`tests/validation/test_fano_vhee.py`). In cubic
+  voxels the face caps the substep instead and the residual follows the voxel: -0.2 to
+  -0.3 % at 2.5 mm and lung density (50 to 100 MeV), barely moved by the fraction. On a
+  realistic geometry (slab and thorax phantoms, 3 x 3 cm spot fields, 100 and 200 MeV,
+  2.5 mm) fractions 0.20 to 0.02 agree within 0.03 % of the maximum in lung, at its
+  interfaces and in bone, at 1.7 to 2.3 times the run time; below 0.02 the dose moves by
+  0.5 to 2.5 % of the maximum and does not converge, because of the GS-table defect in
+  the next item (docs/decisions.md, "Substep fraction at VHEE energies"). The fraction
+  therefore stays 0.20; the maintainer's decision on a VHEE step limit waits for the GS
+  fix and a repeat of the realistic measurement. Any change to the
   boundary handling, the nudge or the chord split needs
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
   converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on
   both loops.
+- **The Goudsmit-Saunderson table is not step-consistent above about 50 MeV.** A node
+  with Lambda at or above `_SERIES_MIN_LAMBDA` (300) comes from the Legendre series cut
+  at `_MOMENT_L_MAX` (1024) orders. At VHEE screening (eta 2e-9 at 100 MeV, 5e-10 at
+  200 MeV) that series cannot resolve Lambda of 300 to a few thousand (<theta²> about
+  1e-5 to 1e-4 at 200 MeV): the node carries a spurious tail and, normalized to the
+  exact first moment, a collapsed core. Both loops share the tables. Composed over 3 cm
+  of water at 200 MeV, 0.25 and 0.125 cm steps give a lateral variance 20 and 37 % below
+  single-scattering composition, while 0.5 and 3 cm steps agree with it. Face-limited
+  2.5 mm substeps at 200 MeV fall in that band (water, lung), so the shipped VHEE
+  lateral spread depends on the voxel size through it. 8192 orders remove the collapse
+  but leave the spread 23 to 28 % high, so the fix is a construction change, not a
+  constant. Pinned as a strict xfail in `tests/unit/test_gs_vhee_table.py`; decided by
+  the maintainer (docs/decisions.md, 2026-12-04). Until it is fixed, no VHEE step-length
+  measurement (fraction, voxel size, a step cap) has a converged reference.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp

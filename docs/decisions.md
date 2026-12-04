@@ -1488,6 +1488,222 @@ module runs about 20 minutes.
 the test passed `queue_factor=64`. Fixed the same day by sizing the queues from the
 run's energy (next section); the gates now run on the default engine.
 
+## Substep fraction at VHEE energies, 2026-12-04 (awaiting the maintainer's decision)
+
+The question left open above: should the GS substep fraction (0.20) be shortened at
+50 to 250 MeV? Measured on the shared RTX A6000, CUDA, `"auto"` physics, shipped ECUT and
+PCUT; nothing in `pyradmc/` changed. Scripts and raw results are local (`local_step/`).
+
+**Recommendation: keep 0.20. Fix the Goudsmit-Saunderson table at VHEE screening
+first (below), then repeat the realistic part of this study.** In voxels of 2.5 mm the
+fraction does not limit a VHEE electron's substep; the voxel face does. Fractions 0.20
+and 0.02 give region doses within 0.03 % of the maximum (0.1 % on the central axis),
+and 0.02 costs 1.7 to 2.3 times the run time. Below 0.02 the dose moves by 0.5 to 2.5 %
+of the maximum, without converging. That movement comes from a defect in the GS tables,
+not from the step.
+
+**Fano at lung density** (photon-free, the instrument and fixture of
+`test_fano_vhee.py`: walls of one CSDA range, lateral voxels 4 cm at 50 MeV and 12 cm at
+200 MeV, 0.5 cm in z; gap / adjacent walls − 1, in %, mean of five seeds ± standard
+error):
+
+| Energy, gap | Gap density | 0.20 | 0.10 | 0.05 | 0.02 | 0.01 |
+|---|---|---|---|---|---|---|
+| 50 MeV, 2 cm | 0.26 | −0.55 ± 0.02 | −0.33 ± 0.04 | −0.15 ± 0.05 | −0.00 ± 0.04 | +0.05 ± 0.03 |
+| 50 MeV, 2 cm | 0.10 | −0.80 ± 0.04 | −0.49 ± 0.03 | −0.31 ± 0.02 | −0.12 ± 0.06 | −0.05 ± 0.04 |
+| 50 MeV, 5 cm | 0.26 | −0.57 ± 0.02 | −0.37 ± 0.05 | −0.18 ± 0.05 | −0.09 ± 0.05 | +0.02 ± 0.04 |
+| 50 MeV, 5 cm | 0.10 | −0.84 ± 0.03 | −0.58 ± 0.01 | −0.31 ± 0.04 | −0.08 ± 0.03 | +0.05 ± 0.02 |
+| 200 MeV, 2 cm | 0.26 | −0.73 ± 0.05 | −0.64 ± 0.08 | −0.48 ± 0.07 | −0.19 ± 0.07 | −0.07 ± 0.07 |
+| 200 MeV, 2 cm | 0.10 | −0.99 ± 0.05 | −0.84 ± 0.04 | −0.72 ± 0.03 | −0.35 ± 0.04 | −0.19 ± 0.03 |
+| 200 MeV, 5 cm | 0.26 | −0.80 ± 0.04 | −0.67 ± 0.06 | −0.48 ± 0.04 | −0.28 ± 0.05 | −0.11 ± 0.04 |
+| 200 MeV, 5 cm | 0.10 | −1.09 ± 0.02 | −0.97 ± 0.04 | −0.70 ± 0.02 | −0.36 ± 0.02 | −0.17 ± 0.03 |
+
+Lung density gives about two thirds of the residual at a tenth of water's density. The
+5 cm gap reads like the 2 cm gap. In every row the residual shrinks toward zero as the
+fraction shrinks.
+
+**The residual belongs to the fixture's long substeps, not to VHEE stepping in a
+clinical grid.** With lateral voxels of 4 to 12 cm, an electron running nearly parallel
+to the gap takes a substep of up to a fifth of its range. In cubic voxels the face caps
+every substep at about the voxel diagonal. The same cavity with cubic voxels (gap 20 cm
+wide, or 40 cm at 200 MeV and 0.5 cm, where eight seeds were run; % as above):
+
+| Energy, cubic voxel | 0.26 at 0.20 | 0.26 at 0.02 | 0.10 at 0.20 | 0.10 at 0.02 | 0.001 at 0.20 | 0.001 at 0.02 |
+|---|---|---|---|---|---|---|
+| 50 MeV, 0.25 cm | −0.16 ± 0.06 | −0.07 ± 0.05 | −0.21 ± 0.08 | −0.08 ± 0.04 | −0.26 ± 0.07 | −0.16 ± 0.06 |
+| 50 MeV, 0.5 cm | −0.27 ± 0.05 | −0.03 ± 0.03 | −0.43 ± 0.06 | −0.21 ± 0.05 | −0.60 ± 0.07 | −0.34 ± 0.05 |
+| 50 MeV, 1.0 cm | −0.61 ± 0.04 | +0.04 ± 0.04 | −0.65 ± 0.06 | +0.04 ± 0.03 | −1.01 ± 0.13 | −0.07 ± 0.06 |
+| 100 MeV, 0.25 cm | −0.23 ± 0.09 | −0.18 ± 0.09 | −0.32 ± 0.08 | −0.18 ± 0.06 | | |
+| 200 MeV, 0.5 cm | −0.31 ± 0.06 | −0.22 ± 0.06 | −0.58 ± 0.08 | −0.41 ± 0.07 | | |
+| 200 MeV, 1.0 cm | −0.82 ± 0.13 | −0.56 ± 0.08 | −0.57 ± 0.07 | −0.25 ± 0.07 | −1.30 ± 0.28 | −0.59 ± 0.15 |
+
+The residual follows the voxel size: −0.2 to −0.3 % at 2.5 mm and lung density. In
+fine voxels it hardly responds to the fraction, because the face, not the fraction,
+already limits the substep. The fraction matters only where 0.20 times the range
+exceeds the voxel. Above about 30 MeV in water at 2.5 mm, that holds for every
+fraction down to 0.02. The fine-voxel cavities have fewer histories in the gap, so their
+seed scatter is larger (walls agree within 0.2 to 1.7 %).
+
+**Realistic geometry.** Tabulated EPICS media (compiled to 210 MeV), 2.5 mm voxels, 1e7
+histories per run, eight seeds per fraction. Two kinds of beam: a 3 x 3 cm field (7 x 7
+parallel Gaussian spots, pitch 0.5 cm, sigma 3 mm) and a single sigma-3 mm spot. Three
+phantoms:
+
+- a slab phantom, 12 x 12 x 30 cm: water, then cortical bone at 3 to 5 cm, then lung of
+  density 0.26 at 8 to 18 cm;
+- the validation tier's synthetic thorax (`thorax_hu`) at 2.5 mm, with the field through
+  one lung;
+- the same thorax, with the field through the sternum and the spine.
+
+Regions are taken in the beam core: lung more than 1 cm from an edge, 0.5 cm either side
+of a lung or bone interface, bone, other soft tissue, and the central-axis depth dose
+(1 x 1 cm). Every difference is seed-paired: same seed, other fraction. Paired, the
+errors are 3 to 10 times smaller than for independent arms, because the source sampling
+is shared. Differences are given as a % of D_max of the reference's depth dose, ±
+standard error. The chi-squared statistic is over 0.5 cm blocks, with the seeds as
+batches; the null is 1.
+
+| Case, comparison | lung | lung at interface | tissue at lung | bone | tissue at bone | CAX, largest | blocks chi2/null |
+|---|---|---|---|---|---|---|---|
+| slab field 100 MeV, 0.20 vs 0.02 | +0.03 ± 0.00 | +0.03 ± 0.01 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.09 ± 0.03 | 1.3 |
+| slab field 100 MeV, 0.20 vs 0.01 | +0.26 ± 0.01 | +0.21 ± 0.01 | +0.20 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | +0.51 ± 0.04 | 7.8 |
+| slab field 100 MeV, 0.20 vs 0.005 | +0.59 ± 0.01 | +0.52 ± 0.01 | +0.51 ± 0.01 | +0.03 ± 0.00 | +0.03 ± 0.01 | +1.29 ± 0.02 | 42 |
+| slab field 200 MeV, 0.20 vs 0.02 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.00 ± 0.00 | +0.09 ± 0.01 | 1.3 |
+| slab field 200 MeV, 0.20 vs 0.01 | +0.09 ± 0.01 | +0.07 ± 0.01 | +0.07 ± 0.00 | +0.01 ± 0.00 | +0.00 ± 0.01 | +0.20 ± 0.05 | 1.7 |
+| slab field 200 MeV, 0.20 vs 0.005 | +0.21 ± 0.01 | +0.11 ± 0.01 | +0.08 ± 0.01 | +0.02 ± 0.01 | +0.01 ± 0.01 | +0.91 ± 0.04 | 74 |
+| slab spot 100 MeV, 0.20 vs 0.01 | +0.18 ± 0.00 | +0.21 ± 0.00 | +0.21 ± 0.00 | +0.03 ± 0.00 | +0.05 ± 0.00 | +0.34 ± 0.01 | 115 |
+| slab spot 200 MeV, 0.20 vs 0.01 | +0.07 ± 0.01 | +0.07 ± 0.01 | +0.07 ± 0.01 | +0.03 ± 0.00 | +0.03 ± 0.00 | +0.11 ± 0.01 | 14 |
+| thorax lung field 100 MeV, 0.20 vs 0.01 | +0.02 ± 0.00 | +0.03 ± 0.00 | +0.02 ± 0.00 | | | −0.24 ± 0.13 | 1.3 |
+| thorax lung field 200 MeV, 0.20 vs 0.01 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | | | −0.09 ± 0.08 | 1.3 |
+| thorax mid field 100 MeV, 0.20 vs 0.02 | | | | +0.02 ± 0.00 | +0.01 ± 0.00 | −0.13 ± 0.11 | 1.3 |
+| thorax mid field 100 MeV, 0.20 vs 0.01 | | | | +0.16 ± 0.01 | +0.11 ± 0.01 | +0.39 ± 0.12 | 2.5 |
+| thorax mid field 100 MeV, 0.20 vs 0.005 | | | | +0.55 ± 0.02 | +0.38 ± 0.01 | +1.43 ± 0.15 | 12 |
+| thorax mid field 200 MeV, 0.20 vs 0.01 | | | | +0.05 ± 0.00 | +0.03 ± 0.00 | +0.22 ± 0.09 | 1.7 |
+
+Fractions 0.20, 0.10, 0.05 and 0.02 agree with one another within 0.03 % of D_max in
+the region means and 0.1 % on the central axis. Those differences are resolved
+(paired), but they are a tenth of what follows. The large difference appears only below
+0.02, the first fraction that shortens a primary's substep below the 2.5 mm face. In the
+slab it enters through the bone, where a substep of 0.01 of the range is 0.19 cm at
+100 MeV. Without the bone, the slab reads +0.09 % in lung at 0.01; without the lung, it
+still reads +0.50 % on the central axis. Total deposited energy agrees within 0.05 %.
+What moves is the lateral spread: at 0.01 and below the core loses dose to the
+penumbra.
+
+**There is no converged reference.** From 0.005 to 0.0025 the dose moves again: +1.29 %
+of D_max on the axis at 100 MeV, and −2.55 % at 200 MeV, which is the opposite sign. The
+lateral rms of the 200 MeV slab field at 18 to 25 cm grows steadily: 1.5290, 1.5313,
+1.5354 and 1.5399 cm (± 0.0001) at 0.20, 0.01, 0.005 and 0.0025.
+
+**Cause: the GS deflection table is wrong at VHEE screening.** A 200 MeV pencil beam
+crossed 3 cm of water and 30 cm of drift. In the lateral variance of the scored energy,
+f ≥ 0.02 gave 0.436 cm² and 0.005 / 0.0025 gave 0.372 / 0.259. The reference loop gave
+the same (0.438, 0.380, 0.272): the defect is in the shared data, not in the Warp port.
+A host test isolates the table: compose GS deflections (`sample_gs_cos_theta`) over
+those 3 cm and compare with direct single-scattering composition. The truth is a
+windowed variance of 0.357 ± 0.005 cm². Steps of 3.0 and 0.5 cm reproduce it (0.354,
+0.351); steps of 0.25 and 0.125 cm give 0.286 and 0.223. The node construction explains
+it. A node with Lambda ≥ `_SERIES_MIN_LAMBDA` (300) is reconstructed from the Legendre
+series, truncated at `_MOMENT_L_MAX` = 1024 orders. At 200 MeV the screening parameter
+is 4.7e-10, a thousand times below 6 MeV. Lambda of 300 to 2600 is then a deflection of
+<θ²> 1e-5 to 1e-4, and 1024 orders do not resolve it: the damping at l = 1024 is still
+about 0.2. The reconstructed <1 − cos> is 2030, 567 and 43 times the exact value at
+<θ²> 1.2e-5, 2e-5 and 4e-5. Normalizing the table to the exact first moment then
+collapses the core. A sampled deflection's median θ² is 0.0006 of the requested <θ²>,
+where about 0.3 is resolved. The moments themselves are correct (checked against direct
+quadrature); the truncation is the fault. At Lambda = 520 the median scaled deflection
+is 0.41 / 0.35 / 0.32 / 0.096 / 0.0005 at 6 / 20 / 50 / 100 / 200 MeV. The onset is
+between 50 and 100 MeV, so the clinical range is not affected. Pinned as a strict xfail in
+`tests/unit/test_gs_vhee_table.py`.
+
+This affects the shipped default, not only short steps. At 2.5 mm voxels a
+face-limited substep at 200 MeV has <θ²> ≈ 8e-5 in water and 2e-5 in lung, both inside
+the band. The VHEE lateral spread at the shipped fraction therefore depends on voxel
+size through this defect. The Fano numbers above are unaffected: the GS law is keyed on
+the mass path, so it obeys Fano whatever its shape.
+
+Two test-side prototypes of a fix, both on a local cache directory (the cache key
+includes both constants):
+
+- **More orders** (`_MOMENT_L_MAX` = 8192, converged against 16384) removes the
+  collapse: the node means are 0.95 to 0.99. The composed spread then comes out
+  *high*, 0.440 and 0.456 at 0.25 and 0.125 cm steps against 0.357. Warp shows the same
+  trend: 0.464, 0.534 and 0.583 at 0.02, 0.005 and 0.0025.
+- **Composition up to Lambda 1e5** fails differently. The doubling construction loses
+  the tail above Lambda of about a thousand: node means of 0.68 to 0.91.
+
+So the fix is a construction change. Two candidates are the order chosen from
+`exp(-Lambda G_l)` together with the tail's representation in the 512 bin averages, or a
+Molière-type law at small eta. It is a physics-data decision for the maintainer, with
+its own failing test. It is not attempted here.
+
+**Cost** (one process, seven interleaved rounds with the order rotated, 2e6 histories,
+the 3 x 3 cm field; median time ratio to 0.20 within a round [interquartile range]; a
+second engine at 0.20 is the null):
+
+| Case | 0.10 | 0.05 | 0.02 | 0.01 | null | mass cap 0.5 | zone 0.5 cm / 0.1 g/cm² |
+|---|---|---|---|---|---|---|---|
+| slab, 100 MeV | 1.11 [1.10, 1.12] | 1.39 [1.37, 1.39] | 2.25 [2.23, 2.28] | 3.71 [3.66, 3.72] | 1.01 [1.00, 1.01] | 1.00 [0.99, 1.01] | 1.07 [1.06, 1.08] |
+| slab, 200 MeV | 1.11 [1.10, 1.12] | 1.38 [1.36, 1.39] | 2.27 [2.25, 2.29] | 3.72 [3.69, 3.76] | 1.01 [1.00, 1.01] | 1.00 [1.00, 1.01] | 1.06 [1.05, 1.06] |
+| thorax lung, 100 MeV | 1.03 [1.03, 1.04] | 1.21 [1.17, 1.21] | 1.74 [1.69, 1.76] | 2.68 [2.59, 2.71] | 0.99 [0.98, 1.02] | 0.99 [0.98, 1.01] | 1.02 [1.01, 1.05] |
+| thorax lung, 200 MeV | 1.04 [1.03, 1.05] | 1.19 [1.16, 1.22] | 1.70 [1.68, 1.73] | 2.61 [2.57, 2.65] | 0.98 [0.97, 1.01] | 0.99 [0.98, 1.00] | 1.02 [1.01, 1.02] |
+
+The shorter fractions cost run time even though they leave the primaries' substeps
+alone at 2.5 mm: they shorten the secondaries' substeps. The two options were emulated
+on the data side, so their ratios count the extra substeps only. A real implementation
+adds its own per-substep work, which AGENTS.md section 8 says must be measured on CUDA.
+
+**Options beyond a global fraction.** Each was emulated without touching the engine.
+Warp sizes a substep from the `csda_range` table and reads that table nowhere else
+outside the AirGap's analytic crossing, so the emulations edit that table:
+
+- *Capping it at L / f* gives `s = min(f R, L) / rho`. That is a mass-length cap of L
+  g/cm², and also exactly the energy-dependent fraction `min(f, L / R(E))`, so the two
+  options are one.
+- *A boundary-approach limit* was emulated by relabelling the voxels near a density
+  change to a spare material row. The row is a byte copy of the original in every table
+  (cross-section, Bethe-Heitler, positron, pair screening), but its csda row is capped.
+  With no cap the relabelled run is byte-identical to the plain one, on the photon-free
+  Fano and on the full-physics slab.
+
+Coarse Fano fixture at 0.20 (% as above; the base value is in the lung table):
+
+| Case | base | cap 1.0 g/cm² | cap 0.5 g/cm² | zone 1 cm, cap 0.25 g/cm² |
+|---|---|---|---|---|
+| 50 MeV, 0.26 | −0.55 | −0.26 ± 0.04 | −0.10 ± 0.05 | −0.26 ± 0.05 |
+| 50 MeV, 0.10 | −0.80 | −0.58 ± 0.03 | −0.23 ± 0.05 | −0.39 ± 0.02 |
+| 200 MeV, 0.26 | −0.73 | −0.35 ± 0.05 | −0.18 ± 0.07 | −0.48 ± 0.07 |
+| 200 MeV, 0.10 | −0.99 | −0.57 ± 0.02 | −0.22 ± 0.05 | −0.51 ± 0.05 |
+
+In the 0.25 cm cubic cavity at 50 MeV, a 0.5 cm zone capped at 0.1 g/cm² moves −0.16 to
+−0.08 ± 0.04 (lung density) and −0.21 to −0.14 ± 0.06 (a tenth). That is within about
+one standard error.
+
+- **Mass cap, equivalently an energy-dependent fraction.** At 0.5 g/cm² it gives in the
+  coarse fixture what a global 0.02 gives, at no measurable cost. It binds only where
+  0.20 times the range exceeds L and the face is farther than L / rho, so in 2.5 mm
+  voxels it changes nothing in water or lung. It is a one-line `min` against a constant
+  in both loops; no `wp.static` branch is needed. It would change clinical results only
+  in coarse grids (electrons above about 5 MeV, voxels above about 5 mm), and it is
+  accuracy-defining: it would need the clinical gates and a timing of the default path
+  on CUDA.
+- **Boundary-approach limit (the PRESTA-II / EGSnrc skin-depth idea).** It targets the
+  interface, but a 1 cm zone helps only half as much as the global cap in the coarse
+  fixture, because long substeps that start outside the zone still hinge across. In
+  fine voxels the gain is within noise. Cost was +2 to +7 % from substeps alone. It is
+  the most invasive option: a per-voxel distance-to-interface map (world data, like
+  the exterior-air map), an argument on both kernels (kept off `Tables`, section 8), a
+  lookup per substep, and the same in the reference loop. Clinical photon and electron
+  results would move wherever the zone binds.
+- **A global fraction change** buys nothing measurable in 2.5 mm voxels between 0.20 and
+  0.02. It costs 1.7 to 2.3 times the run time, and at 0.01 and below it runs into the GS
+  defect.
+
+**Trade-off in one sentence.** Keeping 0.20 leaves a Fano deficit in the light medium of
+0.2 to 0.3 % at clinical voxel sizes (about 1 % only in coarse grids), against 1.7 to
+3.7 times the run time for a shorter step whose dose cannot yet be called more accurate,
+because the GS tables are not step-consistent at VHEE.
+
 ## Queue capacity from the run's energy, 2026-12-04
 
 Maintainer decision: fix the overflow as a bug, sizing the default from measurement.
