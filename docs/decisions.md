@@ -1482,10 +1482,83 @@ which points at the host pre-sampling of the per-mass source as the limit (not
 profiled). At 200 MeV, 2e7 histories take 9 to 20 s, and 30 s at fraction 0.01. The
 module runs about 20 minutes.
 
-**The default queue overflows at 200 MeV.** The Warp engine's `queue_factor=16`
-raises `particle queue overflow` on the 200 MeV per-mass source: about 16.7 queued
-secondaries per chunk history. It raises, so nothing is lost silently. The test passes
-`queue_factor=64`. A 200 MeV electron beam run with the default can hit the same error.
+**The default queue overflowed at 200 MeV.** The Warp engine's former fixed
+`queue_factor=16` raised `particle queue overflow` on the 200 MeV per-mass source: about
+16.7 queued secondaries per chunk history. It raised, so nothing was lost silently, and
+the test passed `queue_factor=64`. Fixed the same day by sizing the queues from the
+run's energy (next section); the gates now run on the default engine.
+
+## Queue capacity from the run's energy, 2026-12-04
+
+Maintainer decision: fix the overflow as a bug, sizing the default from measurement.
+Each Warp launch transports a particle to the end of its track and queues every
+secondary it makes, so a queue is fullest in the second round: every primary of the
+chunk has queued all of its delta rays (above ECUT) and bremsstrahlung photons (above
+PCUT), and the photon launch then adds those photons' Compton and pair electrons to the
+delta rays before the electron queue is drained. Measured with the host-sized drain,
+whose count readbacks are each queue's peak, on CUDA: peak occupancy per chunk history,
+the mean over 20 chunks of 4096 histories, default cutoffs, shower contained in water
+(60 x 60 x 150 cm above 25 MeV). Spot: Gaussian electron spot (sigma 3 mm); Fano: the
+per-mass source of `test_fano_vhee.py`, photon-free at PCUT = E or with photons;
+air: the spot 50 cm upstream in a transported `AirGap`; Dij: nine spots through
+`run_dij`. The chunk-1 column is the largest single history of 1000.
+
+| Energy | Source | Photon queue | Electron queue | Max, 64-history chunks | Max, one history |
+|---|---|---|---|---|---|
+| 6 MV | spectral 10 x 10 | 1.00 | 0.85 | 1.20 | 5 |
+| 18 MV | spectral 10 x 10 | 1.00 | 0.93 | 1.34 | 7 |
+| 6 MeV | spot | 0.13 | 1.17 | 1.59 | 6 |
+| 20 MeV | spot | 0.68 | 4.20 | 4.91 | 11 |
+| 30 MeV | spot | 1.11 | 6.56 | 7.42 | |
+| 50 MeV | spot / air / Dij | 2.70 | 11.10 / 11.12 / 11.01 | 12.86 | 23 |
+| 50 MeV | Fano, photons / photon-free | 2.17 / 0 | 7.35 / 6.37 | 9.03 | 20 |
+| 75 MeV | spot | 3.99 | 15.62 | 17.36 | |
+| 100 MeV | spot | 5.14 | 19.51 | 21.91 | 37 |
+| 150 MeV | spot | 7.07 | 25.79 | 28.89 | |
+| 200 MeV | spot / air / Dij | 8.65 | 30.72 / 30.69 / 30.60 | 35.30 | 65 |
+| 200 MeV | Fano, photons / photon-free | 7.09 / 0 | 22.50 / 16.69 | 28.19 | 58 |
+| 250 MeV | spot | 9.93 | 34.71 | 39.30 | 72 |
+
+At 200 MeV (spot): lung 30.85 and cortical bone 31.20 instead of water; a photon pencil
+of the same energy 30.84 (6, 18 and 50 MeV photon pencils: 1.12, 1.68, 10.00); PCUT
+0.01 MeV 30.67; ECUT 0.1 / 0.05 MeV 52.3 / 94.1 (x1.7 / x3.1; at 0.05 MeV also x3.4 at
+50 MeV and x3.9 at 20 MeV), ECUT 1 MeV 10.3. The peak is in the second round in every
+case, and it is the electron queue except for photon beams up to 18 MV, whose fullest
+queue is the primaries themselves.
+
+**Rule.** `queue_factor=None` (the new default) takes, per run, 1.25 times the spot
+row's peak at the run's energy ceiling, interpolated linearly in energy and extrapolated
+in proportion to it beyond 250 MeV (the peak grows slower than the energy), scaled by
+`ECUT_MEV / ecut` for a cutoff below the default, and never below 16: 16 up to about
+60 MeV, then 20 at 75, 25 at 100, 33 at 150, 39 at 200 and 44 at 250 MeV. The primary
+kinds do not enter (a photon beam peaks at or below an electron beam of the same
+energy). The margin covers the media (+1.6 % for bone), the interpolation and the
+chunk-to-chunk scatter, whose relative standard deviation is about 0.3 / sqrt(chunk)
+above 50 MeV. A chunk of few histories scatters widely (one 200 MeV history queued up
+to 65), so the auto capacity is never sized for fewer than 256 histories; at 256 the
+margin is at least 13 standard deviations, and 64-history chunks already stayed under
+it in every case measured. An explicit `queue_factor` is used as given, capacity
+exactly chunk times factor. The auto chunk size is computed with the effective factor,
+so a VHEE run gets a smaller chunk within the same memory budget, and its cache is
+keyed on the factor.
+
+**Bit-inert.** The capacity is scheduling: each particle carries its random-number
+state and every tally is an integer atomic. Pinned per device: a 6 MeV run at factor 16,
+auto (16 with the 256-history floor) and 64, under the host-sized and the blind drain;
+a 200 MeV run at auto (39), 64 and 128 (`tests/integration/test_warp_queue_sizing.py`).
+Photon beams and electron beams up to about 60 MeV keep factor 16 and, at any chunk of
+256 histories or more, the capacity and auto chunk size they had, so their run time does
+not change.
+
+**Considered instead.** The overflow cannot be made recoverable without changing the
+schedule: by the time a push overflows, its launch has already deposited dose and
+advanced the random streams of the particles it consumed. Draining in slices, so that a
+launch never consumes more than the free capacity can absorb, would be bit-inert too
+(the run is a function of the multiset of particles each launch consumes), but no
+per-particle bound on the secondaries exists, so it still needs a sizing rule, and it
+adds a scheduler. Sizing the four queues separately (the photon queues peak at a third
+of the electron queue's occupancy at 200 MeV) would save memory but breaks the blind
+drain's one launch dimension. Neither was done.
 
 ## Analytic data for the low-Z media, 2026-12-03
 

@@ -342,6 +342,21 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **VHEE runs no longer overflow the Warp engine's particle queues on default
+  settings.** The queues held a fixed `queue_factor=16` particles per chunk history; a
+  200 MeV electron beam queues about 31 at its peak (every primary's delta rays plus
+  the electrons of its bremsstrahlung photons, at once), so a default run raised
+  `particle queue overflow`. `WarpEngine(queue_factor=None)`, the new default, sizes
+  them per run from the energy ceiling and ECUT: 25 % over the peak measured on
+  contained showers, never below 16, and never for fewer than 256 histories (16 up to
+  about 60 MeV, 25 at 100, 39 at 200, 44 at 250 MeV; ECUT below the default scales it
+  up). The auto chunk size is computed with that factor, so a VHEE run may get a
+  smaller chunk within the same memory budget; on a 48 GB card it stays at the SM-bound
+  size and the queues grow from 2.2 to 5.3 GB at 200 MeV. An explicit integer is used as
+  given. **No dose moves**: the capacity is bit-inert (pinned at 6 and 200 MeV against
+  explicit factors), and photon beams and clinical electron beams keep the factor and
+  chunk size they had. Measurements in `docs/decisions.md`.
+
 - **The analytic air crossing's spot was sqrt(2) too wide.** `sample_fermi_eyges_plane`
   gave each projected plane the whole polar mean square `T L` of the scattering power;
   each plane takes half, `<theta_x^2> = T L / 2`, `<x^2> = T L^3 / 6` (the Fermi-Eyges
