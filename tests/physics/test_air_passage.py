@@ -2,15 +2,19 @@
 
 The ``"analytic"`` air-gap model replaces the transport of a charged particle
 through the air between an emission plane and the grid by one sampled crossing
-(:mod:`pyradmc.physics.air`). Per projected plane, the Fermi-Eyges solution for a
-homogeneous slab of length ``L`` and linear scattering power ``T`` gives a
-bivariate normal with
+(:mod:`pyradmc.physics.air`). ``T`` is the linear scattering power as the
+cross-section sources define it, the growth of the *polar* angle's mean square,
+``d<theta^2>/ds`` (the transport loop's hinge draws ``theta^2`` with mean
+``T s``). Each projected plane carries half of it, so per plane the Fermi-Eyges
+solution for a homogeneous slab of length ``L`` gives a bivariate normal with
 
-    var(slope) = T L,  cov(offset, slope) = T L^2 / 2,  var(offset) = T L^3 / 3
+    var(slope) = T L / 2,  cov(offset, slope) = T L^2 / 4,  var(offset) = T L^3 / 6
 
-(Eyges, Phys. Rev. 74, 1534 (1948), doi:10.1103/PhysRev.74.1534). The planes are
-independent, and the crossing consumes exactly four uniforms. Moments are checked
-at the fixed seed with |z| < 4 (AGENTS.md 2.4).
+(Eyges, Phys. Rev. 74, 1534 (1948), doi:10.1103/PhysRev.74.1534; ICRU Report 35,
+the projected moments A0, A1, A2), and the two planes together give the polar
+``<theta^2> = T L``. The planes are independent, and the crossing consumes
+exactly four uniforms. Moments are checked at the fixed seed with |z| < 4
+(AGENTS.md 2.4).
 """
 
 from __future__ import annotations
@@ -47,14 +51,28 @@ def plane_samples() -> tuple[np.ndarray, np.ndarray]:
 class TestFermiEyges:
     def test_slope_variance(self, plane_samples) -> None:
         _, slope = plane_samples
-        assert abs(_z_var(slope, T_PER_CM * LENGTH)) < Z_BOUND
+        assert abs(_z_var(slope, T_PER_CM * LENGTH / 2.0)) < Z_BOUND
+
+    def test_polar_mean_square_is_the_scattering_power_times_the_path(self) -> None:
+        """Two planes make the polar angle: <theta^2> = T L, the hinge's own law."""
+        rng = HostRNG()
+        theta2 = np.array(
+            [
+                sample_fermi_eyges_plane(T_PER_CM, LENGTH, state)[1] ** 2
+                + sample_fermi_eyges_plane(T_PER_CM, LENGTH, state)[1] ** 2
+                for state in (rng.init_state(SEED, h) for h in range(N))
+            ]
+        )
+        expected = T_PER_CM * LENGTH  # theta^2 is exponential: sd equals the mean
+        z = (float(np.mean(theta2)) - expected) / (expected / math.sqrt(N))
+        assert abs(z) < Z_BOUND
 
     def test_offset_variance(self, plane_samples) -> None:
         offset, _ = plane_samples
-        assert abs(_z_var(offset, T_PER_CM * LENGTH**3 / 3.0)) < Z_BOUND
+        assert abs(_z_var(offset, T_PER_CM * LENGTH**3 / 6.0)) < Z_BOUND
 
     def test_offset_slope_correlation(self, plane_samples) -> None:
-        """rho = (T L^2 / 2) / sqrt(T L * T L^3 / 3) = sqrt(3) / 2, at any T and L."""
+        """rho = (T L^2 / 4) / sqrt(T L / 2 * T L^3 / 6) = sqrt(3) / 2, at any T and L."""
         offset, slope = plane_samples
         r = float(np.corrcoef(offset, slope)[0, 1])
         z = (math.atanh(r) - math.atanh(math.sqrt(3.0) / 2.0)) * math.sqrt(N - 3)
@@ -62,8 +80,8 @@ class TestFermiEyges:
 
     def test_means_are_zero(self, plane_samples) -> None:
         offset, slope = plane_samples
-        assert abs(float(np.mean(slope))) < Z_BOUND * math.sqrt(T_PER_CM * LENGTH / N)
-        assert abs(float(np.mean(offset))) < Z_BOUND * math.sqrt(T_PER_CM * LENGTH**3 / 3 / N)
+        assert abs(float(np.mean(slope))) < Z_BOUND * math.sqrt(T_PER_CM * LENGTH / 2 / N)
+        assert abs(float(np.mean(offset))) < Z_BOUND * math.sqrt(T_PER_CM * LENGTH**3 / 6 / N)
 
     def test_consumes_two_uniforms_per_plane(self) -> None:
         rng = HostRNG()

@@ -98,8 +98,8 @@ class TestCrossing:
         length = 100.0
         dx = crossings[:, 1] - CENTER[0]
         slope_x = crossings[:, 4] / crossings[:, 6]
-        assert abs(_z_var(slope_x, power * length)) < Z_BOUND
-        assert abs(_z_var(dx, power * length**3 / 3.0)) < Z_BOUND
+        assert abs(_z_var(slope_x, power * length / 2.0)) < Z_BOUND
+        assert abs(_z_var(dx, power * length**3 / 6.0)) < Z_BOUND
         r = float(np.corrcoef(dx, slope_x)[0, 1])
         z = (math.atanh(r) - math.atanh(math.sqrt(3.0) / 2.0)) * math.sqrt(dx.size - 3)
         assert abs(z) < Z_BOUND

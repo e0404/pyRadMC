@@ -5,19 +5,24 @@ air-gap model (:mod:`pyradmc.physics_options`). A charged particle that starts i
 the air outside the transport grid, upstream of it, is not transported through the
 air step by step. It is moved to the grid surface in one crossing, with its
 position and direction perturbed by multiple scattering in the Fermi-Eyges
-solution for a homogeneous slab. Per projected plane, over a path :math:`L` with
-linear scattering power :math:`T`,
+solution for a homogeneous slab. The linear scattering power :math:`T` is the
+growth of the mean square of the *polar* angle, :math:`d\langle\theta^2\rangle/ds`,
+as :meth:`~pyradmc.data.interface.CrossSectionSource.scattering_power` defines it
+and the transport loop's hinge samples it; each projected plane carries half of
+it. Per projected plane, over a path :math:`L`,
 
 .. math::
 
-    \langle \theta^2 \rangle = T L, \qquad
-    \langle x \theta \rangle = \tfrac12 T L^2, \qquad
-    \langle x^2 \rangle = \tfrac13 T L^3,
+    \langle \theta_x^2 \rangle = \tfrac12 T L, \qquad
+    \langle x \theta_x \rangle = \tfrac14 T L^2, \qquad
+    \langle x^2 \rangle = \tfrac16 T L^3,
 
 a bivariate normal with correlation :math:`\sqrt3/2` whatever :math:`T` and
-:math:`L` (Eyges, Phys. Rev. 74, 1534 (1948), doi:10.1103/PhysRev.74.1534). It is
-sampled as :math:`\theta = \sqrt{TL}\, z_a` and
-:math:`x = \tfrac12 L \theta + \sqrt{T L^3 / 12}\, z_b` from two standard normals.
+:math:`L` (Eyges, Phys. Rev. 74, 1534 (1948), doi:10.1103/PhysRev.74.1534; the
+projected moments :math:`A_0, A_1, A_2` of ICRU Report 35). It is sampled as
+:math:`\theta_x = \sqrt{TL/2}\, z_a` and
+:math:`x = \tfrac12 L \theta_x + \sqrt{T L^3 / 24}\, z_b` from two standard
+normals.
 
 Stated approximations of the model, named here where its physics is: **Gaussian
 small-angle scattering** (no single-scattering tail), with ``T`` held at one
@@ -45,11 +50,14 @@ def sample_fermi_eyges_plane(
 ) -> tuple[float, float]:
     """Sample one plane's ``(offset, slope)`` after a homogeneous slab; two uniforms.
 
+    The plane takes half of the polar mean square (module docstring), so two
+    planes together give the polar mean square ``<theta^2> = T L``.
+
     Parameters
     ----------
     scattering_power
         Linear scattering power :math:`T` in rad^2/cm: the mass scattering power
-        times the air density.
+        times the air density: the polar angle's ``d<theta^2>/ds``.
     length
         Path length :math:`L` through the air, cm.
     rng_state
@@ -60,9 +68,9 @@ def sample_fermi_eyges_plane(
     slope = 0.0
     offset = 0.0
     if scattering_power > 0.0 and length > 0.0:
-        slope = math.sqrt(scattering_power * length) * r * math.cos(phi)
+        slope = math.sqrt(0.5 * scattering_power * length) * r * math.cos(phi)
         offset = 0.5 * length * slope + math.sqrt(
-            scattering_power * length * length * length / 12.0
+            scattering_power * length * length * length / 24.0
         ) * (r * math.sin(phi))
     return offset, slope
 
