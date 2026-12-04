@@ -590,6 +590,15 @@ These outlive the work that produced them. Each is a live constraint, not histor
   lateral voxels leave it at -1.1 to -1.3 %, so it is neither wall leakage nor that voxel
   size. Cause not established; do not gate new work on field against field-free on a cavity
   this size without resolving it, and do not loosen the base gate because of it.
+  The base gate is itself marginal for one case. For `[0.5-2cm-air]` (0.5 MeV, 2 cm air gap,
+  1.5 T), five seeds on develop's physics gave a field movement of -0.88 % on average,
+  with seeds ranging from -0.51 to -1.39 % (standard error 0.16 %), and 2 of 5 seeds cross
+  the 1 % gate. The seed-to-seed scatter of the ratios (0.23 to 0.45 %) is two to three
+  times the per-run sigma the test computes (0.13 to 0.14 %), so the gate's own
+  uncertainty is underestimated; cause not established (measured 2026-12-04). Any change
+  that perturbs trajectories can therefore flip this case. Compare the mean over seeds
+  against the baseline's, never one realization; do not loosen the gate or add
+  histories to pass it, and treat the underestimated sigma as a defect to resolve.
 
 ## 9. Git workflow and commit convention
 

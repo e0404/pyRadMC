@@ -1428,6 +1428,19 @@ GPU: 18 MeV photons move by up to −0.66 % of the maximum dose (4.1 σ); 2 and 
 photons and 12 MeV electrons stay within their noise (0.2 %, 0.36 %, 0.15 %). Tungsten
 stays tabulated only: its K edge at 69.5 keV is above PCUT, where no smooth law follows.
 
+**A Fano gate failed after the change, and it was not the change (2026-12-04).** With
+the low-Z media in place, `test_fano_magnetic[0.5-2cm-air]` failed at the fixed seed:
+the field moved the ratio by -1.53 % against the 1 % gate, where it had been -0.75 %.
+Loading only the water row reproduced the old number to the digit, which first pointed
+at Warp's shared inverse-range grid (sized to the largest range among the materials). A
+seed study then ruled out a bias. Five seeds each: baseline -0.88 % (sd 0.36 %), branch
+-0.94 % (sd 0.50 %), difference 0.06 ± 0.27 %. Any change to the tables perturbs every
+trajectory, so the earlier pair of numbers were two realizations of the same physics.
+The gate is marginal on develop already (2 of 5 seeds cross it), and the test's per-run
+sigma is two to three times smaller than the seed-to-seed scatter. Neither a per-material
+range grid nor a precision change to the substep loss was made, because nothing showed
+a bias they would remove. The open items are in AGENTS.md section 8.
+
 ## Air outside the grid, 2026-12-02
 
 Maintainer decision: the air between a VHEE nozzle and the patient is world data, an
