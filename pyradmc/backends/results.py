@@ -88,15 +88,28 @@ class RunProvenance:
     What :func:`pyradmc.physics_options.resolve_physics` made of the call's
     ``physics`` argument: one registered model per process. Every engine run fills
     it; ``None`` only on a hand-built record."""
+    cross_section_extension: str | None = None
+    """How the engine widened its compiled cross-section table for this run, or ``None``.
+
+    Set when the run's energy ceiling lay above the table's top and the engine ran on
+    the same table compiled wider (:mod:`pyradmc.data.tabulated.extension`): the
+    original and widened tops, the run ceiling, and the widened table's recipe
+    digest (its cache key). ``cross_sections`` is then the widened table's citation,
+    which is the original's."""
 
     def summary(self) -> str:
         """One-line human-readable digest, for logs and file headers."""
         physics = "unrecorded" if self.physics is None else self.physics.summary()
+        widened = (
+            ""
+            if self.cross_section_extension is None
+            else f" xs_widened=[{self.cross_section_extension}]"
+        )
         return (
             f"pyradmc {self.version} {self.backend}/{self.device} seed={self.seed} "
             f"pcut={self.pcut_mev} ecut={self.ecut_mev} msc={self.msc_model} "
             f"step={self.step_energy_fraction} deposit_res={self.deposit_resolution_cm} "
-            f"physics=[{physics}] xs=[{self.cross_sections}] "
+            f"physics=[{physics}] xs=[{self.cross_sections}]{widened} "
             f"B=[{self.magnetic_field}] air=[{self.exterior_air}] gap=[{self.air_gap}]"
         )
 

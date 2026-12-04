@@ -13,6 +13,7 @@ itself (launch and memory management only, AGENTS.md section 3).
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -26,8 +27,10 @@ from pyradmc import (
     PCUT_MEV,
     __version__,
 )
+from pyradmc.backends.extension import covering_engine
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.tabulated.extension import check_launch_domain
 from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
@@ -114,6 +117,15 @@ class ReferenceEngine:
     material, both checked here once. How the air is crossed is the run's
     ``physics.air_gap`` (:mod:`pyradmc.physics_options`)."""
     _exterior: ExteriorAirMap | None = field(default=None, init=False, repr=False, compare=False)
+    # Widened compiled tables (pyradmc.backends.extension): one sibling engine per
+    # widened top, and, on a sibling, the note its results record.
+    _extensions: dict[float, ReferenceEngine] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _extension_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Refuse a field map missing the grid or a foreign map; resolve the exterior air."""
@@ -173,6 +185,7 @@ class ReferenceEngine:
             exterior_air=None if self._exterior is None else self._exterior.provenance,
             air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
+            cross_section_extension=self._extension_note,
         )
 
     def _world(self) -> tuple[str, ...]:
@@ -299,7 +312,7 @@ class ReferenceEngine:
             is the caller's responsibility. The resolved choice and its reason
             are logged once at INFO and recorded in the result's provenance.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -323,10 +336,28 @@ class ReferenceEngine:
             entry="run",
         )
         # A source positron annihilating in flight can make a photon harder than
-        # the source's maximum energy; the data must reach that too.
-        require_energy_domain(
-            self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
-        )
+        # the source's maximum energy; the data must reach that too. A compiled
+        # table that does not is run widened, by a sibling engine over it.
+        widened = covering_engine(self, run_energy_ceiling(source.max_energy, kinds, resolved))
+        if widened is not None:
+            return widened.run(
+                source,
+                n_histories,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                primary_kind=primary_kind,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                msc_model=msc_model,
+                progress=progress,
+                concurrent_batches=concurrent_batches,
+                physics=physics,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
 
         scorer = BatchedDoseScorer(
@@ -513,7 +544,7 @@ class ReferenceEngine:
             undeclared source starts photons). Each primary is transported as
             the kind it carries.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -535,9 +566,27 @@ class ReferenceEngine:
             world=self._world(),
             entry="dij",
         )
-        require_energy_domain(
-            self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
-        )
+        widened = covering_engine(self, run_energy_ceiling(source.max_energy, kinds, resolved))
+        if widened is not None:
+            return widened.run_dij(
+                source,
+                n_histories_per_beamlet,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                truncation=truncation,
+                correlated=correlated,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                msc_model=msc_model,
+                progress=progress,
+                physics=physics,
+                truncation_mode=truncation_mode,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches

@@ -52,11 +52,13 @@ from pyradmc import (
     PCUT_MEV,
     __version__,
 )
+from pyradmc.backends.extension import covering_engine
 from pyradmc.backends.results import RunProvenance, TransportResult
 from pyradmc.backends.warp import kernels, sparsify
 from pyradmc.backends.warp.dij import DeviceDijResult
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
-from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.tabulated.extension import check_launch_domain
 from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.collimation import TransmissionMaskSource
 from pyradmc.geometry.exterior import (
@@ -885,6 +887,14 @@ class WarpEngine:
         default_factory=threading.Lock, init=False, repr=False, compare=False
     )
     _default_scoring: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # Widened compiled tables (pyradmc.backends.extension): one sibling engine per
+    # widened top, which owns its own tables and device state, and, on a sibling,
+    # the note its results record.
+    _extensions: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _extension_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Refuse a negative drain block, a field map missing the grid, a foreign map."""
@@ -947,6 +957,7 @@ class WarpEngine:
             exterior_air=None if self._exterior is None else self._exterior.provenance,
             air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
+            cross_section_extension=self._extension_note,
         )
 
     def _chunk_histories(self, device: str | None = None) -> int:
@@ -976,10 +987,15 @@ class WarpEngine:
         reallocates what it needs, bit-identically. Host-side caches (the flattened cross-section
         tables, the Goudsmit-Saunderson grid) are kept: they cost seconds to
         rebuild and no device memory. Not for use while a call on this engine is
-        running on another thread.
+        running on another thread. The engines this one runs widened tables on
+        (:mod:`pyradmc.backends.extension`) release theirs too.
         """
         with self._resident_lock:
             self._resident.clear()
+        with self._extension_lock:
+            siblings = list(self._extensions.values())
+        for sibling in siblings:
+            sibling.release_device_memory()
 
     def _state(self, device: str) -> _DeviceState:
         with self._resident_lock:
@@ -1140,7 +1156,7 @@ class WarpEngine:
         run under a non-default model compiles its kernel). A model the kernels
         have no code for is refused here.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -1198,7 +1214,28 @@ class WarpEngine:
         # the source's maximum energy: the tables are built to that ceiling and
         # the data's domain is checked there. The source's own energy otherwise.
         table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
-        require_energy_domain(self.cross_sections, table_energy)
+        # A compiled table that does not reach it is run widened, by a sibling
+        # engine whose tables, grids and model data all derive from the wider table.
+        widened = covering_engine(self, table_energy)
+        if widened is not None:
+            return widened.run(
+                source,
+                n_histories,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                primary_kind=primary_kind,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                msc_model=msc_model,
+                progress=progress,
+                concurrent_batches=concurrent_batches,
+                physics=physics,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
 
         device = self.device
@@ -2020,7 +2057,7 @@ class WarpEngine:
         only in where the per-group blocks end up (``device_blocks``) and how they
         are concatenated.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         # The host assembler's own check, made before any transport so the device
         # path (which has no assembler) refuses a bad argument equally early.
         check_truncation(truncation, truncation_mode)
@@ -2058,7 +2095,31 @@ class WarpEngine:
         )
         _kernel_physics_codes(resolved)
         table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
-        require_energy_domain(self.cross_sections, table_energy)
+        widened = covering_engine(self, table_energy)
+        if widened is not None:
+            return widened._compute_dij(
+                source,
+                n_histories_per_beamlet=n_histories_per_beamlet,
+                n_batches=n_batches,
+                seed=seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                truncation=truncation,
+                correlated=correlated,
+                beamlet_group_size=beamlet_group_size,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                msc_model=msc_model,
+                devices=devices,
+                concurrent_batches=concurrent_batches,
+                progress=progress,
+                physics=physics,
+                device_blocks=device_blocks,
+                truncation_mode=truncation_mode,
+            )
         if kinds != frozenset({"photon"}) and source.warp_beamlet_sampler is not None:
             # The in-kernel sampler's signature returns no kind; it would start
             # every primary as a photon. Refuse rather than transport the wrong kind.

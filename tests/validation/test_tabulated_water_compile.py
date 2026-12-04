@@ -210,8 +210,9 @@ def test_a_wider_compile_keeps_every_value_below_the_reference_top(water: Tabula
 
     The append-only grid (``compiled_grids``) is what makes a VHEE-range table safe
     for photon work: every quantity on the shared nodes is identical, and so is a
-    lookup at photon energies, up to the float rounding of the grid's inverse
-    spacing (the span it is computed over differs).
+    lookup at photon energies, bit for bit: the lookup's spacing is taken over the
+    30 MeV reference span the recipe names, not over the whole grid (whose last
+    bits differ between the two tables).
     """
     epdl_text, eedl_text = _texts()
     wide = compile_water(epdl_text, eedl_text, e_max=60.0)
@@ -223,11 +224,16 @@ def test_a_wider_compile_keeps_every_value_below_the_reference_top(water: Tabula
     for name in ("restricted_stopping", "radiative_stopping", "moller", "scattering_power"):
         np.testing.assert_array_equal(getattr(wide, name)[:, :n_e], getattr(water, name))
     np.testing.assert_array_equal(wide.csda_range[:, :n_e], water.csda_range)
+    assert water.coherent_x is not None and water.coherent_cumulative is not None
+    assert wide.coherent_x is not None and wide.coherent_cumulative is not None
+    n_x = water.coherent_x.size
+    np.testing.assert_array_equal(wide.coherent_x[:n_x], water.coherent_x)
+    np.testing.assert_array_equal(wide.coherent_cumulative[:, :n_x], water.coherent_cumulative)
 
     narrow_xs, wide_xs = TabulatedCrossSections(water), TabulatedCrossSections(wide)
     assert wide_xs.energy_max >= 60.0
     for energy in np.geomspace(0.06, 29.0, 41):
         for process in water.mu_over_rho:
-            assert wide_xs.mu_over_rho(float(energy), WATER, process) == pytest.approx(
-                narrow_xs.mu_over_rho(float(energy), WATER, process), rel=1e-12
+            assert wide_xs.mu_over_rho(float(energy), WATER, process) == narrow_xs.mu_over_rho(
+                float(energy), WATER, process
             )

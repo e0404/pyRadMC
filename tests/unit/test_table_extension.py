@@ -1,7 +1,7 @@
 """A compiled table that does not reach a run is widened at launch, once, from its recipe.
 
 The pieces, each pinned here without the EPICS libraries (the real compile is in
-``tests/validation/test_table_extension.py``):
+``tests/validation/test_tabulated_extension_compile.py``):
 
 - the **recipe** a compile writes into the file, and its round trip;
 - the **cache key**, a digest of the full recipe, stable across processes;
