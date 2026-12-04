@@ -2217,3 +2217,69 @@ instantiation would round the stored threshold; Warp types bare literals as floa
 the rule writes them as `Float64(...)`. Porting the device hash to the host to make the
 two bit-identical was considered and not done: it would create a cross-target stream
 contract that AGENTS.md section 2.3 rules out.
+
+## Device-resident Dij memory, 2026-12-04
+
+**The defect.** `run_dij_device` keeps every beamlet group's compacted block on the
+device and concatenates them there; the automatic group size budgets the dense group
+maps and the queues, not that output. Reproduced on the RTX A6000 with the 200 MeV
+water plan of the Dij-size record above (400 spots, 2.07e6 voxels, 1e5 histories per
+spot, `truncation=0`, a 6.02 GB matrix), Warp mempool high-water marks:
+
+| run | group | after the group loop | whole call |
+|---|---|---|---|
+| before, explicit group | 50 | 12.38 GB | 15.91 GB |
+| before, 16 GB free (emulated) | auto: 120 | 16.04 GB | 16.09 GB |
+| after, explicit group | 50 | 12.38 GB | 12.38 GB |
+| after, auto | auto: 400 | 31.24 GB | 31.24 GB |
+| after, 16 GB free (emulated) | auto: 120, then 107, 106 | 15.35 GB | 15.35 GB |
+| after, 10 GB free (emulated) | auto: 75 | raised after 75 of 400 beamlets | 7.40 GB |
+
+The concatenation was the peak: after the loop 9.89 GB stayed resident (3.87 GB of
+tables, queues and geometry and the 6.02 GB of blocks), and the old code allocated all
+three output arrays before releasing any block, a second full copy. On a card with 16 GB
+free (emulated by capping the reported free memory; the GPU was shared, so no real
+out-of-memory was provoked) the auto group of 120 already exceeded it in the loop: dense
+maps of 5.97 GB beside the growing blocks, failing at the last group's compaction after
+the whole transport.
+
+**The fix.** Two parts, both scheduling only. The concatenation now builds one array at a
+time and releases each block's array once copied, so it needs the matrix plus a third
+(32 bytes an entry) instead of twice it. And the device path books its output after every
+group (`_DeviceOutputPlan`): against 90 % of the memory free once the transport state is
+allocated, plus the dense maps (released before the concatenation), it needs
+`dense + 24 * nnz` in the loop and `32 * nnz` to concatenate, with `nnz` projected from
+the mean entries per column so far. If the dense maps no longer fit beside the projection
+an auto-sized group shrinks for the groups still to come (a reallocation of the dense maps,
+milliseconds); if the matrix cannot fit, or the group is explicit, a `MemoryError` is
+raised before the next group's transport, naming the projected size, the memory and the
+remedies (`run_dij`, a coarser `scoring_grid`, fewer beamlets per call, or an explicit
+group that fits). A block is also checked exactly before it is allocated, so a run whose
+later columns are fuller than the projection still raises clearly. The emulated 10 GB card
+raised after 13.6 s instead of failing after the full transport (about 53 s):
+
+> run_dij_device cannot keep this Dij on cuda:0: after 75 of 400 beamlets it is projected
+> at 5.95 GB (247874342 entries of 24 bytes), and holding and concatenating it on the
+> device needs 7.93 GB; it may use 7.08 GB (90% of the 3.72 GB free once the transport
+> state was allocated, plus the 3.73 GB of dense group maps it can release). Stopped
+> before transporting the remaining 325 beamlets. Use run_dij, which assembles the matrix
+> in host memory, a coarser scoring_grid, or fewer beamlets per call (about 356 fit).
+
+(Quoted with the final wording; the run itself printed the same numbers.) The largest
+matrix the route now holds is about three quarters of that budget, roughly two thirds of
+the memory free beside the transport state, against about half before: estimated, not
+measured, about 31 GB instead of 19 GB on the A6000 at 200 MeV.
+
+**Not done.** Reserving an output share in the auto group size: the output is unknown
+before the transport, so any reserve would narrow every group, costing launch width on
+the matrices that fit. It is not needed for the first group: with one lane a group's
+block is at most its own dense maps (24 bytes per kept entry against 24 bytes per voxel),
+and the auto size leaves about as much free as it gives the maps, so the projection is
+there before the second group. A host round trip in the concatenation would bring the
+peak to the matrix itself, but it is exactly the copy this route exists to avoid.
+
+**Bit identity.** Every completed run above hashed (SHA-256 of `indptr`, `indices`,
+`dose`, `sigma`) identically to the unfixed group-50 run. `tests/dij/test_dij_device_memory.py`
+pins the shrunk run against other groupings and chunk sizes, hard and stochastic, on CPU
+and CUDA (two batch lanes included), and the early raise; the plan's arithmetic is pinned
+in `tests/unit/test_dij_device_output_plan.py`. `run_dij` is unchanged.

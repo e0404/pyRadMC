@@ -342,6 +342,26 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **`run_dij_device` no longer runs out of device memory part-way through a large
+  matrix.** The automatic beamlet group size budgets the dense group maps and the
+  queues, not the output, and the device route keeps every group's compacted block on
+  the device and then concatenated all three arrays at once: twice the matrix beside the
+  resident state. A 400-spot 200 MeV untruncated matrix of 6.0 GB peaked at 15.9 GB with
+  group 50 (RTX A6000), and past roughly 19 / 8 / 2 GB of matrix on a 48 / 24 / 8 GB
+  card the call failed with an opaque out-of-memory error after spending the transport.
+  Now the concatenation builds one array at a time and frees each block's array once
+  copied (the matrix plus a third), so that case peaks at 12.4 GB, the transport loop's
+  own peak. And the device route books its output after every group against the memory
+  free once the transport state is allocated, projecting the matrix from the entries per
+  column so far. An auto-sized group shrinks for the groups still to come when the dense
+  maps no longer fit beside the projection; a matrix that cannot fit raises a
+  `MemoryError` before the next group's transport, naming the projected size and the
+  memory and pointing to `run_dij`, a coarser `scoring_grid` or fewer beamlets per call
+  (an explicit `beamlet_group_size` is kept, and the message names one that fits).
+  `run_dij` is unchanged. **No dose moves**: grouping is bit-inert, and the shrunk run
+  is pinned bit-identical to other groupings and chunkings, hard and stochastic, on CPU
+  and CUDA; the 6.0 GB matrix hashes identically before and after.
+
 - **A Warp Dij group's dense maps can no longer outgrow their int32 index.** Every
   kernel that touches a beamlet group's dense maps (the deposit offset, the fold, the
   finalize, the column maximum, the truncation sweeps and the compaction cursors)

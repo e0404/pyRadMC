@@ -427,11 +427,15 @@ to 1.4e5 (50 MeV) histories for a 2 % column sigma, against about 8e5 for that p
 beamlet.
 
 `run_dij` needs about twice the matrix in host memory and fits any GPU, because it
-shrinks the beamlet group to fit. `run_dij_device` keeps the whole matrix on the GPU
-and peaks at about twice its size there, and with the automatic group size its dense
-maps already take half the free memory: plan on roughly 19 / 8 / 2 GB of matrix at
-most on a 48 / 24 / 8 GB card, or pass a smaller `beamlet_group_size`. Multi-beam
-VHEE plans exceed an 8 GB card on that route.
+shrinks the beamlet group to fit. `run_dij_device` keeps the whole matrix on the GPU:
+24 bytes an entry beside the dense group maps while the groups accumulate, and 32
+bytes an entry (the matrix and a third) while they are concatenated. After each group
+it projects the matrix from the columns so far; the automatic group shrinks when its
+dense maps no longer fit beside that, and a matrix that cannot fit raises a
+`MemoryError` before the next group's transport, naming its projected size, instead of
+running out of memory part-way. Plan on at most about two thirds of the memory
+that is free beside the transport state (at 200 MeV 4 to 5 GB of tables and queues).
+Multi-beam VHEE plans exceed an 8 GB card on that route.
 
 Electron and positron beamlets are truncated at 1e-4 by default, not at the photon
 1e-3. At 1e-3 the hard cut removes a fixed share of a VHEE plan's dose once a spot has
