@@ -342,6 +342,18 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **A Warp Dij group's dense maps can no longer outgrow their int32 index.** Every
+  kernel that touches a beamlet group's dense maps (the deposit offset, the fold, the
+  finalize, the column maximum, the truncation sweeps and the compaction cursors)
+  indexes `group * n_voxels` entries in int32, and nothing capped that product: past
+  2^31 - 1 the index wraps. A VHEE planning grid reaches it (a 2 mm grid of 30 x 30 x
+  40 cm has 4.5e6 voxels, so 478 columns pass it; about 51 GB of dense maps, which the
+  auto group size takes on a card with more than about 105 GB free, and an explicit
+  `beamlet_group_size` on any device with the memory). `run_dij` and `run_dij_device`
+  now cap the group so `group * n_voxels` fits, and refuse a scoring grid of more than
+  2^31 - 1 voxels. **No dose moves**: grouping is bit-inert (test-pinned, hard and
+  stochastic, host and device result), and no group under the limit changes.
+
 - **The Warp default path no longer runs 1.5 to 2 % slower on CUDA than before the air
   gap.** The air-gap model's code had been added to the `Tables` struct every transport
   kernel takes by value; unread, it still cost the electron kernel 1.5 to 2 % (three
