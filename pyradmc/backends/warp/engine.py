@@ -258,6 +258,15 @@ _MAX_BLOCK_HISTORIES = 2**31 - 1
 generators' flat index ``t = t_offset + tid`` and within-beamlet index ``r`` are
 int32, and wrap silently past this, re-attributing histories to other beamlets."""
 
+_MAX_DENSE_ENTRIES = 2**31 - 1
+"""Largest dense group map (``group * n_voxels`` entries) the kernels can index.
+
+The deposit offset ``beamlet * si.n_voxels + voxel``, ``wp.tid()`` over the map in
+the fold, finalize and column-maximum launches, ``local * n_voxels + v`` in the
+truncation sweeps and the compaction's write cursors are all Warp ``int`` (int32)
+and wrap past this. Reachable at VHEE plan scale: a 2 mm grid of 30 x 30 x 40 cm
+has 4.5e6 scoring voxels, so 478 columns pass it (about 51 GB of dense maps)."""
+
 _GROUP_MEMORY_FRACTION = 0.5
 """Fraction of reported-free device memory budgeted for the dense group maps; the
 rest stays for geometry, tables, queues, and the sparse compaction output."""
@@ -444,6 +453,15 @@ def _index_safe_group_size(group: int, per_batch: int) -> int:
     only keeps the kernels' int32 history index from wrapping.
     """
     return max(1, min(group, _MAX_BLOCK_HISTORIES // max(per_batch, 1)))
+
+
+def _dense_index_safe_group_size(group: int, n_voxels: int) -> int:
+    """Largest group ``<= group`` whose dense maps fit :data:`_MAX_DENSE_ENTRIES`.
+
+    Bit-inert like :func:`_index_safe_group_size`: it only keeps the dense maps'
+    int32 index from wrapping. The caller refuses a grid where one column cannot fit.
+    """
+    return max(1, min(group, _MAX_DENSE_ENTRIES // max(n_voxels, 1)))
 
 
 def _auto_chunk_size(device: str, queue_factor: int) -> int:
@@ -2053,7 +2071,9 @@ class WarpEngine:
             multi-device set, and 128 where free memory is unknown (cpu). An
             explicit integer is used as given, except that either is capped so one
             batch's block, ``group * n_histories_per_beamlet / n_batches``, stays
-            below ``2**31`` histories (the kernels' int32 history index).
+            below ``2**31`` histories (the kernels' int32 history index), and so
+            the dense maps' ``group * n_voxels`` entries stay below ``2**31`` (their
+            int32 index; reachable on a VHEE plan grid on a large card).
 
             This is the *only* dial for the dense device cost, which is
             ``group * n_voxels * 24`` bytes — one int64 quanta map plus the two
@@ -2500,6 +2520,15 @@ class WarpEngine:
                 "independently seeded calls"
             )
         beamlet_group_size = _index_safe_group_size(beamlet_group_size, per_batch)
+        # The dense group maps are int32-indexed too (deposit offset, fold, finalize,
+        # column maximum, truncation sweeps and compaction cursors): cap the group so
+        # ``group * n_voxels`` stays inside it. Bit-inert, like the cap above.
+        if scoring.n_voxels > _MAX_DENSE_ENTRIES:
+            raise ValueError(
+                f"{scoring.n_voxels} scoring voxels exceed the kernels' int32 dense-map "
+                f"index ({_MAX_DENSE_ENTRIES}) for even one column; coarsen scoring_grid"
+            )
+        beamlet_group_size = _dense_index_safe_group_size(beamlet_group_size, scoring.n_voxels)
 
         # Beamlet groups are independent — no cross-group reduction — so sharding them
         # over devices needs no communication at all. Assignment is greedy from a
