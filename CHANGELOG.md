@@ -342,6 +342,13 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **The Warp default path no longer runs 1.5 to 2 % slower on CUDA than before the air
+  gap.** The air-gap model's code had been added to the `Tables` struct every transport
+  kernel takes by value; unread, it still cost the electron kernel 1.5 to 2 % (three
+  processes per version, interleaved, identical tables; RTX A6000). It now travels
+  beside the struct on the host, and the struct's layout is pinned. **No dose moves**:
+  outputs are byte-identical on CPU and CUDA.
+
 - **VHEE runs no longer overflow the Warp engine's particle queues on default
   settings.** The queues held a fixed `queue_factor=16` particles per chunk history; a
   200 MeV electron beam queues about 31 at its peak (every primary's delta rays plus
@@ -453,6 +460,18 @@ without a field, so results are not byte-identical to the previous release.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **Host-sampled sources run 1.3 to 2.9 times faster on the Warp engine at VHEE
+  energies.** A source without an in-kernel generator (the electron spot sources, a
+  phase space, a user `Source`) used to leave the device idle while the host sampled
+  the next chunk. The engine now samples the next chunk while the current one drains,
+  across batches; a `run_dij` packs a group's beamlet batches into chunks that span
+  beamlets instead of draining each one alone; and both routes cut a batch into even
+  chunks. The electron spot sources sample about 3 times faster (per-component
+  arithmetic, and blocks on up to eight threads for a large batch). Measured on an RTX
+  A6000: a 50 MeV spot run 2.3 to 2.6x, 200 MeV 1.4x, a nine-spot Dij 1.9 to 2.9x
+  (docs/decisions.md). **No dose moves**: every scored value is byte-identical on CPU
+  and CUDA, and a source sees the same `sample_batch` calls in the same order.
 
 - **With an `AirGap`, `"auto"` transports the air in a forward run.** `air_gap="auto"`
   resolves to `"transport"` for `run` and stays `"analytic"` for `run_dij`, the

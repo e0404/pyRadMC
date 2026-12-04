@@ -516,10 +516,14 @@ These outlive the work that produced them. Each is a live constraint, not histor
     of 2^31 and above wrap there exactly as they already do for transport.
 - **A physics model must not slow the default path.** A run-time branch on the model,
   never taken, cost 7 to 8 % on CUDA in the electron kernel, and unread table fields on
-  `Tables` 1 to 2 % (interleaved ratios, 2026-11-14; cause not established). So each
-  model is compiled into a kernel of its own and its tables stay off `Tables`. Before a
-  model merges, re-measure the default path's timing ratio on CUDA; the CPU does not
-  resolve these effects.
+  `Tables` 1 to 2 % (interleaved ratios, 2026-11-14; cause not established); one more
+  unread `int` there, the air-gap code, cost 1.5 to 2 % (2026-12-04). So each model is
+  compiled into a kernel of its own, and its tables and codes stay off `Tables`, whose
+  field list is pinned. Before a model merges, re-measure the default path's timing
+  ratio on CUDA; the CPU does not resolve these effects. Two processes of the same code
+  differed by up to 3 % on runs under 0.2 s, so interleave at least three processes per
+  version and compare process medians, and compare on identical data (a compiled
+  table), since a data change changes the work (docs/decisions.md, 2026-12-04).
 - **Variance-reduction CPU cost is unmeasured under controlled conditions.** The development
   laptop's power state drifts by several times, so only interleaved-median *ratios* are
   trustworthy on it. GPU cost is neutral (a warp retires with its longest thread). Absolute

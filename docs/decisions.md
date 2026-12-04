@@ -1560,6 +1560,158 @@ adds a scheduler. Sizing the four queues separately (the photon queues peak at a
 of the electron queue's occupancy at 200 MeV) would save memory but breaks the blind
 drain's one launch dimension. Neither was done.
 
+## Performance at VHEE energies, and the default path on CUDA, 2026-12-04
+
+Measured on the workstation's RTX A6000 (84 SMs, 48 GB, WDDM, driving the display;
+other desktop processes held 3.3 GB and showed 7 to 23 % utilization while idle), SM
+clock 1.86 to 1.92 GHz throughout, P2. Analytic cross-sections unless stated.
+
+**Timing protocol, and what it showed about the noise.** Each version runs in its own
+long-lived process, warmed and compiled, pinned to the P-cores; runs are interleaved
+round-robin with the order rotated each round. A second process of the *same* code is
+the null. On runs of 25 to 190 ms, two baseline processes differed by up to 3 % with
+tight within-process IQRs (6 MV spectral: A2/A 1.031, 95 % CI 1.027 to 1.036), so a
+one-process-per-version A/B cannot resolve 2 % however many rounds it has. Three
+processes per version were then interleaved, and the process medians are the unit;
+their spread was 0.05 to 1.6 % (1 sd). Identical *work* needs identical data: the
+analytic water was recalibrated on the branch (888ccc1), so analytic runs differ in
+workload, not only in code. A water table compiled from EPICS by f1d853e's builder and
+by the branch's is identical, and runs on it give byte-identical output on both
+versions; those are the pure code comparisons.
+
+**Default path, f1d853e against the branch.** Ratios to f1d853e, mean of three process
+medians +- 1 sd, 15 interleaved rounds each:
+
+| Case | 2604af9 | branch, fixed | |
+|---|---|---|---|
+| 20 MeV electrons, 10 x 10 cm, tabulated, 1e7 | 1.015 +- 0.002 | **1.000 +- 0.001** | identical output |
+| 6 MeV photons, 10 x 10 cm, tabulated, 1e7 | 1.011 +- 0.006 | 1.008 +- 0.006 | identical output |
+| 6 MeV electrons, analytic, 1e7 | 1.025 +- 0.002 | 1.010 +- 0.002 | workload differs |
+| 20 MeV electrons, analytic, 1e7 | 1.026 +- 0.003 | 1.010 +- 0.003 | workload differs |
+| 6 MeV photons, analytic, 1e7 (`test_warp_throughput`'s field) | 1.020 +- 0.005 | 1.013 +- 0.008 | workload differs |
+| 6 MV spectral, analytic, 2e7 | 1.028 +- 0.009 | 1.026 +- 0.011 | workload differs |
+| 10 x 10 lattice Dij, analytic, 4e7 (`test_dij_throughput`) | 1.027 +- 0.006 | 1.016 +- 0.008 | workload differs |
+
+The regression was real, and it is resolved: 1.5 to 2.0 % on the electron kernel, with
+the null at 1.00. Bisected on the tabulated 20 MeV field, three processes per commit:
+c7c6b7f 0.997, 68922e6 1.019, 2604af9 1.016. The one change in 68922e6 that the default
+kernels see is the unread int `air_gap_model` added to `Tables` (the laptop timing of
+that commit read 1.013 to 1.021 and could not resolve it). Removing that field alone
+brought 2604af9 to 1.003 +- 0.002. It now rides beside the resident struct on the
+host, and the struct's field list is pinned to f1d853e's
+(`tests/unit/test_warp_tables_layout.py`). So the earlier finding that the three model
+codes on `Tables` cost nothing does not extend to a fourth: every field is paid for.
+What remains against f1d853e on the analytic runs, about 1 % on electrons and 1 to
+2.6 % on photons, appears only where the recalibrated analytic data changes the
+workload, and is not resolved from it on the photon cases; it was not attributed
+further.
+
+**VHEE throughput.** A Gaussian electron spot (sigma 3 mm) into a 60 x 60 x 150 cm water
+phantom in 1 cm voxels, the queue measurement's geometry; the slab phantom puts 2 cm of
+cortical bone at 3 to 5 cm and 10 cm of lung at 8 to 18 cm depth. Ten batches; auto
+chunk 688,128 at every energy here; queue factor 16 / 25 / 39 / 44 at 50 / 100 / 200 /
+250 MeV. Median wall, before (2604af9) and after this work, with nvidia-smi
+utilization (which counts the display too) in brackets; histories/s and energy
+transported per second after.
+
+| Case | before | after | speed-up | histories/s | MeV/s |
+|---|---|---|---|---|---|
+| 6 MeV photons, 10 x 10 cm, 1e7 | 0.248 s (95 %) | 0.245 s | 1.01 | 4.1e7 | 2.45e8 |
+| 50 MeV spot, 1e6 | 0.482 s (40 %) | 0.207 s (75 %) | 2.33 | 4.8e6 | 2.41e8 |
+| 50 MeV spot, 7e6 | 2.99 s (32 %) | 1.17 s (70 %) | 2.55 | 6.0e6 | 2.98e8 |
+| 100 MeV spot, 1e6 | 0.613 s (51 %) | 0.356 s (91 %) | 1.72 | 2.8e6 | 2.81e8 |
+| 100 MeV spot, 7e6 | 3.87 s (42 %) | 2.05 s (85 %) | 1.88 | 3.4e6 | 3.41e8 |
+| 200 MeV spot, 1e6 | 0.911 s (70 %) | 0.670 s (94 %) | 1.36 | 1.5e6 | 2.98e8 |
+| 200 MeV spot, 7e6 | 5.47 s (88 %) | 3.82 s (87 %) | 1.43 | 1.8e6 | 3.67e8 |
+| 250 MeV spot, 1e6 | 1.065 s (73 %) | 0.829 s (97 %) | 1.28 | 1.2e6 | 3.02e8 |
+| 250 MeV spot, 7e6 | 6.33 s (92 %) | 4.59 s (95 %) | 1.38 | 1.5e6 | 3.82e8 |
+| 200 MeV spot, bone/lung slabs, 1e6 | 0.936 s (70 %) | 0.697 s (95 %) | 1.34 | 1.4e6 | 2.87e8 |
+| 9-spot Dij, 50 MeV, 1e6 | 0.477 s (47 %) | 0.167 s (69 %) | 2.85 | 6.0e6 | 2.99e8 |
+| 9-spot Dij, 200 MeV, 1e6 | 1.057 s (76 %) | 0.566 s (97 %) | 1.87 | 1.8e6 | 3.53e8 |
+
+Per MeV transported, a VHEE spot now runs at 1.0 to 1.6 times the 6 MeV photon field's
+rate (2.4e8 MeV/s); before, at 0.4 to 1.1 times.
+
+**Where the time went, before.** Wall time per run split by wrapping the engine's host
+stages (no added synchronization): host sampling of the source 52 % (50 MeV, 1e6), 64 %
+(50 MeV, 7e6), 42 % (100 MeV), 28 to 34 % (200 MeV), 23 % (250 MeV); uploads 2 to 4 %;
+the drain (device time plus its one readback) the rest; per-batch book readbacks under
+1 %. The device idled while the host sampled: the pre-sampled route sampled chunk k + 1
+only after chunk k's drain came back. A `run_dij` drained every beamlet batch on its
+own, 72 drains of 14k histories for the nine-spot 1e6-history Dij on a 688k chunk. The
+host sampler itself took 25 ms per 1e5 histories, mostly in `(n, 3)` broadcasts.
+Nsight Systems on the 7e6-history runs: the electron kernel is 88 % of device time and
+the photon kernel 12 % at 200 MeV (93 / 7 % at 50 MeV); per 350k-history chunk at
+200 MeV the primaries' launch takes 25 ms, the first secondary generation 89 + 10 ms,
+the second 35 + 9 ms, then 6 ms and a tail of near-empty rounds. Host-to-device copies
+are 14 ms per 7e6 histories, readbacks 1.4 ms.
+
+**Fixed, all bit-inert** (42 saved outputs of 2604af9, every route, both air-gap models
+and lanes, byte-identical on cpu and cuda; pinned in
+`tests/unit/test_electron_spot_sources.py` and
+`tests/integration/test_warp_presample_ahead.py`):
+
+- The spot sampler works per component on contiguous columns, with the same float64
+  operations in the same order (16 ms per 1e5). It fills a batch of more than two
+  32k-history blocks on up to eight threads, each block advancing its own PCG64 (22
+  instead of 72 ms per 3.5e5).
+- The drain takes a hook that it calls once the first block is enqueued, before its
+  first readback. The pre-sampled routes sample the next chunk there, across batch
+  boundaries. The source sees the same calls in the same order on the same thread.
+- A `run_dij` packs the group's batch into chunks that span beamlets, as the in-kernel
+  routes do, and both routes cut a batch into even chunks. A full chunk followed by a
+  sliver left the sliver's short drain to hide the next full chunk's sampling.
+
+After: the device is busy 72 % of the 50 MeV run (Nsight; was 45 %) and 92 % of the
+200 MeV run.
+
+**Not done.** (1) An in-kernel generator for the spot sources (a `warp_sampler`,
+Box-Muller from the per-history stream) would remove the host sampling altogether. It
+is not bit-inert: the positions would come from the device stream, not PCG64, so
+results change statistically (the reference's `emit` route already differs that way).
+Expected from the device time measured above: 50 MeV, 7e6 histories, 1.17 s to about
+0.85 s; about 1.15x at 100 MeV; under 1.1x at 200 MeV and above. (2) The remaining
+idle time between chunks, 8 % at 200 MeV and 28 % at 50 MeV, is host work after each
+readback (masks, key arrays, eleven pageable uploads, the emitted sum). Moving its
+NumPy part into the hook is bit-inert and worth a few percent above 100 MeV.
+
+**Air-gap cost at 200 MeV.** The spot plane 50 or 100 cm upstream of the phantom in an
+`AirGap` box (10 cm lateral margin). The chunk is fixed at 688,128 so that the four
+resident engines could not shrink each other's. 1e6 histories forward (ten batches),
+nine spots x 111,112 through `run_dij` (eight batches); interleaved, five rounds, IQR
+0.2 to 1.7 %. Time per history, and the ratio to `"vacuum"` on the same engine:
+
+| Gap | Model | run | ratio | run_dij | ratio |
+|---|---|---|---|---|---|
+| 50 cm | vacuum | 0.79 us | 1.00 | 0.61 us | 1.00 |
+| 50 cm | analytic | 0.78 us | 0.99 | 0.60 us | 0.99 |
+| 50 cm | transport, 5 cm cap | 0.91 us | 1.15 | 0.72 us | 1.17 |
+| 50 cm | transport, 20 cm cap | 0.91 us | 1.15 | 0.72 us | 1.18 |
+| 100 cm | vacuum | 0.79 us | 1.00 | 0.61 us | 1.00 |
+| 100 cm | analytic | 0.78 us | 0.99 | 0.61 us | 1.00 |
+| 100 cm | transport, 5 cm cap | 0.92 us | 1.17 | 0.74 us | 1.21 |
+| 100 cm | transport, 20 cm cap | 0.92 us | 1.16 | 0.73 us | 1.19 |
+
+The analytic crossing costs nothing measurable. Transported air costs 15 to 21 %, and
+the substep cap barely enters (5 against 20 cm within 2 %): the cost is the air's own
+secondaries and the photons tracked through the box, not the primaries' substeps. The
+absolute times are about 15 % above the water-phantom table's (a long run on a hotter
+card); only the ratios are interleaved.
+
+**8 GB cards.** The queue rule gives a 36-SM 8 GB card an auto chunk of 294,912 (the
+SM bound) at 6 MeV, 212,585 at 200 MeV and 188,427 at 250 MeV (the memory bound).
+Forced on the A6000, interleaved, five rounds, IQR under 2 %: at 200 MeV, 7e6
+histories, chunks of 688,128 / 294,912 / 212,585 took 3.97 / 3.85 / 3.84 s, so the
+smaller chunk is not slower (0.97). At 250 MeV, 6e6 histories, 688,128 / 188,427
+took 3.94 / 4.00 s (1.015). 6 MeV photons, 3e7 histories, 688,128 / 294,912: 0.78 /
+0.82 s (1.05). At VHEE energies each history queues 30 or more particles, so a
+200k-history chunk still fills the device: the memory-bound chunk costs an 8 GB card
+nothing measurable there. This emulates the chunk only, not the smaller card's compute.
+
+**Perf tier.** `tests/perf/test_vhee_throughput.py` times the 50 and 200 MeV spot runs
+and the nine-spot 200 MeV Dij at shipped defaults (adoption numbers in its docstring;
+floor 5e7 MeV/s), plus a toy CPU spot run.
+
 ## Analytic data for the low-Z media, 2026-12-03
 
 Maintainer decision: the analytic source covers air and the ICRP tissues as well as
@@ -1630,8 +1782,9 @@ model codes there, which were measured as costing nothing. The interleaved CUDA 
 on the development laptop could not resolve anything. Over 8 rounds of best-of-5, the
 median branch/baseline ratios were 1.021, 1.014 and 1.013 (12 MeV electrons, 6 and
 18 MeV photons), with per-round standard deviations of 0.31, 0.05 and 0.20 from the
-machine's power-state drift (section 8). A timing on stable hardware is still owed
-before this merges to develop.
+machine's power-state drift (section 8). Timed on stable hardware on 2026-12-04: the
+`Tables` field cost 1.5 to 2 % and was moved to the host ("Performance at VHEE
+energies, and the default path on CUDA", above).
 
 **Option A, the transported air, 2026-12-04.** `air_gap="transport"` makes the box
 minus the grid one more region of both step loops, with the voxels' physics in a
