@@ -21,6 +21,7 @@ than the passes.
 | Fano test without a field, same phantoms, shipped GS substep fraction 0.20 | Fano theorem | gap-to-wall within 1 % at a tenth of the wall density, within 3 % down to air density | 2026-10-20, chunk-invariant source: 2 cm gaps 0.997-1.000 at every contrast; 0.2 cm air gap 0.9706 / 0.9785 (0.5 / 1 MeV) |
 | Exit-side ERE vs field strength, 10 x 10 cm2 6 MV on 20 x 20 x 8 cm3 water (Raaijmakers et al. 2008, Geant4 + film-verified setup) | literature: excess 40 / 52 / 42 / 25 % of dmax at 0.2 / 0.75 / 1.5 / 3 T, 20 % shift 17.5 / 9.5 / 4 mm, build-up 15 / 12 / 7 mm | excess within 30 % at 0.75-3 T with the 0.75 > 1.5 > 3 T ordering; shift within 4 mm; 1.5 T build-up within 2 mm | excess 0.42 / 0.63 / 0.50 / 0.29 (ratios 0.79 and 0.58 vs 0.81 and 0.60); shift 15 / 7.5 / 2.5 mm; build-up 14.8 / 12.2 / 12.2 mm |
 | Fano test, 0.2 cm air gap, substep fraction 0.02, 0 and 1.5 T | Fano theorem | gap-to-wall within 1.5 %, field moves it < 1.5 % | 0.998 / 0.994 at 0 T, 0.992 / 0.996 at 1.5 T (0.5 / 1 MeV, +- 0.3 %) |
+| Fano test at VHEE, field-free: 50 and 200 MeV electrons, 2 cm gap at a tenth / a thousandth of the wall density, `"auto"` physics, shipped ECUT | Fano theorem | photon-free (PCUT at the source energy, test instrument): gap-to-wall within 1.5 / 2 % at the shipped GS fraction 0.20 and within 0.75 % at 0.02; photons transported: gap over a full-density control within 1.5 / 2 %; mean of five seeds, seed-spread sigma | 2026-12-04: photon-free 0.992 / 0.988 (50 MeV) and 0.990 / 0.985 (200 MeV) at 0.20, 0.999 / 0.998 and 0.997 / 0.995 at 0.02; with photons 0.995 / 0.988 at both energies; +- 0.1 % or better |
 | Backend vs backend under `bethe-heitler` bremsstrahlung (15 MeV electron pencil, water/lung column; 40 MeV on water compiled to 250 MeV) | reference oracle | chi-squared detection oracle, null measured from 1000 same-backend pairs | 1.28 times the null mean (empirical p = 0.20); wiring mutants at 8.5 and 79; 40 MeV: 40 replicates a side, p = 0.085 |
 | Backend vs backend under `bhabha-in-flight` positrons, alone and with `bethe-heitler` bremsstrahlung and pair (12 MeV positron pencil, water/lung column) | reference oracle | chi-squared detection oracle, null measured from 1000 same-backend pairs | 0.67 and 1.07 times the null mean (empirical p = 0.72, 0.35); mutants: no annihilation 7.9 / 8.6, clinical positron 20 / 18, no positron bremsstrahlung 7.0 |
 | All eight combinations of the three physics options (mixed photon/electron/positron pencil) | reference oracle | energy books on reference, Warp CPU, Warp CUDA; chi-squared, null from 100 to 500 same-backend pairs per combination | books close; 0.47 to 0.76 times the null mean (empirical p 0.48 to 0.78) |
@@ -147,6 +148,36 @@ in the last millimetre before an air face, where the electron return effect peak
 the ERE *magnitude* there carries a few per cent while the sign, the lateral push and the
 downstream re-build-up do not. The validation tier gates the field's own contribution at
 1 % separately from this field-free residual, and pins the convergence at 0.03.
+
+### At VHEE the Fano gates test the stepping, and they find the hinge's thin-gap residual
+
+`tests/validation/test_fano_vhee.py` gates 50 and 200 MeV electrons in a water phantom with
+a 2 cm gap at a tenth and a thousandth of the density, field-free, on the `"auto"` path.
+What that establishes: the condensed-history stepping at VHEE energies (substep length,
+hinge, chord split, face crossing, the high-energy restricted radiative loss) conserves
+dose per unit mass across a density interface to about 1 % at a tenth of the density and
+1.5 % at air density with the shipped substep fraction. The residual shrinks toward zero
+with the substep fraction, so it is convergence, not a bias. It does mean that at VHEE
+energies a light cavity of *any* clinical thickness (sinus, airway, lung) is in the
+thin-gap regime that at 1 MeV only a 0.2 cm gap reaches. Expect about -1 % (a tenth of
+water's density) to -1.5 % (air) dose per mass in the light medium at 50 to 200 MeV,
+growing with energy (-0.4 / -0.7 % at 10 MeV). The numbers and the scans are in
+`docs/decisions.md`.
+
+What it does not establish:
+
+- **Exactness with photons transported.** Bremsstrahlung photons never reach equilibrium
+  in a finite phantom. The tight gates therefore raise PCUT to the source energy, which
+  creates no photon. The full-physics gate carries a geometric residual of about 0.3 %
+  that a control run cannot remove, so its gate is looser. The photon side of the
+  high-energy models (Bethe-Heitler emission and pair sharing, Bhabha, annihilation in
+  flight) is covered only by that looser gate.
+- **A magnetic field.** VHEE in an MR-linac is not a use case; no field case is run.
+- **Other materials.** Fano needs one atomic composition, so bone, lung tissue and air as
+  materials (rather than as water at low density) are not covered.
+- **Anything a benchmark measures.** Depth dose, lateral spread, absolute dose per
+  monitor unit and the air gap outside the grid are untested here. Electron-beam results
+  stay uncertified until the external benchmark passes (AGENTS.md section 8).
 
 ### The `bethe-heitler` bremsstrahlung model has no external benchmark
 

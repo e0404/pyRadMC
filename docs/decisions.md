@@ -1398,6 +1398,95 @@ air-gap transport) and the validation (Fano gates at VHEE energies, an external
 benchmark). Until that benchmark passes, electron-beam results are uncertified research
 output (AGENTS.md section 8).
 
+## Fano cavity at VHEE energies, 2026-12-04
+
+`tests/validation/test_fano_vhee.py` puts 50 and 200 MeV electrons through the Fano
+oracle of the low-energy gates, field-free, on the `"auto"` path. No engine code changed.
+Every number below is the mean of five independent seeds with the standard error of that
+mean; CUDA, shared GPU, 2e7 to 4e7 histories per seed.
+
+**The low-energy phantom does not scale, because photons never reach equilibrium.** Walls
+and lateral margins are sized to the CSDA range (19.8 cm at 50 MeV, 49.6 cm at 200 MeV),
+with coarse lateral voxels since the gap is laterally uniform. That puts the electrons in
+equilibrium, but a fifth (50 MeV) to a half (200 MeV) of the energy is radiated, into
+photons with a 60 cm mean free path: the dose per mass falls from the centre to 0.51 of
+it at the faces at 50 MeV. The resulting residual is not symmetric about the gap,
+because along directions that run through the gap a gap point sees less mass between
+itself and the vacuum than a wall point does. A control phantom with the gap at wall density takes out the dome's
+curvature, but not this. Measured at 50 MeV, the gap's ratio to its control moves by
++0.13 % (a tenth of the density) and +0.27 % (air density) when the lateral margin goes
+from 20 to 40 cm. That is geometry, not transport.
+
+**Test instrument: PCUT at the source energy.** With PCUT equal to the source energy no
+photon is made. All radiative loss is charged to the continuous loss and deposited along
+the track. That is a per-mass process, so Fano still holds, and nothing reaches farther
+than an electron range. The phantom is then in full equilibrium: the control reads
+1.0001 +- 0.0003 / 1.0011 +- 0.0002 (two seed sets) at 50 MeV and 1.0006 +- 0.0005 /
+0.9997 +- 0.0003 at 200 MeV. This is an existing run argument at a test value, like ECUT
+0.05 in the low-energy gates and PCUT 0.99 MeV in the positron cavity above; it is not an
+engine instrument. It skips the photon side of the auto path, so a second gate runs full
+physics against its control, with the geometry residual above added to its gate. A
+photon-killing instrument would make the full-physics gate exact too. It was not needed
+for a meaningful test, so it is not proposed.
+
+**Finding: at VHEE every gap is thin, and the hinge's step-size residual appears in a 2 cm
+gap.** At 1 MeV a 2 cm gap is within 0.4 % of Fano at every contrast; only a 0.2 cm gap
+shows the step-length residual of the hinge at an interface (`test_fano_magnetic`,
+gate 2). At VHEE the water-side substep may reach 4 to 10 g/cm² (a fifth of the range)
+against a gap of 0.2 or 0.002 g/cm², so a 2 cm gap is in the thin regime. Photon-free gap-to-wall
+ratio, 2 cm gap, 0.5 cm z voxels, shipped fraction 0.20:
+
+| Energy | 10 MeV | 20 MeV | 50 MeV | 100 MeV | 200 MeV |
+|---|---|---|---|---|---|
+| a tenth of the density | -0.44 ± 0.07 % | -0.69 ± 0.04 % | -0.78 ± 0.03 % | -0.95 ± 0.01 % | -0.99 ± 0.05 % |
+| air density | -0.67 ± 0.09 % | -1.15 ± 0.12 % | -1.21 ± 0.01 % | -1.40 ± 0.06 % | -1.52 ± 0.09 % |
+
+The residual shrinks with the substep fraction, toward zero, at both ends of the range:
+
+| Fraction | 0.20 | 0.10 | 0.05 | 0.02 | 0.01 |
+|---|---|---|---|---|---|
+| 50 MeV, a tenth | -0.78 % | -0.49 % | -0.26 % | -0.12 ± 0.06 % | |
+| 50 MeV, air | -1.21 % | | -0.47 % | -0.25 ± 0.06 % | |
+| 200 MeV, a tenth | -0.99 % | | -0.72 % | -0.35 ± 0.04 % | -0.19 ± 0.03 % |
+| 200 MeV, air | -1.52 % | | -0.90 % | -0.50 ± 0.07 % | -0.30 ± 0.05 % |
+
+With the z voxel at 0.25 / 0.5 / 1.0 cm (50 MeV, a tenth) it reads -0.71 / -0.78 /
+-0.97 %; a 0.5 cm air gap reads like the 2 cm one (-1.21 %). The deficit is uniform
+across the gap, and the walls next to it show no matching excess. A second set of five
+seeds reproduces every gated number within its error. No residual was found that does
+not shrink with the substep, so no transport bias at VHEE is claimed. What this does
+mean is that at VHEE energies a cavity of any clinical thickness (sinus, airway, lung) is
+in the regime where the shipped fraction leaves a deficit of order 1 % per mass in the
+light medium (measured at a tenth and a thousandth of water's density only). Changing the fraction needs the realistic-geometry measurement of AGENTS.md
+section 8 and is not made here.
+
+**Full physics** (photons, pairs and positrons transported, the gap's ratio over its
+control's): -0.46 / -1.17 % at 50 MeV and -0.49 / -1.19 % at 200 MeV (a tenth / air). This
+is less than photon-free, since part of the dose comes from photon-generated electrons.
+
+**Gates.** Photon-free at 0.20: 1.5 % at a tenth of the density and 2 % at air density
+(worst measured -0.99 and -1.52 %, margins of 10 and 5 standard errors). Photon-free at
+0.02: 0.75 % (worst -0.50 +- 0.07 %). Full physics over its control: 1.5 / 2 %. Controls:
+0.3 % photon-free, 0.5 % with photons (measured +0.18 % and +0.03 %). Each case is gated
+on the mean of five seeds, never on one run.
+
+**Statistics.** For these ROIs (the whole gap, and 2 cm of wall of the same lateral
+extent) the in-run quadrature sigma is not an underestimate: the seed spread is 0.2 to
+1.7 times it. The gate still uses the seed spread. The low-energy gates' 2-3x
+underestimate (AGENTS.md section 8) is therefore not a general property of the quadrature,
+and its cause is still not established.
+
+**Cost.** At 50 MeV, 2e7 histories take about 8 s on the A6000 (a 1 MeV-style budget
+of 1e8 histories is under a minute). GPU utilization read 4-9 % during these runs,
+which points at the host pre-sampling of the per-mass source as the limit (not
+profiled). At 200 MeV, 2e7 histories take 9 to 20 s, and 30 s at fraction 0.01. The
+module runs about 20 minutes.
+
+**The default queue overflows at 200 MeV.** The Warp engine's `queue_factor=16`
+raises `particle queue overflow` on the 200 MeV per-mass source: about 16.7 queued
+secondaries per chunk history. It raises, so nothing is lost silently. The test passes
+`queue_factor=64`. A 200 MeV electron beam run with the default can hit the same error.
+
 ## Analytic data for the low-Z media, 2026-12-03
 
 Maintainer decision: the analytic source covers air and the ICRP tissues as well as

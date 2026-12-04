@@ -546,10 +546,15 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the engine gave an
   air-density gap 2.9 times the Fano dose per mass; after it the field-free residual at
   air contrast is a step-size effect of about -2 % at the shipped substep fraction for a
-  thin gap, halving at 0.03 and within 1 % at 0.02. Any change to the boundary handling,
-  the nudge or the chord split needs
+  thin gap, halving at 0.03 and within 1 % at 0.02. At VHEE energies every gap is thin:
+  the water-side substep may reach 4 to 10 g/cm², so a 2 cm gap reads -0.8 to -1.0 % at
+  a tenth of the density and -1.2 to -1.5 % at air density at 50 to 200 MeV. It shrinks
+  toward zero with the fraction (-0.2 / -0.3 % at 0.01, 200 MeV), so it is convergence,
+  not a bias (`tests/validation/test_fano_vhee.py`, docs/decisions.md). Any change to the
+  boundary handling, the nudge or the chord split needs
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
-  converged) and the fast-tier air-gap check, on both loops.
+  converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on
+  both loops.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp
