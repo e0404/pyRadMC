@@ -443,8 +443,11 @@ These outlive the work that produced them. Each is a live constraint, not histor
   anything the source emits; `run_energy_ceiling` is what both engines size tables to and
   check the energy domain against. Any future process that can do the same (it would have
   to add rest mass) belongs in that function, not in a table margin.
-- **The Dij has two truncation modes; neither is free, and the default stays `"hard"` at
-  1e-3.** With `t = truncation * column_max` (default `DIJ_TRUNCATION_RELATIVE` = 1e-3),
+- **The Dij has two truncation modes; neither is free, and the default stays `"hard"`,
+  at 1e-3 for photon beamlets and 1e-4 for electron and positron beamlets.** With
+  `t = truncation * column_max` (default resolved per call from the source's primary
+  kinds by `pyradmc.scoring.dij.resolve_truncation`: `DIJ_TRUNCATION_RELATIVE` = 1e-3,
+  or `DIJ_TRUNCATION_RELATIVE_CHARGED` = 1e-4 as soon as a primary is charged),
   an entry with `m >= t` is kept unchanged in both modes; the modes differ below `t`.
   Changing the default mode or threshold is a maintainer decision (section 2.8). Both
   sides, measured:
@@ -488,6 +491,16 @@ These outlive the work that produced them. Each is a live constraint, not histor
     `column_max` from the positive part: a signed column (negative-weight sources)
     loses its negative part whatever the statistics. Every unbiasedness statement here
     is for non-negative scores.
+  - **At VHEE energies the hard bias saturates instead of growing, and is why charged
+    beamlets default to 1e-4** (maintainer decision 2026-12-04, docs/decisions.md "Dij
+    size and truncation at VHEE energies"). A VHEE column puts about 96 % of itself
+    above 1e-3; above about 3e4 histories the cut is a fixed offset: a 400-spot plan
+    loses 1.1 to 2.1 % of the prescription in the target at 100 to 250 MeV and 3 to 5 %
+    of the integral dose at 1e-3, and under 0.1 % / about 0.4 % at 1e-4, for 2.1 to 3.3
+    times the entries. The same study found 5 mm 6 MV beamlets at 1e6 histories losing
+    8 to 12 % of the target dose at 1e-3, far beyond the TG-119 numbers above; the photon
+    default is unchanged until that is re-measured on a clinical photon plan at
+    realistic histories per beamlet (an open task, not a decision).
 
   Neither mode is recommended here: the choice trades a measured bias against a
   measured noise, and is the planner's and the maintainer's. These details bind the

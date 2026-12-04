@@ -1927,7 +1927,12 @@ integral dose), larger than the 1.7 % above half the maximum that the photon rec
 quotes at 80k. The memory the threshold saves is the other side: a VHEE matrix is 4 to
 15 times a 6 MV one per beamlet, so the room to lower the threshold is smaller.
 
-**Recommendation, for the maintainer's decision; nothing here was changed.** For
+**Decided 2026-12-04:** the maintainer made the hard rule at 1e-4 the default for
+beamlets that start electrons or positrons (`DIJ_TRUNCATION_RELATIVE_CHARGED`,
+resolved per call from the source's primary kinds, a mixed source taking the smaller
+threshold), kept photons at 1e-3 until the 6 MV finding below is re-measured on a
+clinical photon plan, and had `run_dij_device`'s output budget fixed. The
+recommendation as it was made: for
 VHEE plans, the hard rule at 1e-4 brings the target bias to 0.08 % of Rx or less and
 the body to 0.4 %, deterministically and without added noise, at 2.1 to 3.3 times
 the entries (the 400-spot 200 MeV field: 3.3 GB against 1.2 GB). Where that memory is

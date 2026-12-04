@@ -29,7 +29,20 @@ DIJ_TRUNCATION_RELATIVE: float = 1.0e-3
 """Dij column truncation, relative to that beamlet column's maximum.
 
 This biases the low-dose tail, which is where NTCP and LET-guided objectives operate.
-It is tested against DVH endpoints, never against a matrix norm.
+It is tested against DVH endpoints, never against a matrix norm. The default for
+photon beamlets; a source that starts electrons or positrons gets
+:data:`DIJ_TRUNCATION_RELATIVE_CHARGED`.
+"""
+
+DIJ_TRUNCATION_RELATIVE_CHARGED: float = 1.0e-4
+"""Dij column truncation for beamlets that start electrons or positrons.
+
+Measured on VHEE spots (50-250 MeV, 2.5 mm voxels, 400-spot plans): the hard cut at
+:data:`DIJ_TRUNCATION_RELATIVE` under-doses the target by a fixed 1.1-2.1 % of the
+prescription at 100-250 MeV and drops 3-5 % of the integral dose; at 1e-4 the target
+moves by under 0.1 % and the integral by about 0.4 %, at 2.1-3.3 times the entries
+(docs/decisions.md, "Dij size and truncation at VHEE energies"; maintainer decision
+2026-12-04). Resolved per call by :func:`pyradmc.scoring.dij.resolve_truncation`.
 """
 
 HIGH_ENERGY_PHYSICS_THRESHOLD_MEV: float = 30.0
@@ -312,6 +325,7 @@ __all__ = [
     "ALI_ROGERS_BEAMS",
     "CORTICAL_BONE",
     "DIJ_TRUNCATION_RELATIVE",
+    "DIJ_TRUNCATION_RELATIVE_CHARGED",
     "ECUT_MEV",
     "ELECTRON_MASS_MEV",
     "GY_PER_MEV_PER_G",

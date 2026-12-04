@@ -473,6 +473,14 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Changed
 
+- **Electron and positron beamlets are truncated at 1e-4 by default.** `run_dij` and
+  `run_dij_device` (both engines) take `truncation=None`, resolved from the source's
+  primary kinds: `DIJ_TRUNCATION_RELATIVE` (1e-3, unchanged) for photon beamlets,
+  the new `DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) as soon as a primary is an electron
+  or a positron. Measured on 400-spot VHEE plans, the hard cut at 1e-3 under-dosed the
+  target by a fixed 1.1 to 2.1 % of the prescription at 100 to 250 MeV; at 1e-4 by
+  under 0.1 %, for 2.1 to 3.3 times the entries. An explicit `truncation` is used as
+  given, and the result records the value used. Photon Dij results do not change.
 - **Host-sampled sources run 1.3 to 2.9 times faster on the Warp engine at VHEE
   energies.** A source without an in-kernel generator (the electron spot sources, a
   phase space, a user `Source`) used to leave the device idle while the host sampled

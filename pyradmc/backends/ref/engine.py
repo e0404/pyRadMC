@@ -21,7 +21,6 @@ import numpy as np
 import numpy.typing as npt
 
 from pyradmc import (
-    DIJ_TRUNCATION_RELATIVE,
     ECUT_MEV,
     ELECTRON_MASS_MEV,
     PCUT_MEV,
@@ -51,7 +50,13 @@ from pyradmc.physics_options import (
 )
 from pyradmc.progress import ProgressCallback, ProgressEmitter
 from pyradmc.rng.interface import RNG
-from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult, TruncationMode
+from pyradmc.scoring.dij import (
+    BatchedBeamletScorer,
+    DijAssembler,
+    DijResult,
+    TruncationMode,
+    resolve_truncation,
+)
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
 from pyradmc.scoring.grid import ScoringGrid
@@ -438,7 +443,7 @@ class ReferenceEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         scoring_grid: ScoringGrid | None = None,
         scoring_mode: str = "dose_to_medium",
@@ -483,8 +488,12 @@ class ReferenceEngine:
             must be divisible by ``n_batches``.
         truncation
             Per-column relative truncation threshold. Accuracy-defining
-            (AGENTS.md 2.8): the default is :data:`pyradmc.DIJ_TRUNCATION_RELATIVE`
-            and a different value in a call is a visible, greppable decision.
+            (AGENTS.md 2.8): the default ``None`` resolves from the source's
+            primary kinds (:func:`~pyradmc.scoring.dij.resolve_truncation`):
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-3) for photon beamlets,
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) when they start
+            electrons or positrons. A value in a call is a visible, greppable
+            decision; the result records the one used.
         truncation_mode
             What happens to the entries below the threshold (see
             :class:`~pyradmc.scoring.dij.DijAssembler`): ``"hard"`` (default, the
@@ -545,6 +554,7 @@ class ReferenceEngine:
             the kind it carries.
         """
         check_launch_domain(self.cross_sections, source.max_energy)
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"

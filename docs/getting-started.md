@@ -180,8 +180,10 @@ plan_dose = matrix @ weights # the loop an optimizer runs thousands of times
 
 ### Truncation: hard or stochastic
 
-Each column keeps the entries at or above `truncation * column_max` (`truncation`
-defaults to `DIJ_TRUNCATION_RELATIVE` = 1e-3). What happens to the rest is
+Each column keeps the entries at or above `truncation * column_max`. `truncation`
+defaults to `DIJ_TRUNCATION_RELATIVE` = 1e-3 for photon beamlets and to
+`DIJ_TRUNCATION_RELATIVE_CHARGED` = 1e-4 when the beamlets start electrons or
+positrons; the result's `truncation` records the value used. What happens to the rest is
 `truncation_mode`, the same argument on both engines and on `run_dij_device`:
 
 ```python
@@ -431,15 +433,17 @@ maps already take half the free memory: plan on roughly 19 / 8 / 2 GB of matrix 
 most on a 48 / 24 / 8 GB card, or pass a smaller `beamlet_group_size`. Multi-beam
 VHEE plans exceed an 8 GB card on that route.
 
-The default hard truncation removes a fixed share of a VHEE plan's dose once a spot
-has more than about 3e4 histories. The plan loses 1 to 2 % of the target dose at 100 to
-250 MeV, 3 to 5 % of the integral dose, and a quarter to a third of the dose in
-regions at 1 to 10 % of the prescription, so a forward recalculation of the optimized
-plan comes out higher than the matrix predicts. `truncation_mode="stochastic"` is
-unbiased at 1.5 to 1.8 times the entries; a lower `truncation` reduces the bias
-deterministically. The trade-offs are measured in
+Electron and positron beamlets are truncated at 1e-4 by default, not at the photon
+1e-3. At 1e-3 the hard cut removes a fixed share of a VHEE plan's dose once a spot has
+more than about 3e4 histories: 1 to 2 % of the target dose at 100 to 250 MeV, 3 to 5 %
+of the integral dose, and a quarter to a third of the dose in regions at 1 to 10 % of
+the prescription, so a forward recalculation of the optimized plan would come out
+higher than the matrix predicts. At 1e-4 the target moves by under 0.1 %, at 2.1 to 3.3
+times the entries; the sizes above are for 1e-3, so multiply them accordingly. Where
+that memory is not available, `truncation_mode="stochastic"` at the photon 1e-3 is
+unbiased at 1.5 to 1.8 times the 1e-3 entries, with low-dose noise above the Monte
+Carlo sigma from 100 MeV up. The trade-offs are measured in
 [the decision record](decisions.md#dij-size-and-truncation-at-vhee-energies-2026-12-04).
-The default is not chosen for electron beams yet.
 
 ## Dose in a magnetic field
 

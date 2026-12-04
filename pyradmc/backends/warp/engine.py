@@ -46,7 +46,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 from pyradmc import (
-    DIJ_TRUNCATION_RELATIVE,
     ECUT_MEV,
     ELECTRON_MASS_MEV,
     PCUT_MEV,
@@ -97,6 +96,7 @@ from pyradmc.scoring.dij import (
     DijResult,
     TruncationMode,
     check_truncation,
+    resolve_truncation,
 )
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode
@@ -2035,7 +2035,7 @@ class WarpEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,
         scoring_grid: ScoringGrid | None = None,
@@ -2157,6 +2157,12 @@ class WarpEngine:
             ticks): the emitter's own lock serializes ticks arriving from
             multiple device threads, so the callback is thread-safe without any
             extra care on the caller's part.
+        truncation
+            Per-column relative threshold, as in the reference engine: ``None``
+            (default) resolves from the source's primary kinds
+            (:func:`~pyradmc.scoring.dij.resolve_truncation`; 1e-3 for photon
+            beamlets, 1e-4 when they start electrons or positrons), and the
+            result records the value used.
         truncation_mode
             ``"hard"`` (default) or the opt-in ``"stochastic"``, as in the
             reference engine: Russian roulette on the sub-threshold tail, applied
@@ -2178,6 +2184,7 @@ class WarpEngine:
         run_dij_device
             The same computation with the matrix left on the device (Warp only).
         """
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         run = self._compute_dij(
             source,
             n_histories_per_beamlet=n_histories_per_beamlet,
@@ -2235,7 +2242,7 @@ class WarpEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,
         scoring_grid: ScoringGrid | None = None,
@@ -2291,6 +2298,7 @@ class WarpEngine:
             energy books and provenance a :class:`~pyradmc.scoring.dij.DijResult`
             carries.
         """
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if devices is not None:
             distinct = list(dict.fromkeys(devices))
             if len(distinct) > 1:

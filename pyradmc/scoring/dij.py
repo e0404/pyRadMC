@@ -27,6 +27,7 @@ of the scorer, as in the dose module.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
@@ -53,6 +54,7 @@ __all__ = [
     "DijResult",
     "TruncationMode",
     "check_truncation",
+    "resolve_truncation",
 ]
 
 TruncationMode: TypeAlias = Literal["hard", "stochastic"]
@@ -73,6 +75,26 @@ def check_truncation(truncation: float, truncation_mode: str) -> None:
         raise ValueError(
             f"unknown truncation_mode {truncation_mode!r}; expected one of {_TRUNCATION_MODES}"
         )
+
+
+def resolve_truncation(truncation: float | None, primary_kinds: Collection[str]) -> float:
+    """Return the relative truncation threshold a ``run_dij`` call uses.
+
+    ``None`` is the default for the beamlets' primaries:
+    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-3) for photons,
+    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) as soon as any primary
+    is an electron or a positron (the smaller one for a mixed source). An explicit
+    value is used as given. Accuracy-defining (AGENTS.md 2.8): both values are
+    measured defaults, recorded on the result's ``truncation``.
+    """
+    from pyradmc import DIJ_TRUNCATION_RELATIVE, DIJ_TRUNCATION_RELATIVE_CHARGED
+
+    if truncation is None:
+        charged = bool({"electron", "positron"} & set(primary_kinds))
+        return DIJ_TRUNCATION_RELATIVE_CHARGED if charged else DIJ_TRUNCATION_RELATIVE
+    if truncation < 0.0:
+        raise ValueError(f"negative truncation {truncation}")
+    return float(truncation)
 
 
 DIJ_ROULETTE_SALT = 0x44494A52
