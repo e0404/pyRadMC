@@ -145,9 +145,12 @@ adds at least 256 nodes; smaller extensions stay serial.
 
 The cache changes startup cost only: node construction, transport seeds, cutoffs and
 dose values are unchanged. The construction version, build constants and NumPy feature
-version identify the file, including the inverse-CDF grid resolution. Existing version-1
-files that implicitly used 4096 inverse-CDF bins remain readable at that resolution;
-extensions save under the explicit identity. Geometry and source changes extend its
+version identify the file, including the inverse-CDF grid resolution and the planar
+construction's constants. Version 2 (2026-12-07) rebuilt the nodes at VHEE screening
+and added each node's widest-bin parameter to its row; version-1 files are not read,
+so the first run after the upgrade rebuilds the grid once (about 80 s with 16 workers
+for the 61 x 162 node window of a typical development machine; a planar node takes
+7 ms, a legacy one about 0.1 s). Geometry and source changes extend its
 window. Builds made
 through `build_gs_grid` with explicit grid-constant overrides remain in memory. A
 cache write failure in either backend logs a warning and retains the tables in memory.

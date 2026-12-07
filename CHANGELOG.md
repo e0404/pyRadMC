@@ -342,6 +342,32 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **Goudsmit-Saunderson multiple scattering is step-consistent at VHEE energies.** Both
+  table builds were wrong below a screening parameter of 2.46e-8 (above about 27 MeV in
+  water): the Legendre series cut at 1024 orders was still significant, and its spurious
+  tail, normalized to the exact first moment, collapsed the core (200 MeV, `Lambda` 520:
+  median scaled deflection 0.0005 against 0.275); below `Lambda` 300 the
+  self-convolution lost the single-scattering tail and widened the core (0.340 against
+  0.210). Composed over 3 cm of water at 200 MeV, 0.125 cm steps gave 9 % of the
+  single-scattering lateral variance. Those nodes are now built in the planar
+  (small-angle) form of the exact screened-Rutherford Goudsmit-Saunderson law, and their
+  widest bin is sampled from a truncated Rutherford law instead of one atom (grid rows
+  carry its parameter; named approximations in `pyradmc.data.goudsmit_saunderson`).
+  Steps from 3 cm down to 0.01 cm now give the single-scattering windowed variance
+  within about 1 %. **What moves:** every electron dose with electrons above about 25 to
+  33 MeV in tissue, i.e. VHEE beams; at the shipped substep fraction, with 2.5 mm voxels
+  and 3 x 3 cm spot fields at 100 and 200 MeV (seed-paired, 8 x 1e7 histories), the beam
+  core gains dose that the old spurious tail carried away laterally: +0.55 to +0.9 % of
+  the maximum in lung, bone and at their interfaces in the slab and the mid-thorax
+  field, up to +1.1 to +3.0 % of the maximum on the central axis at depth, and +0.3 to
+  +0.7 % at 100 MeV, under 0.1 % at 200 MeV, in the thorax lung field; total deposited
+  energy is unchanged within 0.1 %. **What does not:** every node at clinical screening
+  is bit-identical, and 12 MeV electron and 6 MV photon doses are byte-identical on the
+  reference engine, Warp CPU and Warp CUDA. The GS grid cache moves to version 2; the
+  first run rebuilds it once (about 80 s for a full development window) and version-1
+  files are left on disk unread. docs/decisions.md, "Goudsmit-Saunderson tables at VHEE
+  screening, 2026-12-07".
+
 - **`run_dij_device` no longer runs out of device memory part-way through a large
   matrix.** The automatic beamlet group size budgets the dense group maps and the
   queues, not the output, and the device route keeps every group's compacted block on
