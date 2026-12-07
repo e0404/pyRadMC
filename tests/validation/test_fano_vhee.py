@@ -80,7 +80,8 @@ uniform across the gap and the walls next to it show no excess. The shipped frac
 stays 0.20 (AGENTS.md section 8: a change needs a measurement on realistic geometry).
 
 **Statistics: the seed spread, not the in-run sigma.** Each case is ``N_SEEDS``
-independent runs, and its sigma is the standard error of their mean. The quadrature of
+independent runs (``N_SEEDS_FULL_200_AIR`` for the 200 MeV air-density full-physics case
+and its control), and its sigma is the standard error of their mean. The quadrature of
 per-voxel batch sigmas that the low-energy gates quote ignores the covariance between
 voxels of a region and between gap and walls; AGENTS.md section 8 records it two to three
 times below the seed scatter there. For these regions it is not an underestimate (the
@@ -116,6 +117,12 @@ DZ_CM = 0.5
 AIR_LIKE = 1.0e-3
 N_SEEDS = 5
 SEED_STRIDE = 7919
+N_SEEDS_FULL_200_AIR = 10
+"""Seeds for the 200 MeV air-density full-physics case and its control (maintainer
+decision, 2026-12-07). Its seed spread is the largest of the module: after the GS change
+of that day five seeds gave a standard error of 0.00124 against ``SEM_LIMIT``, with the
+mean (0.98655) well inside its gate and the second seed set at 0.00050. More seeds of the
+same scheme, not a looser guard."""
 CONVERGED_STEP_FRACTION = 0.02
 # Gates: |ratio - 1|. Measured values and margins in the module docstring.
 GATE_SHIPPED = {0.1: 0.015, AIR_LIKE: 0.02}
@@ -164,7 +171,12 @@ def _needs_cuda() -> None:
 
 @functools.cache  # a control serves two gap densities
 def _ratios(
-    energy: float, gap_density: float, *, photon_free: bool, step: float | None = None
+    energy: float,
+    gap_density: float,
+    *,
+    photon_free: bool,
+    step: float | None = None,
+    n_seeds: int = N_SEEDS,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-seed (gap / adjacent walls, upstream / downstream walls) on CUDA."""
     from pyradmc.backends.warp.engine import WarpEngine
@@ -188,7 +200,7 @@ def _ratios(
     source = FanoElectronSource(grid, energy)
     pcut = {"pcut": energy} if photon_free else {}
     ratios, walls = [], []
-    for k in range(N_SEEDS):
+    for k in range(n_seeds):
         result = engine.run(
             source,
             n_histories=n_histories,
@@ -252,8 +264,9 @@ def test_photon_free_gap_converges_with_the_substep(energy: float, gap_density: 
 @pytest.mark.parametrize("energy", [50.0, 200.0])
 def test_full_physics_gap_over_its_control(energy: float, gap_density: float) -> None:
     """Gate 3: the ``"auto"`` path with photons, against the control's photon dome."""
-    control, control_walls = _ratios(energy, 1.0, photon_free=False)
-    ratios, walls = _ratios(energy, gap_density, photon_free=False)
+    n_seeds = N_SEEDS_FULL_200_AIR if (energy, gap_density) == (200.0, AIR_LIKE) else N_SEEDS
+    control, control_walls = _ratios(energy, 1.0, photon_free=False, n_seeds=n_seeds)
+    ratios, walls = _ratios(energy, gap_density, photon_free=False, n_seeds=n_seeds)
     c_mean, c_sem = _mean_sem(control)
     _check(f"{energy} MeV full-physics control", control, control_walls, GATE_FULL_CONTROL)
     double = ratios / c_mean

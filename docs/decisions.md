@@ -1953,6 +1953,9 @@ mass path. The two that fail are not this change:
   seeds: 0.9876 ± 0.0006). The second documented seed set (1000003 on) gives
   0.98650 ± 0.00050 after and 0.98702 ± 0.00066 before (four controls; see the next
   item), so the mean moved by −0.05 ± 0.08 % and the guard failure is the realization.
+  Maintainer decision: that case and its control now run ten seeds of the same scheme
+  (`N_SEEDS_FULL_200_AIR`): 0.98709 ± 0.00066 over a control of 1.00058 ± 0.00027,
+  passing, in 165 s; none of the ten seeds meets the hang below.
 
 **A pre-existing hang under GS at VHEE.** The full-physics control (water, no gap) of the
 200 MeV Fano fixture never finishes at seed 1000003 with 2e7 histories in 10 batches on
