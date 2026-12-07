@@ -279,3 +279,38 @@ class TestMomentsAgainstTheClosedForm:
         assert ratio[1] == pytest.approx(1.0, abs=0.02)
         assert ratio[2] == pytest.approx(1.0, abs=0.02)
         assert abs(got[3] - want[3]) < 2.0e-3
+
+
+class TestGridRowsAreSane:
+    """Every row a VHEE window can hand a kernel is finite, ordered and in range.
+
+    A non-finite or out-of-range row does not crash a kernel; it turns into a NaN
+    direction or a certain backscatter. Checked on the eager grid over the full
+    ``<theta^2>`` range at 200 MeV and 1 GeV water screening (two columns each),
+    including the floor rows where the table is all unscattered.
+    """
+
+    @pytest.mark.parametrize("energy", [200.0, 1000.0])
+    def test_rows(self, energy: float, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        log_eta = math.log(moliere_screening(MATERIALS[WATER].composition, energy))
+        grid = gs.build_gs_grid(log_eta, log_eta, 0.05, cache_dir=tmp_path)
+        tables = grid.values[:, :, : grid.n_u]
+        tails = grid.values[:, :, grid.n_u]
+        assert np.isfinite(grid.values).all()
+        assert np.all(tables >= 0.0)
+        assert np.all(np.diff(tables, axis=2) <= 0.0), "rows must run widest first"
+        means = tables.mean(axis=2)
+        scattered = means > 0.0
+        np.testing.assert_allclose(means[scattered], 1.0, rtol=1e-12)
+        assert np.all(tails >= 0.0)
+        # The widest-bin law in float32: e^t - 1 finite, and its widest value
+        # within 180 degrees at every node (y = w0 (e^t - 1) / t * <1 - cos>). The
+        # cap is set in the node's own mean, the sampler rescales by the exact
+        # anchor; the two differ by the planar construction's error, measured at
+        # most 3e-5 (Lambda ~ 0.003, 1 GeV), and the sampler clamps at -1 anyway.
+        assert np.all(np.isfinite(np.expm1(tails.astype(np.float32))))
+        bins = grid.bins_per_log
+        theta2 = np.exp((grid.iy0 + np.arange(tails.shape[1])) / bins)
+        anchor = -np.expm1(-0.5 * theta2)[None, :]
+        spread = np.where(tails > 0.0, np.expm1(tails) / np.where(tails > 0.0, tails, 1.0), 1.0)
+        assert np.all(tables[:, :, 0] * spread * anchor <= 2.0 * (1.0 + 1e-4))
