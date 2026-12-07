@@ -36,6 +36,8 @@ from tests.unit.test_segmented_arc_source import arc_fan, arc_frame
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
+from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform  # noqa: E402
+
 pytestmark = pytest.mark.warp
 
 DEVICES = [
@@ -154,18 +156,27 @@ def _launch_fan(source, device: str, group_start: int, group: int, correlated: i
 
 
 @wp.kernel
-def _uniforms(seed: int, keys: wp.array(dtype=int), out: wp.array2d(dtype=float)):
+def _uniforms(
+    seed: int,
+    keys: wp.array(dtype=int),
+    slots: wp.array(dtype=wp.uint32),
+    out: wp.array2d(dtype=float),
+):
     """Replay the first five uniforms of stream ``keys[tid]``."""
     tid = wp.tid()
-    state = wp.rand_init(seed, keys[tid])
+    slots[tid] = init_slot(seed, keys[tid])
+    state = WarpRNGState()
+    state.slots = slots
+    state.idx = tid
     for k in range(5):
-        out[tid, k] = wp.randf(state)
+        out[tid, k] = uniform(state)
 
 
 def _replayed(device: str, keys: np.ndarray) -> np.ndarray:
     out = wp.zeros((keys.size, 5), dtype=float, device=device)
     k = wp.array(keys.astype(np.int32), dtype=int, device=device)
-    wp.launch(_uniforms, dim=keys.size, inputs=[SEED, k, out], device=device)
+    slots = wp.zeros(keys.size, dtype=wp.uint32, device=device)
+    wp.launch(_uniforms, dim=keys.size, inputs=[SEED, k, slots, out], device=device)
     return out.numpy().astype(np.float64)
 
 

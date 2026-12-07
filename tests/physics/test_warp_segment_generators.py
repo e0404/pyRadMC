@@ -26,6 +26,8 @@ from tests.physics.test_warp_segment_transmission import _source
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
+from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform  # noqa: E402
+
 pytestmark = pytest.mark.warp
 
 DEVICES = [
@@ -159,12 +161,17 @@ def test_segment_generator_is_the_spectral_beamlet_fan_plus_its_weight(
 
 
 @wp.kernel
-def _first_uniforms(seed: int, offset: int, out: wp.array2d(dtype=float)):
+def _first_uniforms(
+    seed: int, offset: int, slots: wp.array(dtype=wp.uint32), out: wp.array2d(dtype=float)
+):
     """Replay the first five uniforms of history ``offset + tid``'s stream."""
     tid = wp.tid()
-    state = wp.rand_init(seed, offset + tid)
+    slots[tid] = init_slot(seed, offset + tid)
+    state = WarpRNGState()
+    state.slots = slots
+    state.idx = tid
     for k in range(5):
-        out[tid, k] = wp.randf(state)
+        out[tid, k] = uniform(state)
 
 
 class _Replay:
@@ -217,7 +224,8 @@ def test_plan_generator_selects_by_the_first_uniform(device: str) -> None:
     )
     got = _read(q, n)
     uniforms = wp.zeros((n, 5), dtype=float, device=device)
-    wp.launch(_first_uniforms, dim=n, inputs=[SEED, offset, uniforms], device=device)
+    replay_slots = wp.zeros(n, dtype=wp.uint32, device=device)
+    wp.launch(_first_uniforms, dim=n, inputs=[SEED, offset, replay_slots, uniforms], device=device)
     u = uniforms.numpy().astype(np.float64)
 
     cdf32 = plan.selection_cdf.astype(np.float32)
