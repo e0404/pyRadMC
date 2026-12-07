@@ -1494,7 +1494,13 @@ The question left open above: should the GS substep fraction (0.20) be shortened
 50 to 250 MeV? Measured on the shared RTX A6000, CUDA, `"auto"` physics, shipped ECUT and
 PCUT; nothing in `pyradmc/` changed. Scripts and raw results are local (`local_step/`).
 
-**Recommendation: keep 0.20. Fix the Goudsmit-Saunderson table at VHEE screening
+**Outcome of the repeat with the fixed tables (2026-12-07, end of this section): keep
+0.20.** Fractions 0.20 to 0.02 still agree within 0.03 % of the maximum in the regions;
+below 0.02 the dose now moves by 0.05 to 0.25 % in the regions (was up to 0.6 %) and up
+to 0.7 % at single central-axis voxels (was 2.5 %), still not monotonically, and at
+100 MeV and at a bone entrance for reasons outside the GS tables.
+
+**Recommendation as of 2026-12-04: keep 0.20. Fix the Goudsmit-Saunderson table at VHEE screening
 first (below), then repeat the realistic part of this study.** In voxels of 2.5 mm the
 fraction does not limit a VHEE electron's substep; the voxel face does. Fractions 0.20
 and 0.02 give region doses within 0.03 % of the maximum (0.1 % on the central axis),
@@ -1703,6 +1709,281 @@ one standard error.
 0.2 to 0.3 % at clinical voxel sizes (about 1 % only in coarse grids), against 1.7 to
 3.7 times the run time for a shorter step whose dose cannot yet be called more accurate,
 because the GS tables are not step-consistent at VHEE.
+
+**Repeat with the fixed tables, 2026-12-07.** Same phantoms, beams and regions, 2.5 mm,
+tabulated EPICS media compiled to 210 MeV, `"auto"` physics, CUDA, 1e7 histories per run,
+eight seeds per fraction, fractions 0.20 / 0.10 / 0.05 / 0.02 / 0.01 / 0.005; seed-paired
+differences in % of the reference's central-axis maximum ± standard error, against
+0.02 (the plateau) and against 0.005 (the finest). Regions are in the beam core (|x|,
+|y| < 1 cm for the field, 0.5 cm for the spot); "CAX, largest" is the depth of the
+1 x 1 cm central-axis dose with the largest mean difference (a maximum over depths, so
+biased upward); the block chi-squared is over 0.5 cm blocks above a tenth of the
+maximum, seeds as batches, normalized to its null `(n-1)/(n-3)`.
+
+| Case, comparison | lung | lung at interface | tissue at lung | bone | tissue at bone | CAX, largest | chi2/null |
+|---|---|---|---|---|---|---|---|
+| slab field 100 MeV, 0.20 vs 0.02 | +0.02 ± 0.00 | +0.01 ± 0.01 | +0.00 ± 0.00 | +0.01 ± 0.00 | −0.01 ± 0.00 | +0.08 ± 0.03 | 1.2 |
+| slab field 100 MeV, 0.01 vs 0.02 | −0.10 ± 0.01 | −0.06 ± 0.01 | −0.07 ± 0.01 | −0.01 ± 0.00 | −0.02 ± 0.01 | −0.23 ± 0.03 | 1.7 |
+| slab field 100 MeV, 0.005 vs 0.02 | +0.13 ± 0.01 | +0.08 ± 0.02 | +0.06 ± 0.02 | +0.00 ± 0.01 | −0.02 ± 0.01 | +0.29 ± 0.05 | 3.8 |
+| slab field 200 MeV, 0.20 vs 0.02 | +0.03 ± 0.00 | +0.02 ± 0.01 | +0.02 ± 0.01 | +0.01 ± 0.00 | +0.00 ± 0.00 | +0.10 ± 0.02 | 1.3 |
+| slab field 200 MeV, 0.01 vs 0.02 | −0.03 ± 0.01 | −0.02 ± 0.01 | −0.02 ± 0.01 | −0.00 ± 0.00 | −0.01 ± 0.01 | −0.14 ± 0.04 | 1.0 |
+| slab field 200 MeV, 0.005 vs 0.02 | −0.08 ± 0.01 | −0.05 ± 0.02 | −0.05 ± 0.01 | −0.01 ± 0.01 | −0.02 ± 0.01 | −0.14 ± 0.05 | 1.1 |
+| slab spot 100 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | +0.03 ± 0.01 | 3.1 |
+| slab spot 100 MeV, 0.01 vs 0.02 | −0.06 ± 0.01 | −0.07 ± 0.01 | −0.07 ± 0.00 | −0.02 ± 0.00 | −0.01 ± 0.00 | −0.12 ± 0.01 | 7.9 |
+| slab spot 100 MeV, 0.005 vs 0.02 | +0.02 ± 0.01 | +0.04 ± 0.01 | +0.05 ± 0.01 | −0.02 ± 0.00 | +0.02 ± 0.01 | +0.12 ± 0.01 | 6.3 |
+| slab spot 200 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.01 | 2.5 |
+| slab spot 200 MeV, 0.01 vs 0.02 | −0.01 ± 0.01 | −0.02 ± 0.01 | −0.01 ± 0.01 | −0.01 ± 0.00 | −0.02 ± 0.00 | −0.05 ± 0.01 | 1.3 |
+| slab spot 200 MeV, 0.005 vs 0.02 | −0.05 ± 0.01 | −0.06 ± 0.01 | −0.05 ± 0.01 | −0.03 ± 0.00 | −0.05 ± 0.00 | −0.09 ± 0.01 | 3.4 |
+| thorax lung field 100 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.03 ± 0.00 | +0.02 ± 0.01 | | | −0.19 ± 0.17 | 1.3 |
+| thorax lung field 100 MeV, 0.005 vs 0.02 | −0.01 ± 0.00 | −0.03 ± 0.01 | −0.03 ± 0.01 | | | −0.36 ± 0.11 | 1.0 |
+| thorax lung field 200 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | | | +0.20 ± 0.10 | 1.2 |
+| thorax lung field 200 MeV, 0.005 vs 0.02 | −0.01 ± 0.00 | −0.01 ± 0.00 | +0.00 ± 0.00 | | | +0.21 ± 0.13 | 1.1 |
+| thorax mid field 100 MeV, 0.20 vs 0.02 | | | | +0.03 ± 0.01 | +0.00 ± 0.00 | −0.19 ± 0.15 | 1.2 |
+| thorax mid field 100 MeV, 0.01 vs 0.02 | | | | −0.04 ± 0.02 | −0.04 ± 0.02 | +0.17 ± 0.04 | 1.3 |
+| thorax mid field 100 MeV, 0.005 vs 0.02 | | | | +0.22 ± 0.02 | +0.15 ± 0.01 | +0.60 ± 0.15 | 3.4 |
+| thorax mid field 200 MeV, 0.20 vs 0.02 | | | | +0.01 ± 0.00 | +0.00 ± 0.00 | −0.19 ± 0.09 | 1.2 |
+| thorax mid field 200 MeV, 0.01 vs 0.02 | | | | −0.03 ± 0.00 | −0.02 ± 0.00 | −0.29 ± 0.07 | 1.1 |
+| thorax mid field 200 MeV, 0.005 vs 0.02 | | | | −0.07 ± 0.01 | +0.00 ± 0.00 | −0.69 ± 0.01 | 13.3 |
+
+Against 0.005, 0.20 reads −0.11 / −0.07 / −0.05 % (slab field 100 MeV, lung / interface /
+tissue at lung), +0.11 / +0.07 / +0.06 % (200 MeV), −0.19 / −0.14 % in and next to the
+sternum and spine at 100 MeV, +0.08 % at 200 MeV, and within 0.06 % in the thorax lung
+field; on the axis up to −0.27 % (slab, 100 MeV) and +0.71 % (the first sternum voxel at
+z = 3.12 cm, 200 MeV, ± 0.01, the same for every fraction from 0.20 to 0.01).
+
+Findings:
+
+- **The plateau holds.** 0.20, 0.10, 0.05 and 0.02 agree within 0.03 % of the maximum in
+  every region, as before the fix, with block chi-squared near its null except the
+  single-spot slab (2.5 to 3.1), where the paired errors are smallest.
+- **Below 0.02 the dose moves five to ten times less than before, but it does not
+  converge.** 0.01 and 0.005 move the regions by 0.05 to 0.25 % (before: 0.2 to 0.6 %,
+  2.5 % on the axis), with opposite signs at 100 MeV in the slab (−0.10 then +0.13 % in
+  lung). The first fraction to shorten a primary's substep below the 2.5 mm face is 0.005
+  at 100 MeV (0.005 of the range is about 0.2 cm in water) and 0.01 in bone.
+- **What is left at 200 MeV is the legacy composition nodes; at 100 MeV and at the bone
+  entrance it is not the GS tables.** An experiment (not shipped) built the clinical-
+  screening composition nodes (`eta` < 1e-6, `Lambda` < 300; secondaries and slowed
+  electrons) in the planar form too, eight seeds, fractions 0.20 / 0.02 / 0.01 / 0.005.
+  The 200 MeV slab field then converges: 0.01 and 0.005 against 0.02 within 0.01 % in
+  every region (from −0.03 and −0.08 %), axis within its noise. The 100 MeV slab field
+  does not change (0.005 against 0.02: +0.23 % in lung), nor does the −0.69 % at the
+  first sternum voxel at 200 MeV and 0.005. Those follow the substep length near an
+  interface, where the hinge and the face crossing have step-size behaviour of their
+  own (the entrance-layer deficit of the Warp loop, recorded with the GS fix, is a
+  candidate not investigated).
+- **Recommendation: keep 0.20.** 0.02 costs 1.7 to 2.3 times the run time (cost table
+  above) and buys at most 0.03 % of the maximum; nothing below 0.02 is a converged
+  reference yet. The GS tables no longer limit that question; the boundary handling and,
+  at the 0.1 % level, the clinical composition nodes do.
+
+## Goudsmit-Saunderson tables at VHEE screening, 2026-12-07
+
+The fix the previous section asked for, approved by the maintainer on 2026-12-07.
+Scripts and raw results are local (`local_gs/`).
+
+**Decision: nodes whose 1024-order series is not converged are built in the planar
+form, and their widest bin is sampled from a truncated Rutherford law. Every other
+node is unchanged bit for bit.** `uses_planar_construction` decides per node: the
+series' last coefficient `exp(-Lambda G_1024) - e^-Lambda` against the series cutoff
+1e-12, tested at `max(Lambda, 300)`. Every node with screening below `eta` = 2.46e-8
+qualifies for short enough steps (water above 27 MeV; adipose above 25 MeV, cortical
+bone above 33 MeV), so no node a clinical electron keys is affected; the window reaches
+`eta` 1.9e-11 at 1 GeV. The grid cache is at version 2 (rows carry the widest-bin
+parameter, the planar constants are in the key); version-1 files are no longer read
+and stay on disk.
+
+**Diagnosis: four error sources in the series nodes, one of them dominant, and a fifth
+below `Lambda` 300.** Water at 200 MeV, `eta` 4.69e-10, unless stated.
+
+1. *The moments are right.* The quadrature `G_l` against the closed form
+   `1 - l (Q_{l-1}(z) - z Q_l(z))`, `z = 1 + 2 eta` (Legendre functions of the second
+   kind, 60-digit decimal recurrence): within 2e-9 relative for every `l` up to 16 384
+   and `eta` from 4.5e-7 to 1.9e-11. `Lambda delta G` is below 1e-4 at every node.
+2. *Truncation is the collapse.* The damping at the last order, `exp(-Lambda G_1024)`,
+   is 0.3 / 0.15 / 0.02 / 2e-5 at `Lambda` 310 / 520 / 1040 / 3000 (100 MeV: 0.02 /
+   2e-3 / 4e-6 at 310 / 520 / 1040; 50 MeV: 1e-5 at 310; 1 GeV: 0.5 to 0.9). The
+   truncated series has a spurious wide tail: the reconstructed `<1 - cos>` is 553 times
+   exact at `Lambda` 520. At 4096 orders the node is converged and its quantiles match
+   explicit composition of single scatters within that oracle's noise (median scaled
+   deflection 0.2752 against 0.2756).
+3. *The reconstruction loses the extreme tail.* The 4096-point CDF grid in `1 - mu`
+   from 1e-12 is adequate (the CDF's own first moment is exact to 1e-5), but the 2^19
+   midpoint quantiles cannot represent the tail beyond the `2^-19` quantile: 3.0 % of
+   `<1 - cos>` is lost at `Lambda` 520, 0.05 to 0.1 % where the legacy series is
+   converged at VHEE.
+4. *The normalization turns any first-moment error into a core-width error.* 553
+   times too much `<1 - cos>` in a spurious tail becomes a core 553 times too narrow:
+   median scaled deflection 0.0005 against 0.275. The brief's table of medians, with
+   the fix (`Lambda` 100, 310, 520, 1040, 3000): 6 MeV 0.350 / 0.384 / 0.415 / 0.456 /
+   0.519 (unchanged); 50 MeV 0.243 / 0.295 / 0.318 / 0.349 / 0.395; 100 MeV 0.225 /
+   0.274 / 0.295 / 0.324 / 0.367; 200 MeV 0.210 / 0.255 / 0.275 / 0.302 / 0.342; 1 GeV
+   0.182 / 0.220 / 0.238 / 0.261 / 0.296. The resolved median falls with `eta` because
+   the single-scattering tail carries a larger share of `<1 - cos>`: a share
+   `2 / (ln(1/eta) - 1)` per e-fold of angle, 15 % at 6 MeV and 10 % at 200 MeV.
+5. *Below 300 the composition loses the tail.* Self-convolution replicates each base
+   scatter `2^k` times, so the tail is sampled from only `2^19 Lambda_0` scatters: the
+   raw first moment is 0.54 to 0.62 of exact at 200 MeV, and the normalized core too
+   wide (median 0.340 against 0.210 at `Lambda` 100). **The "dip" at 50 MeV and
+   `Lambda` 310 in the brief is this, not the onset of the series defect:** the series
+   there is right (0.294 against 0.295); the composition value at `Lambda` 100 is high
+   (0.340 against 0.243).
+
+**Why 8192 orders overshot: the widest bin.** With 8192 orders the series nodes are
+converged (item 2) and only 3 % off in the mean (item 3), yet composing 0.125 cm steps
+over 3 cm gave a wide-window variance 21 % high and a 99th percentile of `theta^2`
+1.9 times the truth. The cause is the table format. Its 512 equal-probability atoms put
+everything beyond the `1 - 1/512` quantile into one atom at that bin's mean, and at
+VHEE screening that bin holds about 40 % of `<1 - cos>` (four e-folds of tail at 10 %
+each). Per step it is a kick of fixed size with probability 1/512; composed over many
+short steps those kicks add up like diffusion, so the composed core widens, while the
+true tail stays rare and wide. Exact nodes (the planar construction below) with an
+atom there reproduce the overshoot: windowed variance (|x| < 3 cm) 0.407 against
+0.339 cm² at 0.125 cm, median `theta^2` 39 % high at 0.01 cm. With the widest bin
+sampled from its truncated Rutherford law every step agrees (table below).
+
+**The planar construction.** Each screened-Rutherford scatter is represented by its
+chord `v = 2 sin(theta/2)`, for which `1 - mu = v^2/2` exactly and the law is exactly
+the planar `(1/pi)(1 + x^2)^-2` with `x = v / (2 sqrt(eta))` up to 180 degrees. Adding
+the chords in one tangent plane, the deflection is compound Poisson with characteristic
+function `exp(-Lambda'(1 - q K_1(q)))`; its CDF is a Hankel transform, computed by the
+logarithmic FFT (the kernel's Mellin transform is an exact phase) with the leading
+`x^-2` tail subtracted in closed form, and condensed into exact conditional bin means.
+Named approximation: composition in the plane, relative error `O(<theta^2>)`. The
+criterion keeps `<theta^2>` below 4e-4 wherever it applies (the series converges once
+the deflection is wide enough), so the error is at most 1e-4 there. Checks:
+
+- the transform against closed-form pairs: 1e-15 absolute, 1e-8 relative at `x` = 1e5;
+- the single-scattering limit (`Lambda` 1e-4) to `O(Lambda)`;
+- its bin means against the converged closed-form series: 1.3e-5 (200 MeV, `Lambda`
+  520) to 9e-5 (`eta` 2e-8, `Lambda` 300), the widest bin included;
+- the transition: just past the switch the legacy node and the planar node agree
+  within 2.6e-4 (50 MeV) to 9.8e-4 (1 GeV) in every bin but the widest five;
+- medians against explicit composition at `Lambda` 3 and 30, 50 to 1000 MeV, within 2 %;
+- moments, sampler included, against `exp(-Lambda G_l)` from the closed form:
+  `1 - <P_1>` to 7e-7, `1 - <P_2>` and `1 - <P_10>` 0.2 to 1.4 % high (an atom in the
+  widest bin gives +5 and +20 %), and `<P_l>` at the order where it is 0.5 within
+  4e-4 absolute (50, 200 and 1000 MeV, `Lambda` 1, 30 and 520).
+
+A planar node takes 7 ms, against about 0.1 s for a legacy one.
+
+**The widest bin.** Its law is `p(w) ~ w^-2` on `[a, a e^t]`, with `a` the bin's lower
+edge and `t` such that the mean is the bin's exact conditional mean, capped at
+180 degrees. The sampler draws it from the same uniform (its position inside the bin),
+so the one-uniform contract and the exact first-moment anchor hold for every blend.
+Beyond the `1 - 1/512` quantile the law is the single-scattering tail smeared by a far
+narrower core, so the form is exact in that limit. Each grid row carries `t` after its
+512 entries; legacy nodes carry 0, for which the sampler's arithmetic is unchanged.
+
+**Step-length invariance.** 200 MeV, 3 cm of water at constant energy, random hinge,
+30 cm drift; lateral variance inside |x| < 1.5 / 2 / 3 cm at the scoring plane (cm²),
+and the median and 99th percentile of the final `theta^2`; 1e5 histories per row, the
+truth from explicit single scattering, 4 x 1e5 histories:
+
+| Step | 1.5 cm | 2 cm | 3 cm | median theta² | p99 theta² |
+|---|---|---|---|---|---|
+| single scattering | 0.2808 ± 0.0006 | 0.3116 ± 0.0011 | 0.3385 ± 0.0007 | 4.05e-4 | 5.92e-3 |
+| 3 cm | 0.2800 | 0.3092 | 0.3356 | 4.04e-4 | 5.77e-3 |
+| 0.5 cm | 0.2791 | 0.3098 | 0.3383 | 4.04e-4 | 6.07e-3 |
+| 0.25 cm | 0.2795 | 0.3102 | 0.3352 | 4.05e-4 | 6.13e-3 |
+| 0.125 cm | 0.2798 | 0.3111 | 0.3368 | 4.03e-4 | 6.25e-3 |
+| 0.0625 cm | 0.2816 | 0.3126 | 0.3379 | 4.06e-4 | 6.08e-3 |
+| 0.03 cm | 0.2814 | 0.3124 | 0.3397 | 4.02e-4 | 6.17e-3 |
+| 0.01 cm | 0.2805 | 0.3122 | 0.3416 | 4.03e-4 | 6.42e-3 |
+| before, 0.25 cm | 0.1951 | 0.2040 | 0.2260 | 2.70e-4 | 2.50e-2 |
+| before, 0.125 cm | 0.0188 | 0.0310 | 0.0813 | 1.26e-5 | 2.07e-2 |
+
+The windowed variances carry about ± 0.0012 to 0.0020 each. What remains is in the
+99th percentile, 3 to 8 % high below 0.1 cm: the next-widest bins are still atoms.
+Pinned in `tests/unit/test_gs_step_invariance.py` (3 / 0.125 / 0.03 cm against each
+other) and `tests/validation/test_gs_vhee_step_invariance.py` (3 to 0.03 cm against
+single scattering).
+
+**Clinical results do not move.** Of the 9882 nodes of the version-1 grid on this
+machine (`eta` 2.8e-10 to 9.1e-4, the full `theta^2` range), the 8449 the criterion
+leaves to the legacy construction are bit-identical in version 2, with widest-bin
+parameter 0; the other 1433 are the VHEE columns `eta` < 2.46e-8. 12 MeV electrons and
+6 MV photons through a water / bone / lung slab (analytic data) give byte-identical
+dose before and after, on the reference engine, Warp CPU and Warp CUDA.
+
+**Cost on the default path (CUDA): none resolved.** The sampler's widest-bin branch and
+the 513-entry rows are on every GS substep, clinical included. Identical clinical data
+(64^3 voxels of 2.5 mm, water / bone / lung, analytic source), 6 MV photons (4e7
+histories) and 12 MeV electrons (1e7), 0.35 to 0.37 s per run; each process warms up and
+times fifteen runs, the variants interleaved with the order rotated, eight rounds; the
+figure is the median over rounds of each round's ratio to the pre-change code:
+
+| Variant | 12 MeV electrons | 6 MV photons |
+|---|---|---|
+| this change (branch, 513 entries), set 1 / set 2 | 0.9997 / 0.9971 | 0.9991 / 1.0000 |
+| without the branch, 513 entries (set 1) | 0.9985 | 1.0003 |
+| this change, rows padded to 544 on upload (set 1 / set 2) | 0.9921 / 0.9974 | 0.9925 / 0.9967 |
+
+Per-round ratios scatter by 0.3 to 0.5 % (up to 3 % in single rounds). A first
+measurement, four rounds of seven runs with two variants, read 1.014 for the electrons
+and 1.007 for the photons; it did not reproduce in either longer set, and the branch and
+the stride show no effect above about 0.5 %. Padding the rows was therefore not adopted.
+
+**Reference against Warp.** The device grid sampler against the host one on a VHEE
+window, every node planar, 2e5 draws, chi-squared over bins with six edges in the
+widest 1 %: passes on CPU and CUDA (an atom instead of the tail law gives chi-squared
+430 on nine bins). In transport, 200 MeV pencil, water and lung at 2.5 mm, 3000
+histories a side: consistent below the first centimetre. **The first centimetre is not,
+and that is not the GS tables:** Warp deposits 0.45 and 0.74 of the reference in the
+first two 2.5 mm layers at 200 MeV (0.87 of the first at 40 MeV, 0.95 at 15 MeV), with
+the Gaussian hinge as with GS, under every physics model, and at 8ee365e before this
+change; the missing energy is booked as escaped. The reference's entrance dose is the
+restricted collision loss (29.7 MeV/g per primary in the 2.5 mm voxel against about 30).
+Pinned as a strict xfail in `tests/validation/test_gs_vhee_cross_backend.py`; not
+investigated further here.
+
+**Validation gates.** The GS validation tests pass (eta ladder, thorax cross-backend,
+binning fidelity, the `Lambda` 500 composition check) and so do 28 of the 30 Fano gates.
+Lung density, 2 cm gap, photon-free, five seeds: −0.54 ± 0.03 / +0.00 ± 0.03 % at
+50 MeV and −0.74 ± 0.05 / −0.25 ± 0.03 % at 200 MeV (fractions 0.20 / 0.02), against
+−0.55 / −0.00 and −0.73 / −0.19 % before: unchanged, as expected for a law keyed on the
+mass path. The two that fail are not this change:
+
+- `test_fano_magnetic[0.5-2cm-air]`: the field moves the ratio by −1.53 % against a 1 %
+  gate. The run is bit-identical at 8ee365e (0.99853 field-free, 0.98329 at 1.5 T, every
+  digit), clinical nodes being unchanged; it is the marginal case AGENTS.md section 8
+  records, at a seed realization beyond the range measured there.
+- `test_fano_vhee[200-air]` full physics: the mean, 0.98655, is inside its 2 % gate, but
+  the seed spread gives 0.00124 against the 0.001 statistics guard (8ee365e on the same
+  seeds: 0.9876 ± 0.0006). The second documented seed set (1000003 on) gives
+  0.98650 ± 0.00050 after and 0.98702 ± 0.00066 before (four controls; see the next
+  item), so the mean moved by −0.05 ± 0.08 % and the guard failure is the realization.
+  Maintainer decision: that case and its control now run ten seeds of the same scheme
+  (`N_SEEDS_FULL_200_AIR`): 0.98709 ± 0.00066 over a control of 1.00058 ± 0.00027,
+  passing, in 165 s; none of the ten seeds meets the hang below.
+
+**A pre-existing hang under GS at VHEE.** The full-physics control (water, no gap) of the
+200 MeV Fano fixture never finishes at seed 1000003 with 2e7 histories in 10 batches on
+CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
+It completes with the Gaussian hinge, at 1e7 and 1.59e7 histories, and at every other
+seed of both sets; with 1.625e7 it hangs. Not isolated further and not fixed here; any
+long VHEE GPU run should carry a time limit until it is.
+
+**Open, for the maintainer.**
+
+- *The legacy composition nodes at clinical screening lose the tail too.* Their raw
+  first moment is 0.69 to 1.12 of exact, varying node by node with the build seed
+  (`eta` 4.5e-7 to 2.9e-8, `Lambda` 1 to 299), so the normalized core is too wide or
+  too narrow by as much: the median scaled deflection reads 0.154 / 0.350 / 0.340
+  against 0.172 / 0.318 / 0.380 by explicit composition at 6 MeV and `Lambda` 10 / 100 /
+  299, and 0.341 against 0.272 at 20 MeV and `Lambda` 100. The planar construction
+  matches explicit composition there too (within 1 % at 6 and 20 MeV; at 1 MeV and
+  `Lambda` 299, `<theta^2>` 0.12, within 0.6 % in the median). Replacing those nodes
+  would move clinical electron and photon doses and needs the clinical gates; it was
+  not done.
+- *The atom in the widest bin of every legacy node:* `1 - <P_2>` +5 % and `1 - <P_10>`
+  +20 % at clinical screening too. Giving legacy nodes a tail parameter would move
+  clinical results as well.
+- The Warp entrance deficit above.
+- The hang above.
+- *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
+  residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
+  in the previous section); it was an experiment, not shipped.
 
 ## Queue capacity from the run's energy, 2026-12-04
 

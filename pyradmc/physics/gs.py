@@ -68,17 +68,35 @@ def sample_gs_cos_theta_bilinear(
     ``<1 - cos theta>`` regardless of where between the grid nodes this lands —
     interpolation moves the distribution's *shape* only.
 
+    **The widest bin is continuous where its row says so.** Each row ends in a
+    parameter ``t`` (:func:`pyradmc.data.goudsmit_saunderson.gs_widest_bin_tail`),
+    blended like the entries. For ``t > 0`` the widest bin (index 0) is drawn from
+    the truncated Rutherford law ``p(w) proportional to w^-2`` spanning a factor
+    ``e^t``, with the blended entry as its mean,
+
+    .. math::
+
+        w = w_0 \, \frac{e^t - 1}{t\,(1 + f\,(e^t - 1))},
+
+    ``f`` the uniform's position inside the bin (``f = 0`` the widest). That law
+    has unit mean for every ``t``, so the anchoring above still holds exactly,
+    and it reuses the bin's uniform, so the one-uniform contract holds too. The
+    approximation it states is named at ``gs_widest_bin_tail``: the bin is the
+    single-scattering tail, which an atom cannot stand for at VHEE screening. A
+    legacy node has ``t = 0``, and a blend of legacy nodes takes the branch never,
+    leaving its arithmetic as it was.
+
     Parameters
     ----------
     row_00, row_10, row_01, row_11
-        Scaled-deflection tables at the four bracketing grid corners, ordered
+        Grid rows at the four bracketing corners, ordered
         ``(eta_lo, theta2_lo)``, ``(eta_hi, theta2_lo)``, ``(eta_lo, theta2_hi)``,
-        ``(eta_hi, theta2_hi)``.
+        ``(eta_hi, theta2_hi)``: ``n_u`` scaled-deflection entries, then ``t``.
     tx, ty
         Fractional position between the bracketing nodes in ``eta`` and
         ``<theta^2>`` respectively, each in ``[0, 1]``.
     n_u
-        Equal-probability bins per row.
+        Equal-probability bins per row (the row holds ``n_u + 1`` entries).
     mean_square_angle
         The substep's ``<theta^2> = T rho s`` in rad^2.
     rng_state
@@ -94,6 +112,14 @@ def sample_gs_cos_theta_bilinear(
     w_lo = float(row_00[index]) * (1.0 - tx) + float(row_10[index]) * tx
     w_hi = float(row_01[index]) * (1.0 - tx) + float(row_11[index]) * tx
     w = w_lo * (1.0 - ty) + w_hi * ty
+
+    if index == 0:
+        t_lo = float(row_00[n_u]) * (1.0 - tx) + float(row_10[n_u]) * tx
+        t_hi = float(row_01[n_u]) * (1.0 - tx) + float(row_11[n_u]) * tx
+        t = t_lo * (1.0 - ty) + t_hi * ty
+        if t > 0.0:
+            spread = math.expm1(t)
+            w = w * spread / (t * (1.0 + u * spread))
 
     one_minus_cos = -math.expm1(-0.5 * mean_square_angle)
     return max(-1.0, 1.0 - w * one_minus_cos)
@@ -130,8 +156,9 @@ def sample_gs_cos_theta_grid(
     Parameters
     ----------
     grid
-        The table rectangle, ``(n_eta, n_theta2, n_u)``; ``grid[i, j]`` is the
-        scaled-deflection table at integer node ``(ix0 + i, iy0 + j)``.
+        The row rectangle, ``(n_eta, n_theta2, n_u + 1)``; ``grid[i, j]`` is the
+        row at integer node ``(ix0 + i, iy0 + j)``: its scaled-deflection table,
+        then its widest-bin parameter.
     ix0, iy0
         Integer node indices of the window origin.
     n_eta, n_theta2

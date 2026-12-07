@@ -574,29 +574,67 @@ These outlive the work that produced them. Each is a live constraint, not histor
   -0.3 % at 2.5 mm and lung density (50 to 100 MeV), barely moved by the fraction. On a
   realistic geometry (slab and thorax phantoms, 3 x 3 cm spot fields, 100 and 200 MeV,
   2.5 mm) fractions 0.20 to 0.02 agree within 0.03 % of the maximum in lung, at its
-  interfaces and in bone, at 1.7 to 2.3 times the run time; below 0.02 the dose moves by
-  0.5 to 2.5 % of the maximum and does not converge, because of the GS-table defect in
-  the next item (docs/decisions.md, "Substep fraction at VHEE energies"). The fraction
-  therefore stays 0.20; the maintainer's decision on a VHEE step limit waits for the GS
-  fix and a repeat of the realistic measurement. Any change to the
+  interfaces and in bone, at 1.7 to 2.3 times the run time. Below 0.02 the dose moved by
+  0.5 to 2.5 % of the maximum through a GS-table defect (next item); with that fixed it
+  moves by 0.05 to 0.25 % in the regions and up to 0.7 % at single axis voxels, still
+  without converging, once the fraction shortens a primary's substep below the face near
+  an interface (docs/decisions.md, "Substep fraction at VHEE energies", repeat of
+  2026-12-07; at 200 MeV the rest goes away when the clinical composition nodes are
+  built in the planar form too). The fraction therefore stays 0.20; the maintainer's
+  decision on a VHEE step limit now waits on the boundary handling, not on the GS
+  tables. Any change to the
   boundary handling, the nudge or the chord split needs
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
   converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on
   both loops.
-- **The Goudsmit-Saunderson table is not step-consistent above about 50 MeV.** A node
-  with Lambda at or above `_SERIES_MIN_LAMBDA` (300) comes from the Legendre series cut
-  at `_MOMENT_L_MAX` (1024) orders. At VHEE screening (eta 2e-9 at 100 MeV, 5e-10 at
-  200 MeV) that series cannot resolve Lambda of 300 to a few thousand (<theta²> about
-  1e-5 to 1e-4 at 200 MeV): the node carries a spurious tail and, normalized to the
-  exact first moment, a collapsed core. Both loops share the tables. Composed over 3 cm
-  of water at 200 MeV, 0.25 and 0.125 cm steps give a lateral variance 20 and 37 % below
-  single-scattering composition, while 0.5 and 3 cm steps agree with it. Face-limited
-  2.5 mm substeps at 200 MeV fall in that band (water, lung), so the shipped VHEE
-  lateral spread depends on the voxel size through it. 8192 orders remove the collapse
-  but leave the spread 23 to 28 % high, so the fix is a construction change, not a
-  constant. Pinned as a strict xfail in `tests/unit/test_gs_vhee_table.py`; decided by
-  the maintainer (docs/decisions.md, 2026-12-04). Until it is fixed, no VHEE step-length
-  measurement (fraction, voxel size, a step cap) has a converged reference.
+- **Goudsmit-Saunderson nodes have two constructions, switched per node by the series'
+  own convergence; keep the switch, the planar form and the widest-bin law together.**
+  A node whose 1024-order Legendre series is converged (last coefficient below
+  `_SERIES_CUTOFF`, tested at `max(Lambda, _SERIES_MIN_LAMBDA)`; every node with `eta`
+  above 2.46e-8, i.e. below 25 MeV in adipose to 33 MeV in cortical bone) keeps the
+  legacy construction bit for bit. Every other node is built in the planar form
+  (`pyradmc/data/goudsmit_saunderson.py`, `uses_planar_construction`,
+  `_planar_cumulative`), and the sampler draws its widest bin from a truncated
+  Rutherford law whose parameter is the last entry of each grid row
+  (`gs_widest_bin_tail`, `n_u + 1` entries per row; 0 for a legacy node, which leaves
+  the sampler's arithmetic and every clinical dose byte-identical on the reference,
+  Warp CPU and Warp CUDA). Measured: steps of 3 cm down to 0.01 cm composed over 3 cm of
+  water at 200 MeV give the single-scattering windowed lateral variance within about
+  1 %, where the legacy tables gave 9 % of it at 0.125 cm (docs/decisions.md,
+  "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07"). Constraints: the switch
+  is a function of the node, never of energy, so a change to `_MOMENT_L_MAX`,
+  `_SERIES_CUTOFF` or `_SERIES_MIN_LAMBDA` moves nodes across it on both sides; the
+  planar form is exact only to `O(<theta^2>)` and is used only where the criterion
+  holds it below 4e-4, so it may not be extended to wider deflections without the
+  converged-series comparison of `tests/unit/test_gs_vhee_table.py`; the widest-bin law
+  must keep unit mean for every parameter and consume no extra uniform. Any change to
+  either construction or to the row format bumps `_GS_GRID_CACHE_VERSION` and needs the
+  step-invariance tests (`tests/unit/test_gs_step_invariance.py`,
+  `tests/validation/test_gs_vhee_step_invariance.py`), the device-against-host tail test
+  (`tests/physics/test_warp_gs_sampler_vhee.py`) and the clinical bit-identity check of
+  that record. Open, a maintainer decision: the legacy composition nodes below
+  `Lambda` 300 lose the single-scattering tail at clinical screening as well (raw first
+  moment 0.69 to 1.12 of exact, node by node; median scaled deflection 10 % to 25 % off),
+  and every legacy node's widest bin is an atom (`1 - <P_2>` 5 % and `1 - <P_10>` 20 %
+  high); replacing either moves clinical doses. The widest-bin branch and the 513-entry
+  rows cost the default path nothing resolved on CUDA (after over before 0.997 to 1.000,
+  eight interleaved rounds, twice); padding the rows to 544 gained nothing reproducible.
+- **A VHEE GS run can hang on CUDA.** The 200 MeV full-physics control of the Fano
+  fixture (`tests/validation/test_fano_vhee.py`) never finishes at seed 1000003 with
+  2e7 histories (it does with the Gaussian hinge, at 1.6e7 histories, and at every other
+  seed measured), before and after the 2026-12-07 GS change. Cause not established. Put a
+  time limit on every long VHEE GPU run, and treat a run far over its expected time as
+  this, not as slowness.
+- **Warp under-deposits the entrance layers of an electron beam entering from vacuum.**
+  Found 2026-12-07 comparing the loops at 200 MeV and not investigated: in 2.5 mm water
+  voxels Warp deposits 0.45 and 0.74 of the reference in the first two layers at
+  200 MeV, 0.87 of the first at 40 MeV and 0.95 at 15 MeV, and agrees from the third on;
+  the energy is booked as escaped. It does not depend on the angular law or the physics
+  models, and predates the GS change. The reference's entrance dose is the restricted
+  collision loss. Pinned as a strict xfail in
+  `tests/validation/test_gs_vhee_cross_backend.py`; compare the loops below the entrance
+  until it is resolved, and do not read a Warp surface dose of an electron beam as
+  validated.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp

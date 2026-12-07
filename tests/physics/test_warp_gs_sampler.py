@@ -59,7 +59,8 @@ def device_draws(request, grid):
     gs_grid = p.sample_gs_cos_theta_grid
     hinge = p.sample_hinge_cos_theta
 
-    n_eta, n_theta2, n_u = grid.values.shape
+    n_eta, n_theta2 = grid.values.shape[:2]
+    n_u = grid.n_u
     fy_floor = float(math.log(5.0e-3) * grid.bins_per_log)
 
     @wp.kernel
