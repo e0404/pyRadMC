@@ -2066,6 +2066,37 @@ rounds of one process per version each (12 MeV 4e7, 6 MV 1e8, 200 MeV 2e6, runs 
 0.6 to 1.1 s): 0.993, 0.998 and 0.999, with rounds spread by 1 to 4 % because the test
 suite shared the GPU; no cost is resolved, as the per-draw arithmetic is unchanged.
 
+**Open, for the maintainer: four fixed-seed tests fail on the new realization.** Every
+Warp test now draws a different realization at its fixed seed, and four fail on it
+(CPU and CUDA alike where both run, since the two targets share the integer stream):
+
+- `test_air_gap_transport.py::TestWarp::test_matches_the_reference[bath-electrons]`,
+  p = 4.9e-4. The reference side, 1600 histories at the fixed seed, is about 2.5 %
+  below the reference at six other seeds (Warp over those: 0.984 to 1.007); against
+  that one reference realization twelve Warp seeds failed at alpha 0.01 once before
+  the fix and three times after.
+- `test_exterior_air_transport.py::test_warp_matches_the_reference_through_the_path[1.5T]`,
+  p = 6e-5 (CPU) and 1.5e-4 (CUDA). Over ten seeds on CUDA: no failure before, one
+  after (the fixed seed).
+- `test_magnetic_field_transport.py::test_electron_return_effect_on_warp`, the lateral
+  asymmetry ratio 1.113 against its 1.15 threshold. Over ten seeds on CUDA it fails
+  twice before the fix and twice after.
+- `test_warp_segment_arc.py::test_arc_generator_is_the_per_angle_generators[0-cuda:0]`:
+  one ray of 4500 lies within 1e-8 rad of an attenuator face plane (a perturbation of
+  1e-8 in its direction gives chords up to 0.0065 cm, of 1e-7 up to 0.039 cm), and the
+  float32 device chord, 0.026 cm, exceeds the test's absolute chord tolerance where the
+  host's is 0. Warp CPU passes.
+
+The validation gates in `test_fano_vhee.py` pass 13 of 14; the 50 MeV air-density
+full-physics case misses its statistics guard by a hair (standard error 0.0010035
+against 0.001), mean 0.98949 inside its 2 % gate (recorded 0.9883 and 0.9887 before).
+Nothing here shows the new stream biased; resolving these is a decision on seeds,
+histories or tolerances, which this change does not take. The alternative that moves
+nothing is to keep `wp.randf` and keep seeds off its short cycles: a seed whose orbit
+closes within 256 draws (534 states) is remapped, bit-inert for every other stream,
+at the cost of iterating the hash up to 256 times per seeding and with streams on
+longer short cycles still periodic.
+
 **No guard added.** A per-particle iteration cap could not have caught this one: the
 loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
 the sampled distribution in a shared pure function, on the reference too. The step
