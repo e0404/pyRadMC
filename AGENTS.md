@@ -616,9 +616,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `Lambda` 300 lose the single-scattering tail at clinical screening as well (raw first
   moment 0.69 to 1.12 of exact, node by node; median scaled deflection 10 % to 25 % off),
   and every legacy node's widest bin is an atom (`1 - <P_2>` 5 % and `1 - <P_10>` 20 %
-  high); replacing either moves clinical doses. Also open: the widest-bin branch and the
-  513-entry rows cost the default path 0.7 % (6 MV photons) and 1.4 % (12 MeV electrons)
-  on CUDA, measured interleaved; padding the rows is untried.
+  high); replacing either moves clinical doses. The widest-bin branch and the 513-entry
+  rows cost the default path nothing resolved on CUDA (after over before 0.997 to 1.000,
+  eight interleaved rounds, twice); padding the rows to 544 gained nothing reproducible.
 - **A VHEE GS run can hang on CUDA.** The 200 MeV full-physics control of the Fano
   fixture (`tests/validation/test_fano_vhee.py`) never finishes at seed 1000003 with
   2e7 histories (it does with the Gaussian hinge, at 1.6e7 histories, and at every other

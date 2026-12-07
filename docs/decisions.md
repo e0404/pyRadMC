@@ -1906,13 +1906,23 @@ parameter 0; the other 1433 are the VHEE columns `eta` < 2.46e-8. 12 MeV electro
 6 MV photons through a water / bone / lung slab (analytic data) give byte-identical
 dose before and after, on the reference engine, Warp CPU and Warp CUDA.
 
-**Cost on the default path (CUDA).** The sampler's widest-bin branch and the 513-entry
-rows are on every GS substep, clinical included. Interleaved processes, four per
-version, seven timed runs each, identical clinical data (64^3 voxels of 2.5 mm, water /
-bone / lung, analytic source), ratio of process medians after over before: 6 MV photons
-1.007 (per round 0.98 to 1.009), 12 MeV electrons 1.014 (1.009 to 1.018), runs of
-0.35 to 0.37 s. The cause (the branch, or the rows' 2052-byte stride) was not separated;
-padding the row to an aligned length is the obvious thing to try first.
+**Cost on the default path (CUDA): none resolved.** The sampler's widest-bin branch and
+the 513-entry rows are on every GS substep, clinical included. Identical clinical data
+(64^3 voxels of 2.5 mm, water / bone / lung, analytic source), 6 MV photons (4e7
+histories) and 12 MeV electrons (1e7), 0.35 to 0.37 s per run; each process warms up and
+times fifteen runs, the variants interleaved with the order rotated, eight rounds; the
+figure is the median over rounds of each round's ratio to the pre-change code:
+
+| Variant | 12 MeV electrons | 6 MV photons |
+|---|---|---|
+| this change (branch, 513 entries), set 1 / set 2 | 0.9997 / 0.9971 | 0.9991 / 1.0000 |
+| without the branch, 513 entries (set 1) | 0.9985 | 1.0003 |
+| this change, rows padded to 544 on upload (set 1 / set 2) | 0.9921 / 0.9974 | 0.9925 / 0.9967 |
+
+Per-round ratios scatter by 0.3 to 0.5 % (up to 3 % in single rounds). A first
+measurement, four rounds of seven runs with two variants, read 1.014 for the electrons
+and 1.007 for the photons; it did not reproduce in either longer set, and the branch and
+the stride show no effect above about 0.5 %. Padding the rows was therefore not adopted.
 
 **Reference against Warp.** The device grid sampler against the host one on a VHEE
 window, every node planar, 2e5 draws, chi-squared over bins with six edges in the
@@ -1968,7 +1978,6 @@ long VHEE GPU run should carry a time limit until it is.
   clinical results as well.
 - The Warp entrance deficit above.
 - The hang above.
-- The 1.4 % cost on the clinical electron path, above.
 - *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
   residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
   in the previous section); it was an experiment, not shipped.
