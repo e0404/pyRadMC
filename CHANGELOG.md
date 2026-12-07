@@ -13,7 +13,8 @@ must be able to find out from this file whether the numbers should have moved.
 
 No cutoff or tolerance changes. An explicit zero field remains byte-identical to no
 field on each target. The hinge boundary and Warp loss fixes below also affect runs
-without a field, so results are not byte-identical to the previous release.
+without a field, so results are not byte-identical to the previous release; the Warp
+RNG fix below changes every Warp result bit-wise, statistically unchanged.
 
 ### Added
 
@@ -341,6 +342,26 @@ without a field, so results are not byte-identical to the previous release.
   toward zero with the fraction; no engine change. A 4 s smoke in the fast tier.
 
 ### Fixed
+
+- **A Warp run can no longer hang on a periodic random stream; every Warp result moves
+  by a realization.** The Warp RNG shim drew with `wp.randf`, which stores its permuted
+  output as the next state: a stream was the orbit of its seed under a fixed
+  permutation of the 2^32 states, and some orbits are short (cycles of 4, 8, 10, 13, 19,
+  21, 32, 73, 148 and 206 states up to length 256). A particle seeded on one drew the
+  same few uniforms for ever. The 200 MeV full-physics Fano control at seed 1000003
+  seeded history 15951234's primary onto the 8-cycle, and its Moller rejection loop
+  never accepted: the "VHEE GS hang" (7.5 h at 99 % GPU), on Warp CPU too, and unrelated
+  to GS. The shim now draws PCG32: the slot keeps the LCG state (one cycle through all
+  2^32 states) and each draw is the top 24 bits of its output permutation, the same
+  arithmetic as before. The first draw from a seed is unchanged; every later one
+  differs, so **all Warp CPU and CUDA doses change bit-wise** while staying
+  statistically the same: deposited energy after minus before, sixteen seeds per
+  version on CUDA, -0.0001 +- 0.0167 % (6 MV, water), +0.0034 +- 0.0156 % (6 MV,
+  water / bone / lung), -0.0012 +- 0.0015 % (12 MeV electrons, water), -0.0015 +-
+  0.0014 % (12 MeV, slab), +0.0015 +- 0.0203 % (200 MeV, water); voxel chi-squared
+  consistent. The reference backend is unchanged. The reproducer finishes in 30 s with
+  a gap-over-walls ratio of 0.99911. Pinned in `tests/unit/test_warp_rng.py`
+  (docs/decisions.md, "A Warp stream of period eight").
 
 - **Goudsmit-Saunderson multiple scattering is step-consistent at VHEE energies.** Both
   table builds were wrong below a screening parameter of 2.46e-8 (above about 27 MeV in

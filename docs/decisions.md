@@ -1962,7 +1962,8 @@ mass path. The two that fail are not this change:
 CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
 It completes with the Gaussian hinge, at 1e7 and 1.59e7 histories, and at every other
 seed of both sets; with 1.625e7 it hangs. Not isolated further and not fixed here; any
-long VHEE GPU run should carry a time limit until it is.
+long VHEE GPU run should carry a time limit until it is. (Resolved the same day: a Warp
+random stream of period eight, not GS; see the next section.)
 
 **Open, for the maintainer.**
 
@@ -1980,10 +1981,96 @@ long VHEE GPU run should carry a time limit until it is.
   +20 % at clinical screening too. Giving legacy nodes a tail parameter would move
   clinical results as well.
 - The Warp entrance deficit above.
-- The hang above.
+- The hang above (resolved; next section).
 - *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
   residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
   in the previous section); it was an experiment, not shipped.
+
+## A Warp stream of period eight: the VHEE hang, 2026-12-07
+
+**The hang was a random stream, not multiple scattering.** The 200 MeV full-physics
+Fano control at seed 1000003 (2e7 histories, CUDA) never finished because one primary
+drew its uniforms from a stream that repeats every eight draws, and its first Moller
+rejection loop met only rejected pairs.
+
+**Narrowed deterministically.** A history's transport stream is
+`init_slot(seed, history)` and its host-sampled position comes from a PCG64 stream
+advanced to the history, so any sub-range of histories reruns exactly by shifting the
+engine's history offset (scratch driver, not shipped). Chunk by chunk the run stopped in
+the chunk from 15333338; in chunks of 2000 in [15950000, 15952000); in chunks of one at
+history 15951234, which hangs alone (90 s limit) while its neighbour runs in 6 s.
+
+**A kernel that never returns, not a host loop.** An iteration cap on the photon and
+electron kernels' step loops never fired; a cap on each rejection sampler did:
+`sample_moller_delta_energy` at 41.642 MeV (ECUT 0.2 MeV) rejected 1e7 rounds, and,
+let through, the next Moller events at 37.4, 32.6, 27.0 and 20.1 MeV did the same, each
+with the slot at 3043653478 and the same four uniforms. The GPU ran the one lane for
+ever (99 % utilization), and the host thread at 100 % was the CUDA driver's spin-wait
+in the drain's status readback. Warp CPU does the same: the stream is integer
+arithmetic, and the trajectory agrees to float rounding (41.6402 against 41.6420 MeV at
+the same substep).
+
+**The particle.** The primary itself: a 200 MeV electron born at (98.50, 174.54,
+3.70) cm with direction (-0.4389, -0.5106, 0.7394) and slot
+`rand_init(1000003, 15951234)` = 3015203597. Its first Moller event came at substep
+201, at (97.60, 103.34, 52.89) cm in water voxel (8, 8, 105), on a 1.907 cm substep
+at 41.642 MeV, with nothing degenerate in position, direction, step or energy.
+
+**Cause.** `wp.randf` computes `rand_pcg(state)` — one step of the 32-bit LCG followed
+by the RXS-M-XS output permutation (Jarzynski and Olano, JCGT 9(3), 2020) — and stores
+that *output* as the next state. The stream is therefore the orbit of the seed under a
+fixed permutation of the 2^32 states, and a permutation's orbits can be short.
+Enumerated over all 2^32 states on the GPU: the cycles up to length 256 have 4, 8, 10,
+13, 19, 21, 32, 73, 148 and 206 states (534 in all). 3015203597 is on the 8-cycle,
+whose uniforms are 0.5075, 0.6686, 0.1749, 0.8340, 0.5728, 0.9337, 0.7020, 0.7087.
+The Moller sampler takes two per round and accepts when the second, times its bound
+(2.25 here), is below the acceptance (about 1); in the phase the particle reached, the
+second members are 0.6686, 0.8340, 0.9337 and 0.7087, so no round can accept. The
+other phase would have accepted at 0.1749. Everything before that event had drawn
+from the same eight values too. The earlier observations follow: 1.59e7 histories
+never reach history 15951234; the Gaussian hinge, a gap of air density and another
+seed each change how many draws come before the first Moller event, or which history
+sits on a short cycle; the GS change of the same day had nothing to do with it. A
+state lies on a cycle of length at most 256 with probability 534 / 2^32 = 1.2e-7, per
+stream: per primary and per spawned secondary. Most such particles only transport
+with a periodic stream (wrong, but finite and rare); a hang needs a phase in which a
+sampler rejects every round.
+
+**Fix: the shim draws PCG32.** `pyradmc/rng/warp_shim.py` keeps the LCG state in the
+slot and returns the top 24 bits of its permutation (O'Neill, HMC-CS-2014-0905, 2014).
+The LCG (odd increment, multiplier 1 mod 4) is one cycle through all 2^32 states, so
+every seed has the full period; the arithmetic per draw is that of `wp.randf`, and the
+first draw from a seed is `wp.randf`'s. Seeding (`wp.rand_init`) and
+`keyed_uniform` (one draw from a fresh state) are unchanged; `spawn_stream` seeds a
+child from the parent's next two words, as before. Pinned in
+`tests/unit/test_warp_rng.py`: the device stream equals a host emulation bit for bit on
+CPU and CUDA, from the trapped history among others; streams seeded on the 4- and
+8-cycles give 4096 distinct draws in 4096; and the Moller sampler returns from the
+recorded slot and energy. The reproducer now finishes in 30 s, gap over walls 0.99911
+(walls 0.99958), within the control's seed spread (1.00058 +- 0.00027 over ten seeds).
+The reference backend draws from NumPy's PCG64, a generator per history with period
+2^128, and has no such orbit; the same particle state is an ordinary Moller event
+there.
+
+**What moved.** Every Warp result, CPU and CUDA, by a realization: from the second draw
+of every particle on, the streams differ. The reference is untouched. Measured on
+CUDA, sixteen seeds per version, deposited over emitted energy (after - before, in %
+of before): 6 MV (Ali-Rogers `varian-6mv`, 10 x 10 cm, 4e6 histories) in water
+-0.0001 +- 0.0167 and in a water / cortical bone / lung slab +0.0034 +- 0.0156; 12 MeV
+electrons (10 x 10 cm, 4e6) in water -0.0012 +- 0.0015 and in the slab -0.0015 +-
+0.0014; 200 MeV electrons (6 x 6 cm, 2e5) in water +0.0015 +- 0.0203. Dose maps of
+one seed per version agree by the batched chi-squared over voxels above 10 % of the
+maximum (p = 0.99, 0.95, 0.99, 0.99, 1.00). Repeat runs of either version are
+bit-identical. Run time on CUDA, after over before, medians of four interleaved
+rounds of one process per version each (12 MeV 4e7, 6 MV 1e8, 200 MeV 2e6, runs of
+0.6 to 1.1 s): 0.993, 0.998 and 0.999, with rounds spread by 1 to 4 % because the test
+suite shared the GPU; no cost is resolved, as the per-draw arithmetic is unchanged.
+
+**No guard added.** A per-particle iteration cap could not have caught this one: the
+loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
+the sampled distribution in a shared pure function, on the reference too. The step
+loops' own termination needs no cap once every stream has the full period. Not
+implemented; a maintainer decision if a belt-and-braces diagnostic is wanted.
 
 ## Queue capacity from the run's energy, 2026-12-04
 
