@@ -183,7 +183,8 @@ class TestGridSampler:
     def _grid(self) -> np.ndarray:
         """Synthetic unit-mean rows, ``1 + a_ij (u - 1/2)`` with a distinct tilt
         per node, so a transposed or off-by-one lookup draws from a visibly
-        different row while the anchor stays exact for every blend."""
+        different row while the anchor stays exact for every blend. Each row ends
+        in its widest-bin tail parameter, distinct per node too."""
         u = (np.arange(self.N_U) + 0.5) / self.N_U
         tilt = (
             0.1
@@ -191,7 +192,8 @@ class TestGridSampler:
             * (np.arange(self.N_ETA)[:, None] + 2.0 * np.arange(self.N_THETA2)[None, :])
             / 10.0
         )
-        return 1.0 + tilt[..., None] * (u - 0.5)
+        tables = 1.0 - tilt[..., None] * (u - 0.5)  # widest first
+        return np.concatenate((tables, 3.0 * tilt[..., None]), axis=2)
 
     def test_grid_lookup_equals_the_bilinear_blend_of_bracketing_rows(self) -> None:
         from pyradmc.physics.gs import sample_gs_cos_theta_bilinear, sample_gs_cos_theta_grid
@@ -388,3 +390,95 @@ class TestDepartureFromTheGaussianHinge:
         assert abs(a - b) < 4.0 * sem, (
             f"<1-cos> differs between samplers at {theta2}: GS {a:.5e} vs hinge {b:.5e}"
         )
+
+
+class _FixedState:
+    """Host RNG state returning one prescribed uniform."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def random(self) -> float:
+        return self.value
+
+
+class TestWidestBinTail:
+    """The widest bin of a planar node is a continuous truncated Rutherford law.
+
+    A single atom of probability ``1/n_u`` cannot stand for a single-scattering
+    tail that at VHEE screening carries 40 percent of ``<1 - cos>`` above the
+    ``1 - 1/512`` quantile: composed over many short steps it acts as an extra
+    core width (docs/decisions.md, 2026-12-07). The row's last entry ``t`` sets
+    the law; ``t = 0`` (every legacy node) leaves the atom and its arithmetic
+    untouched.
+    """
+
+    N_U = 8
+
+    def _row(self, t: float) -> np.ndarray:
+        table = np.array([4.0, 1.5, 1.0, 0.6, 0.4, 0.3, 0.15, 0.05])
+        return np.concatenate((table / table.mean(), [t]))
+
+    def test_zero_parameter_is_the_atom_sampler(self) -> None:
+        """Bit-equal to ``1 - w e`` with the blended atom, at every uniform."""
+        import math
+
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        rows = [np.concatenate((self._row(0.0)[:-1] ** p, [0.0])) for p in (1.0, 0.9, 1.1, 1.2)]
+        theta2, tx, ty = 3.0e-4, 0.3, 0.7
+        anchor = -math.expm1(-0.5 * theta2)
+        for u in np.linspace(0.0, 0.999999, 4001):
+            index = min(int(u * self.N_U), self.N_U - 1)
+            w_lo = float(rows[0][index]) * (1.0 - tx) + float(rows[1][index]) * tx
+            w_hi = float(rows[2][index]) * (1.0 - tx) + float(rows[3][index]) * tx
+            w = w_lo * (1.0 - ty) + w_hi * ty
+            want = max(-1.0, 1.0 - w * anchor)
+            got = sample_gs_cos_theta_bilinear(*rows, tx, ty, self.N_U, theta2, _FixedState(u))
+            assert got == want
+
+    @pytest.mark.parametrize("t", [0.5, 6.0, 14.0])
+    def test_widest_bin_keeps_its_mean_and_spans_e_to_the_t(self, t: float) -> None:
+        """Integrated over the bin's uniforms the mean is the stored atom's, so the
+        anchor stays exact; the widest and narrowest values are ``e^t`` apart."""
+        import math
+
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        row = self._row(t)
+        theta2 = 1.0e-6
+        anchor = -math.expm1(-0.5 * theta2)
+        # Uniforms inside bin 0, mapped so the integrand is smooth: f = (e^{v t}-1)/(e^t-1).
+        v = (np.arange(20000) + 0.5) / 20000
+        f = np.expm1(v * t) / math.expm1(t)
+        weight = t * np.exp(v * t) / math.expm1(t) / v.size
+        y = np.array(
+            [
+                1.0
+                - sample_gs_cos_theta_bilinear(
+                    row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState(fi / self.N_U)
+                )
+                for fi in f
+            ]
+        )
+        assert float(np.dot(y, weight)) == pytest.approx(row[0] * anchor, rel=1e-6)
+        widest = 1.0 - sample_gs_cos_theta_bilinear(
+            row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState(0.0)
+        )
+        narrowest = 1.0 - sample_gs_cos_theta_bilinear(
+            row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState((1.0 - 1e-12) / self.N_U)
+        )
+        assert widest / narrowest == pytest.approx(math.exp(t), rel=1e-6)
+
+    def test_other_bins_are_unaffected(self) -> None:
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        theta2 = 1.0e-6
+        for u in (0.2, 0.5, 0.99):
+            a = sample_gs_cos_theta_bilinear(
+                *[self._row(9.0)] * 4, 0.0, 0.0, self.N_U, theta2, _FixedState(u)
+            )
+            b = sample_gs_cos_theta_bilinear(
+                *[self._row(0.0)] * 4, 0.0, 0.0, self.N_U, theta2, _FixedState(u)
+            )
+            assert a == b

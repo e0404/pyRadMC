@@ -49,6 +49,19 @@ improve on Moliere (the residual is the screened-Rutherford family, not the
 parameter), and the residual bounds the eta-related dose effect at
 ~0.03 percent of dose. Pinned in ``tests/validation/test_gs_eta_ladder.py``.
 Moliere, Z. Naturforsch. 3a, 78 (1948).
+
+**Two node constructions, chosen per node** (:func:`uses_planar_construction`).
+Where the 1024-order Legendre series is converged — every node at clinical
+screening, ``eta`` above 2.46e-8 — the legacy build: the series from
+``Lambda = 300`` up, self-convolution of single scatters below. At VHEE screening
+that series is truncated while still significant and the self-convolution loses
+the single-scattering tail, so those nodes are built by the **planar
+construction** (:func:`_planar_cumulative`): the exact screened-Rutherford
+small-angle Goudsmit-Saunderson law by Hankel transform, with the stated
+approximation of composing deflections in a tangent plane (relative error
+``O(<theta^2>)``, at most 1e-4 where it is used). Its widest bin is sampled
+continuously (:func:`gs_widest_bin_tail`), the second stated approximation.
+docs/decisions.md, "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07".
 """
 
 from __future__ import annotations
@@ -67,7 +80,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import numpy.typing as npt
 
@@ -79,7 +92,9 @@ __all__ = [
     "cached_moments",
     "first_transport_moment",
     "gs_cumulative",
+    "gs_node_row",
     "gs_scaled_deflection_table",
+    "gs_widest_bin_tail",
     "gs_window_from_tables",
     "hard_moller_transport_cross_section",
     "mean_square_angle",
@@ -88,6 +103,7 @@ __all__ = [
     "screened_rutherford_moments",
     "subthreshold_moller_scattering_power",
     "transport_moment_scattering_power",
+    "uses_planar_construction",
 ]
 
 _log = logging.getLogger(__name__)
@@ -517,7 +533,7 @@ def gs_cumulative(lam: float, moments: np.ndarray, mu: np.ndarray) -> np.ndarray
 
 
 _SERIES_MIN_LAMBDA: float = 300.0
-"""Elastic path count below which the table is built by composition, not the series.
+"""Elastic path count below which the legacy table is built by composition, not the series.
 
 The Goudsmit-Saunderson *moments* are exact at every ``Lambda``, but reconstructing
 the *density* from them is a Legendre expansion, and that expansion cannot resolve
@@ -529,6 +545,14 @@ limit, not truncation. Real substeps reach that regime routinely: measured over
 100842 substeps of a slab transport, 20 percent had ``Lambda < 50`` and 5 percent
 ``Lambda < 20``, because a substep truncated at a voxel face is far shorter than
 the energy-limited one.
+
+**This split governs only the legacy nodes** (clinical screening, see
+:func:`uses_planar_construction`). It is also the ``Lambda`` at which the planar
+switch tests the series for a node below it: a screening at which the 1024-order
+series is not converged even at ``Lambda = 300`` has no trustworthy series to
+validate the composition against, and there the composition itself loses the
+single-scattering tail (raw first moment 0.54 to 0.62 of exact at 200 MeV,
+2026-12-07). Such a column is built entirely by the planar construction.
 """
 
 _MC_TABLE_SAMPLES: int = 1 << 18
@@ -581,6 +605,20 @@ def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> 
     sample: a random matching, exact in the marginals, and the residual pairing
     correlation is checked by validating this construction against the series in
     the regime where the series is trustworthy.
+
+    **Known limitation, not corrected (2026-12-07; a maintainer decision).** The
+    doubling replicates each of the ``n Lambda_0`` base scatters ``2^k`` times,
+    so a single-scattering tail event rarer than about ``1/n`` per base sample is
+    either absent or replicated into ``2^k`` outputs. The tail carries a share
+    ``2 / (ln(1/eta) - 1)`` of ``<1 - cos>`` per e-fold of angle, so the sample's
+    first moment is a heavy-tailed random variable: measured 0.69 to 1.12 of
+    exact at clinical screening (``eta`` 4.5e-7 to 2.9e-8) and 0.54 to 0.62 at
+    200 MeV. The unit-mean normalization of :func:`gs_scaled_deflection_table`
+    turns that into a core-width error of the same size, node by node: the
+    median scaled deflection at 20 MeV and ``Lambda = 100`` is 0.341 against
+    0.272 by explicit composition. At VHEE screening these nodes are replaced
+    (:func:`uses_planar_construction`); at clinical screening they are kept bit
+    for bit until that is decided.
     """
     doublings = max(0, math.ceil(math.log2(lam)) if lam > 1.0 else 0)
     lam_0 = lam / (2.0**doublings)
@@ -607,10 +645,17 @@ def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> 
 _MOMENT_L_MAX: int = 1024
 """Legendre orders computed per screening parameter.
 
-Generous rather than adaptive because the moments are cached per ``eta`` while
-the series truncation is chosen per *step* from the damping: the shortest steps
-the engine takes need ~200 orders (measured), and the margin costs one cached
-array per screening bin.
+Fixed rather than adaptive because the moments are cached per ``eta`` while the
+series truncation is chosen per *step* from the damping. At clinical screening
+(``eta`` above about 2.5e-8, kinetic energies below about 25 to 30 MeV in tissue)
+it is generous: every node from :data:`_SERIES_MIN_LAMBDA` up is converged well
+inside it. **At VHEE screening it is not.** A node's distribution has angular width
+about ``sqrt(Lambda eta)``, so the orders it needs grow as ``1/sqrt(eta)``: at
+200 MeV in water (``eta`` 4.7e-10) the damping ``exp(-Lambda G_1024)`` is still
+0.15 at ``Lambda`` of 520, and 4096 orders are needed. Raising this constant does
+not fix that regime (the order would have to reach 3e4 at 1 GeV, and the
+self-convolution below 300 fails there too); nodes whose series this order does not
+converge are built by the planar construction instead (:func:`uses_planar_construction`).
 """
 
 _moment_cache: dict[float, np.ndarray] = {}
@@ -629,6 +674,304 @@ def cached_moments(eta: float) -> np.ndarray:
         moments = screened_rutherford_moments(eta, l_max=_MOMENT_L_MAX)
         _moment_cache[eta] = moments
     return moments
+
+
+# -- the planar construction (VHEE screening) --------------------------------------
+#
+# Where the 1024-order series is not converged, a node's deflections are small:
+# convergence fails exactly when exp(-Lambda G_1024) is not negligible, which bounds
+# <theta^2> below about 4e-4 (measured over eta from 2.5e-8 down to the 1 GeV value
+# 1.9e-11). There the multiple-scattering law is computed in the small-angle
+# (planar) form, exactly for the screened-Rutherford single-scattering law.
+
+_PLANAR_LOG_STEP: float = 0.005
+"""Grid step in ``ln x`` of the planar construction's Hankel transform and CDF.
+
+``x`` is the deflection in units of the screening angle. The transform is spectrally
+accurate on this grid (absolute error 1e-15 against closed-form pairs, unchanged at
+half the step), and a CDF taken linear in ``1 - mu`` between nodes ``e^{0.01}`` apart
+in ``1 - mu`` integrates a ``(1 - mu)^-2`` tail to ``0.01^2 / 6`` relative."""
+
+_PLANAR_Q_MIN: float = 1.0e-9
+"""Lower edge of the transform window in ``q``, times ``beta`` (see
+:func:`_planar_cumulative`): the subtracted integrand is ``O(Lambda q^2)`` there,
+below 1e-18. It also sets the largest ``x`` computed, ``beta / 1e-9``, beyond the
+backscatter limit ``1 / sqrt(eta)`` for every screening parameter above 1e-18."""
+
+_PLANAR_Q_MAX: float = 1.0e3
+"""Upper edge of the transform window in ``q``: the integrand decays as ``e^{-q}``
+and is below 1e-300 there. It also sets the smallest ``x`` computed, 1e-3, below
+which the CDF is continued as linear in ``x^2`` to the unscattered point."""
+
+
+def _one_minus_unit_chi(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""``1 - q K_1(q)``: one minus the planar screened-Rutherford characteristic function.
+
+    For a single scatter with planar density ``(1/pi) (1 + x^2)^-2`` (``x`` the
+    deflection in units of the screening angle), the two-dimensional Fourier
+    transform is ``chi(q) = q K_1(q)``. Below ``q = 2`` the difference from 1 is
+    summed from the ascending series of ``K_1`` (Abramowitz & Stegun 9.6.11),
+
+    .. math::
+
+        1 - qK_1(q) = \sum_{k \ge 0} \frac{(q^2/4)^{k+1}}{k!\,(k+1)!}
+                      \bigl[\psi(k+1) + \psi(k+2) - 2\ln(q/2)\bigr],
+
+    because ``1 - q K_1(q)`` evaluated directly cancels to nothing at the
+    ``q ~ 1e-6`` where the tail of the multiple-scattering law is decided.
+    """
+    from scipy.special import digamma, k1
+
+    q = np.asarray(q, dtype=np.float64)
+    out = np.empty_like(q)
+    small = q < 2.0
+    qs = q[small]
+    z = 0.25 * qs * qs
+    log_half = np.log(0.5 * qs)
+    total = np.zeros_like(qs)
+    term = z.copy()
+    for k in range(30):  # (q^2/4)^k / (k! (k+1)!) < 1e-60 by k = 30 for q < 2
+        total += term * (digamma(k + 1) + digamma(k + 2) - 2.0 * log_half)
+        term = term * z / ((k + 1) * (k + 2))
+    out[small] = total
+    q_large = q[~small]
+    out[~small] = 1.0 - q_large * k1(q_large)
+    return out
+
+
+def _hankel_exceedance_transform(
+    h: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+    s_min: float,
+    s_max: float,
+    n: int,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    r"""``T[h](x) = \int_0^\infty x J_1(q x) h(q) dq`` on a logarithmic grid.
+
+    The transform taking ``1 - phi(q)``, for ``phi`` the characteristic function
+    of a planar isotropic distribution, to its exceedance ``P(|X| > x)``.
+    Computed by the logarithmic FFT (Talman, J. Comput. Phys. 29, 35 (1978),
+    doi:10.1016/0021-9991(78)90107-9; Hamilton, MNRAS 312, 257 (2000),
+    doi:10.1046/j.1365-8711.2000.03071.x): with ``q = e^s`` and ``x = e^r`` it is
+    the correlation ``T(r) = \int K(r + s) h(e^s) ds`` with ``K(t) = e^t J_1(e^t)``,
+    whose Fourier transform is exactly the phase
+    ``2^{-i w} Gamma(1 - i w/2) / Gamma(1 + i w/2)``. So the only discretization
+    is the sampling of ``h`` itself, which is spectrally accurate when ``h`` is
+    smooth in ``s`` and negligible at both window edges; the output is then
+    accurate in absolute terms to the double-precision floor, including the
+    ``x^-2`` tails that a direct oscillatory quadrature at large ``x`` cannot reach.
+
+    ``h`` is sampled at ``n`` midpoints of ``[s_min, s_max]``; the result is at
+    ``x = e^{-s}`` for the same nodes, ascending. ``T`` must itself be negligible
+    ``n`` nodes beyond either window edge, since the correlation is circular over
+    the zero-padded period.
+    """
+    from scipy.special import loggamma
+
+    delta = (s_max - s_min) / n
+    s = s_min + (np.arange(n) + 0.5) * delta
+    period = 2 * n
+    omega = 2.0 * np.pi * np.fft.fftfreq(period, d=delta)
+    padded = np.zeros(period)
+    padded[:n] = h(np.exp(s))
+    h_hat = np.fft.fft(padded) * delta * np.exp(-1j * omega * s[0])
+    w = omega.astype(np.complex128)
+    k_hat = np.exp(-1j * w * math.log(2.0) + loggamma(1.0 - 0.5j * w) - loggamma(1.0 + 0.5j * w))
+    # T(r) at r_m = -s_m: (1 / period) sum_k K^(w_k) conj(h^(w_k)) e^{i w_k r_m}.
+    spectrum = k_hat * np.conj(h_hat) * np.exp(-1j * omega * s[0])
+    t = np.fft.fft(spectrum)[:n].real / (period * delta)
+    return np.exp(-s)[::-1], t[::-1]
+
+
+def _planar_cumulative(
+    eta: float, lam: float
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    r"""Planar Goudsmit-Saunderson CDF over a path of ``lam`` elastic mean free paths.
+
+    Returns ``(y, F)``: ``y = 1 - mu`` ascending from 0 to 2 and ``F(y)`` the
+    probability of a deflection with ``1 - mu' <= y``, to be read as linear in
+    ``y`` between nodes. The first two nodes are ``(0, 0)`` and ``(0, F_0)``:
+    the unscattered fraction ``e^{-Lambda}`` is a point mass at ``mu = 1``.
+
+    **Stated approximation: planar composition.** Each screened-Rutherford scatter
+    is represented by its chord ``v = 2 sin(theta/2)``, for which
+    ``1 - mu = v^2/2`` *exactly*, and the law in ``x = v / (2 sqrt(eta))`` is
+    exactly the planar ``(1/pi)(1 + x^2)^{-2}`` on ``x <= 1/sqrt(eta)``
+    (180 degrees). The approximation is to add the chords of successive scatters
+    as vectors in one tangent plane rather than on the sphere, which is the
+    small-angle limit of Goudsmit-Saunderson theory (Moliere, Z. Naturforsch. 3a,
+    78 (1948); with the exact screened-Rutherford transform, as in Bethe, Phys.
+    Rev. 89, 1256 (1953), doi:10.1103/PhysRev.89.1256). Its error is relative
+    ``O(<theta^2>)``: the first moment comes out ``Lambda G_1`` instead of
+    ``1 - e^{-Lambda G_1}`` (``<theta^2>/4`` high, renormalized away by the
+    table) and the bin means agree with the converged exact series within
+    1.3e-5 at 200 MeV and 9e-5 at ``eta`` 2e-8 and ``Lambda`` 300 (the largest
+    ``<theta^2>`` this construction is used for, 4e-4). Composing in the plane
+    also lets a sum of chords pass 180 degrees, with probability of order
+    ``Lambda eta``; the law below is that of the composition conditioned on
+    staying inside, see the truncation below.
+
+    In the plane the deflection is a compound-Poisson sum, so its characteristic
+    function is ``Phi(q) = exp(-Lambda'(1 - q K_1(q)))`` and its exceedance is the
+    Hankel transform :func:`_hankel_exceedance_transform` of ``1 - Phi``. The
+    leading tail is subtracted in closed form: with ``c = 1 - e^{-Lambda'}`` and
+    ``beta^2 = Lambda'/c``, ``c (1 - q beta K_1(q beta))`` has the same
+    ``q^2 ln q`` singularity and transforms to ``c / (1 + x^2/beta^2)``, so the
+    numerical transform carries only the remainder, which falls as ``x^{-4} ln x``.
+
+    **Truncation at 180 degrees.** The planar law of a single scatter extends past
+    ``x = 1/sqrt(eta)`` with probability ``eta/(1 + eta)``. It is composed at the
+    rate ``Lambda' = Lambda (1 + eta)``, so the scatters inside 180 degrees come at
+    the screened-Rutherford rate ``Lambda``, and the result is renormalized to the
+    probability of ending inside, ``F(x_max)``. That conditions out the paths
+    with a scatter beyond 180 degrees, a fraction ``Lambda eta`` of at most 1e-5
+    where this construction is used, exactly to first order in it.
+    """
+    lam_p = lam * (1.0 + eta)
+    c = -math.expm1(-lam_p)
+    beta = math.sqrt(lam_p / c)
+
+    def subtracted(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        one_minus_phi = -np.expm1(-lam_p * _one_minus_unit_chi(q))
+        return one_minus_phi - c * _one_minus_unit_chi(beta * q)
+
+    s_min = math.log(_PLANAR_Q_MIN / beta)
+    s_max = math.log(_PLANAR_Q_MAX)
+    n = 1 << math.ceil(math.log2((s_max - s_min) / _PLANAR_LOG_STEP))
+    x, remainder = _hankel_exceedance_transform(subtracted, s_min, s_max, n)
+
+    def exceedance(
+        at: npt.NDArray[np.float64], rem: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        return c / (1.0 + (at / beta) ** 2) + rem
+
+    x_max = 1.0 / math.sqrt(eta)
+    inside = x < x_max
+    # The remainder is smooth in ln x; at x_max it is interpolated there.
+    rem_max = float(np.interp(math.log(x_max), np.log(x), remainder))
+    exceed = exceedance(x[inside], remainder[inside])
+    f_max = 1.0 - float(exceedance(np.array([x_max]), np.array([rem_max]))[0])
+    cdf = (1.0 - exceed) / f_max
+    y = np.concatenate(([0.0, 0.0], 2.0 * eta * x[inside] ** 2, [2.0]))
+    cumulative = np.concatenate(([0.0, math.exp(-lam_p) / f_max], cdf, [1.0]))
+    # Numerical guard, not physics: the transform's 1e-15 absolute noise must not
+    # hand the condensation a CDF outside [0, 1] or a decreasing step.
+    np.clip(cumulative, 0.0, 1.0, out=cumulative)
+    np.maximum.accumulate(cumulative, out=cumulative)
+    return y, cumulative
+
+
+def _conditional_bin_means(
+    y: npt.NDArray[np.float64], cdf: npt.NDArray[np.float64], n_u: int
+) -> npt.NDArray[np.float64]:
+    """Mean of ``y`` over each of ``n_u`` equal-probability bins, ascending in ``y``.
+
+    Exact for a CDF linear in ``y`` between its nodes: within such a cell
+    ``int y dF = dF (y_a + y_b) / 2``, and a bin edge inside a cell splits it
+    where ``F`` reaches the edge. Unlike the midpoint quantiles of the legacy
+    build, nothing beyond the last quantile is lost, so the bins carry the whole
+    first moment of the tabulated law.
+    """
+    step = np.diff(cdf)
+    integral = np.concatenate(([0.0], np.cumsum(step * 0.5 * (y[1:] + y[:-1]))))
+    edges = np.arange(n_u + 1) / n_u
+    cell = np.clip(np.searchsorted(cdf, edges, side="right") - 1, 0, cdf.size - 2)
+    span = step[cell]
+    frac = np.where(span > 0.0, (edges - cdf[cell]) / np.where(span > 0.0, span, 1.0), 0.0)
+    frac = np.clip(frac, 0.0, 1.0)
+    y_edge = y[cell] + frac * (y[cell + 1] - y[cell])
+    at_edges = integral[cell] + (edges - cdf[cell]) * 0.5 * (y[cell] + y_edge)
+    at_edges[0], at_edges[-1] = 0.0, integral[-1]
+    means: npt.NDArray[np.float64] = n_u * np.diff(at_edges)
+    return means
+
+
+def _widest_bin_tail_parameter(mean: float, lower_edge: float, y_max: float) -> float:
+    r"""Return the ``t`` of the truncated Rutherford law standing for the widest bin.
+
+    The sampler (:func:`pyradmc.physics.gs.sample_gs_cos_theta_bilinear`) draws the
+    widest bin from the density ``proportional to y^-2`` on ``[a, a e^t]``, whose mean is
+    ``a t e^t / (e^t - 1)``. Matching the bin's exact conditional ``mean`` and its
+    ``lower_edge`` ``a`` (the ``1 - 1/n_u`` quantile) fixes ``t``; ``t`` is then
+    capped so the law's widest value ``mean (e^t - 1) / t`` stays at or below
+    ``y_max``, the backscatter limit in the same units. Zero when the bin has no
+    spread to represent.
+    """
+    if not (mean > 0.0 and lower_edge > 0.0) or mean <= lower_edge * (1.0 + 1.0e-12):
+        return 0.0
+    ratio = mean / lower_edge
+
+    def mean_over_edge(t: float) -> float:
+        return t * math.exp(t) / math.expm1(t) if t < 700.0 else t
+
+    def widest_over_mean(t: float) -> float:
+        return math.expm1(t) / t if t < 700.0 else math.inf
+
+    def solve(target: float, fn: Callable[[float], float]) -> float:
+        lo, hi = 0.0, 1.0
+        while fn(hi) < target:
+            hi *= 2.0
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if mid in (lo, hi):
+                break
+            if fn(mid) < target:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+
+    t = solve(ratio, mean_over_edge)
+    if widest_over_mean(t) * mean > y_max:
+        t = solve(y_max / mean, widest_over_mean)
+    return t
+
+
+def uses_planar_construction(eta: float, theta2: float) -> bool:
+    """Whether the node at ``(eta, <theta^2>)`` is built by the planar construction.
+
+    The criterion is the legacy series' own convergence: the 1024-order series
+    (:data:`_MOMENT_L_MAX`) is converged at a node when its last coefficient
+    ``exp(-Lambda G_1024) - e^{-Lambda}`` is below :data:`_SERIES_CUTOFF`, the level
+    :func:`gs_cumulative` truncates at. A node below :data:`_SERIES_MIN_LAMBDA`
+    is tested at ``Lambda = 300``: its composition build is trusted only where the
+    series it hands over to is. Where the series is converged the legacy
+    construction is kept bit for bit; everywhere else the deflection is small
+    (``<theta^2>`` below about 4e-4, see the section comment) and the planar
+    construction is exact to ``O(<theta^2>)``. In tissue the switch lies at
+    ``eta`` of 2.46e-8, 25 MeV (adipose) to 33 MeV (cortical bone): no node a
+    clinical electron keys is affected.
+    """
+    lam = 0.5 * theta2 / first_transport_moment(eta)
+    lam_series = max(lam, _SERIES_MIN_LAMBDA)
+    g_last = float(cached_moments(eta)[-1])
+    return math.exp(-lam_series * g_last) - math.exp(-lam_series) > _SERIES_CUTOFF
+
+
+_planar_cache: dict[tuple[float, float, int], tuple[npt.NDArray[np.float64], float]] = {}
+"""Memo of planar nodes: the unit-mean table and the widest-bin parameter."""
+
+
+def _planar_table_and_tail(
+    eta: float, lam: float, n_u: int
+) -> tuple[npt.NDArray[np.float64], float]:
+    """Unit-mean scaled-deflection table (widest first) and widest-bin ``t``."""
+    key = (eta, lam, n_u)
+    cached = _planar_cache.get(key)
+    if cached is not None:
+        return cached
+    y, cdf = _planar_cumulative(eta, lam)
+    means = _conditional_bin_means(y, cdf, n_u)
+    mean = float(means.mean())
+    if not mean > 0.0:  # cannot occur for lam > 0; the legacy guard's limit
+        result: tuple[npt.NDArray[np.float64], float] = (np.zeros(n_u), 0.0)
+    else:
+        lower_edge = float(np.interp(1.0 - 1.0 / n_u, cdf, y))
+        tail = _widest_bin_tail_parameter(float(means[-1]), lower_edge, 2.0)
+        table = means[::-1] / mean
+        result = (np.ascontiguousarray(table), tail)
+    result[0].flags.writeable = False
+    _planar_cache[key] = result
+    return result
 
 
 _node_cache: dict[tuple[float, float, int, int, int], np.ndarray] = {}
@@ -670,7 +1013,16 @@ def gs_scaled_deflection_table(
     small ``Lambda``. Bin averaging gives every bin its correct probability *and*
     its correct mean contribution, at the cost of the angular spread within a
     bin — negligible where bins are narrow, and in the outermost bin a
-    moment-preserving stand-in for a spread of rare wide angles.
+    moment-preserving stand-in for a spread of rare wide angles. For a planar
+    node that stand-in is not enough, and the sampler spreads the outermost bin
+    over a truncated Rutherford law (:func:`gs_widest_bin_tail`).
+
+    **Two constructions**, chosen per node by :func:`uses_planar_construction`:
+    where the 1024-order Legendre series is converged (every node at clinical
+    screening) the legacy build — the series from :data:`_SERIES_MIN_LAMBDA` up,
+    self-convolution below — unchanged bit for bit; elsewhere (VHEE screening)
+    the planar construction of :func:`_planar_cumulative`, condensed exactly by
+    :func:`_conditional_bin_means`.
 
     **Normalized to ``<w> = 1``**, so the caller rescales by its own exact
     ``<1 - cos theta> = 1 - e^{-<theta^2>/2}``. The first moment is then exact
@@ -689,6 +1041,9 @@ def gs_scaled_deflection_table(
         from the widest deflection to the most forward. **Read-only and shared**
         (see :data:`_node_cache`); a consumer that needs to mutate must copy.
     """
+    if uses_planar_construction(eta, theta2):
+        return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[0]
+
     key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES)
     cached = _node_cache.get(key)
     if cached is not None:
@@ -714,6 +1069,43 @@ def gs_scaled_deflection_table(
     normalized.flags.writeable = False
     _node_cache[key] = normalized
     return normalized
+
+
+def gs_widest_bin_tail(eta: float, theta2: float, n_u: int = 512) -> float:
+    r"""Return the node's widest-bin parameter ``t``; zero for a legacy node.
+
+    **Stated approximation (planar nodes).** The widest of the ``n_u``
+    equal-probability bins is drawn not as one atom at its conditional mean but
+    from the truncated Rutherford law ``p(y) proportional to y^-2`` on ``[a, a e^t]``
+    (``y = 1 - mu`` scaled like the table), with ``a`` the bin's lower edge (the
+    ``1 - 1/n_u`` quantile) and ``t`` such that its mean is the bin's exact
+    conditional mean, capped so it never passes 180 degrees. Beyond that quantile
+    the law is the single-scattering tail, ``Lambda`` times the screened-Rutherford
+    exceedance ``2 eta / y``, smeared by a core far narrower than ``a``, so the
+    form is exact in that limit. It matters at VHEE screening, where the tail above
+    the quantile carries about 40 percent of ``<1 - cos>``: as one atom it is a
+    kick of fixed size with probability ``1/n_u`` per step, which composed over
+    many short steps diffuses into extra core width (200 MeV, 3 cm of water in
+    0.01 cm steps: median ``theta^2`` 39 percent high), where the true tail stays
+    rare and wide. Measured residual: ``1 - <P_2>`` and ``1 - <P_10>`` within
+    1.4 percent of exact (an atom gives +5 and +20 percent).
+
+    A legacy node keeps the atom (``t = 0``), which leaves the sampler's
+    arithmetic for it unchanged. The parameter is the last entry of each grid row
+    (:class:`GSGridTables`).
+    """
+    if not uses_planar_construction(eta, theta2):
+        return 0.0
+    return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[1]
+
+
+def gs_node_row(eta: float, theta2: float, n_u: int = 512) -> npt.NDArray[np.float64]:
+    """One grid row: the ``n_u`` scaled-deflection entries, then the widest-bin ``t``.
+
+    Fresh (writable) array; :func:`_fill_rectangle` copies it into the grid.
+    """
+    table = gs_scaled_deflection_table(eta, theta2, n_u=n_u, n_mu=_GS_TABLE_MU_BINS)
+    return np.concatenate((table, [gs_widest_bin_tail(eta, theta2, n_u)]))
 
 
 _RAW_SAMPLES: int = 1 << 19
@@ -802,11 +1194,13 @@ class GSGridTables:
     Attributes
     ----------
     values
-        ``(n_eta, n_theta2, n_u)`` float64; ``values[i, j]`` is the table at
+        ``(n_eta, n_theta2, n_u + 1)`` float64; ``values[i, j]`` is the row at
         integer node indices ``(ix0 + i, iy0 + j)``, i.e. at
         ``eta = exp((ix0 + i) / bins_per_log)`` and
-        ``<theta^2> = exp((iy0 + j) / bins_per_log)``. The u-bin axis is
-        fastest so one table is contiguous.
+        ``<theta^2> = exp((iy0 + j) / bins_per_log)``: the ``n_u`` table entries
+        (:func:`gs_scaled_deflection_table`), then the widest-bin parameter
+        (:func:`gs_widest_bin_tail`). The last axis is fastest so one row is
+        contiguous.
     ix0, iy0
         Integer node index of the first eta column and first theta2 row — the
         offsets a sampler subtracts from ``floor(log(key) * bins_per_log)``.
@@ -827,14 +1221,17 @@ _grid_cache: dict[tuple[int, int, int, int, int, float, int, int], GSGridTables]
 _grid_cache_lock = threading.Lock()
 
 
-_GS_GRID_CACHE_VERSION: int = 1
+_GS_GRID_CACHE_VERSION: int = 2
 """Version of the table construction and stored format, for the grid cache key.
 
 **Bump this when the stored format or a node's table contents change**: the
 fixed build seed or sample count, the series/composition split
 (:data:`_SERIES_MIN_LAMBDA`), the moment quadrature or Legendre order, the inverse-CDF
-grid resolution (:data:`_GS_TABLE_MU_BINS`), the bin-average condensation, or
-the screened-Rutherford single-scattering model itself. Nothing else invalidates
+grid resolution (:data:`_GS_TABLE_MU_BINS`), the bin-average condensation, the
+planar construction or its switch, the widest-bin parameter, or
+the screened-Rutherford single-scattering model itself. Version 2 (2026-12-07):
+rows gained the widest-bin parameter and the planar construction replaced the
+nodes at VHEE screening; every legacy node is bit-identical to version 1. Nothing else invalidates
 the cache — node values are pure functions of
 the node coordinates and this algorithm, so materials, geometries, cutoffs,
 sources and even the screening/scattering-power *data* only move the requested
@@ -849,8 +1246,14 @@ _lazy_grid_cache: dict[Path, GSGridTables] = {}
 """Reference windows, guarded by ``_grid_cache_lock`` along with disk writes."""
 
 
+_row_cache: dict[tuple[float, float, int, int, int], npt.NDArray[np.float64]] = {}
+"""Process-wide memo of grid rows (table plus widest-bin parameter) read from the
+persistent grid, keyed like :data:`_node_cache` but separate from it: a row is one
+entry longer than the table that key returns."""
+
+
 def _memo_grid_node(grid: GSGridTables, ix: int, iy: int) -> npt.NDArray[np.float64]:
-    """Share an owned node array without pinning obsolete grid allocations."""
+    """Share an owned node row without pinning obsolete grid allocations."""
     key = (
         math.exp(ix / grid.bins_per_log),
         math.exp(iy / grid.bins_per_log),
@@ -858,12 +1261,12 @@ def _memo_grid_node(grid: GSGridTables, ix: int, iy: int) -> npt.NDArray[np.floa
         _GS_TABLE_MU_BINS,
         _RAW_SAMPLES,
     )
-    table = _node_cache.get(key)
-    if table is None:
-        table = grid.values[ix - grid.ix0, iy - grid.iy0].copy()
-        table.flags.writeable = False
-        _node_cache[key] = table
-    return table
+    row = _row_cache.get(key)
+    if row is None:
+        row = grid.values[ix - grid.ix0, iy - grid.iy0].copy()
+        row.flags.writeable = False
+        _row_cache[key] = row
+    return row
 
 
 def gs_grid_node(ix: int, iy: int) -> npt.NDArray[np.float64]:
@@ -960,6 +1363,9 @@ def _grid_cache_key() -> tuple[float | int | str, ...]:
         _SERIES_CUTOFF,
         numpy_feature,
         _GS_TABLE_MU_BINS,
+        _PLANAR_LOG_STEP,
+        _PLANAR_Q_MIN,
+        _PLANAR_Q_MAX,
     )
 
 
@@ -972,13 +1378,9 @@ def _grid_cache_file(cache_dir: Path) -> Path:
 def _load_grid_cache(path: Path) -> GSGridTables | None:
     """Read a stored grid, or None on absence, corruption, or key mismatch."""
     key = _grid_cache_key()
-    # Before the resolution entered the key, construction always used 4096.
-    # Read that identity only at its original version/resolution; subsequent
-    # writes use the explicit key without changing format or node contents.
-    if not path.is_file() and _GS_GRID_CACHE_VERSION == 1 and _GS_TABLE_MU_BINS == 4096:
-        key = key[:-1]
-        digest = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
-        path = path.parent / f"gs-grid-{digest}.npz"
+    # Version 1 grids (whose older identity lacked the inverse-CDF resolution)
+    # are not read: their rows lack the widest-bin parameter and their VHEE
+    # nodes are the defective legacy ones.
     if not path.is_file():
         return None
     try:
@@ -987,6 +1389,8 @@ def _load_grid_cache(path: Path) -> GSGridTables | None:
                 return None
             from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES
 
+            if stored["values"].shape[2] != _GS_TABLE_NODES + 1:
+                return None
             return GSGridTables(
                 values=np.ascontiguousarray(stored["values"]),
                 ix0=int(stored["ix0"]),
@@ -1060,7 +1464,7 @@ def _fill_rectangle(
     def build_column(column: int) -> npt.NDArray[np.float64]:
         i = ix0 + column
         eta = math.exp(i / bins)
-        result = np.empty((n_rows, nodes))
+        result = np.empty((n_rows, nodes + 1))
         for row in range(n_rows):
             j = iy0 + row
             if (
@@ -1070,9 +1474,7 @@ def _fill_rectangle(
             ):
                 result[row] = stored.values[i - stored.ix0, j - stored.iy0]
             else:
-                result[row] = gs_scaled_deflection_table(
-                    eta, math.exp(j / bins), n_u=nodes, n_mu=_GS_TABLE_MU_BINS
-                )
+                result[row] = gs_node_row(eta, math.exp(j / bins), n_u=nodes)
         return result
 
     new_cells = n_columns * n_rows
