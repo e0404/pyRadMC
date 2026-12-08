@@ -2066,36 +2066,53 @@ rounds of one process per version each (12 MeV 4e7, 6 MV 1e8, 200 MeV 2e6, runs 
 0.6 to 1.1 s): 0.993, 0.998 and 0.999, with rounds spread by 1 to 4 % because the test
 suite shared the GPU; no cost is resolved, as the per-draw arithmetic is unchanged.
 
-**Open, for the maintainer: four fixed-seed tests fail on the new realization.** Every
-Warp test now draws a different realization at its fixed seed, and four fail on it
-(CPU and CUDA alike where both run, since the two targets share the integer stream):
+**The tests that failed on the new realization (maintainer decision, 2026-12-08: keep
+the fix; answer with statistics, tolerances back to the maintainer).** Every Warp test
+draws a different realization at its fixed seed, and four failed on it (CPU and CUDA
+alike where both run: the two targets share the integer stream), with the 50 MeV
+air-density Fano guard. Each was scanned over seeds `SEED + 104729 k`, both arms moving
+together, to measure its false-alarm rate:
 
-- `test_air_gap_transport.py::TestWarp::test_matches_the_reference[bath-electrons]`,
-  p = 4.9e-4. The reference side, 1600 histories at the fixed seed, is about 2.5 %
-  below the reference at six other seeds (Warp over those: 0.984 to 1.007); against
-  that one reference realization twelve Warp seeds failed at alpha 0.01 once before
-  the fix and three times after.
-- `test_exterior_air_transport.py::test_warp_matches_the_reference_through_the_path[1.5T]`,
-  p = 6e-5 (CPU) and 1.5e-4 (CUDA). Over ten seeds on CUDA: no failure before, one
-  after (the fixed seed).
-- `test_magnetic_field_transport.py::test_electron_return_effect_on_warp`, the lateral
-  asymmetry ratio 1.113 against its 1.15 threshold. Over ten seeds on CUDA it fails
-  twice before the fix and twice after.
-- `test_warp_segment_arc.py::test_arc_generator_is_the_per_angle_generators[0-cuda:0]`:
-  one ray of 4500 lies within 1e-8 rad of an attenuator face plane (a perturbation of
-  1e-8 in its direction gives chords up to 0.0065 cm, of 1e-7 up to 0.039 cm), and the
-  float32 device chord, 0.026 cm, exceeds the test's absolute chord tolerance where the
-  host's is 0. Warp CPU passes.
-
-The validation gates in `test_fano_vhee.py` pass 13 of 14; the 50 MeV air-density
-full-physics case misses its statistics guard by a hair (standard error 0.0010035
-against 0.001), mean 0.98949 inside its 2 % gate (recorded 0.9883 and 0.9887 before).
-Nothing here shows the new stream biased; resolving these is a decision on seeds,
-histories or tolerances, which this change does not take. The alternative that moves
-nothing is to keep `wp.randf` and keep seeds off its short cycles: a seed whose orbit
-closes within 256 draws (534 states) is remapped, bit-inert for every other stream,
-at the cost of iterating the hash up to 256 times per seeding and with streams on
-longer short cycles still periodic.
+- *Electron return effect, lateral pin* (`test_electron_return_effect_on_warp`): the
+  ratio's expectation is 1.189 on both paths (1e7 histories), 0.039 above the 1.15 pin;
+  its seed spread was 0.048 at 1e5 histories, one realization in five failing before
+  the fix and after. **Now 1.6e6 histories:** spread 0.0137 over 200 seeds at 1.4e6,
+  so the pin sits 3.0 sd below the expectation, about one realization in 800 (100
+  seeds at 1.6e6: none below 1.160). The four parameters take 19.6 s, about 15 s more.
+- *50 MeV air-density full physics, Fano* (`test_fano_vhee.py`): twenty seeds give a
+  per-seed spread of 0.00141 (gap over control) and 0.00092 (control); the 0.001 guard
+  trips on 8.7 % of five-seed realizations and on none of 200000 simulated ten-seed
+  ones. **Now ten seeds, as the 200 MeV case already had** (`N_SEEDS_FULL_AIR`): ten
+  more 2e7-history runs in the validation tier.
+- *Air-gap bath electrons* (`test_matches_the_reference[bath-electrons]`): **not
+  changed; statistics do not make it honest.** Failures at alpha 0.01 were 3 of 50
+  seeds at the shipped 1600 / 16000 histories, 2 of 50 at twice and 4 of 100 at four
+  times both arms (about 25 s more per run of the two devices), the bulk of the p-values
+  uniform (KS p 0.94 at four times) but with p = 1e-5 twice in 100. The outliers are
+  single voxels on the faces of the 4 cm grid, next to the transported bath, where the
+  reference's eight-batch sigma is a few times below the deviation, of either sign.
+  Raising the histories does not shrink the rate; the oracle's treatment of those
+  voxels (more replicates, or the grid-face voxels) is the maintainer's call.
+- *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
+  **not changed; more statistics expose a real difference.** At the shipped six
+  replicates of 1500 histories the p-values are far from uniform on both trees (median
+  0.13, KS p 1e-5 before and 4e-10 after; on 30 shared seeds, 1 and 4 failures at 0.01,
+  paired Wilcoxon p 0.34, so not the stream). At twelve replicates of 3000 every seed
+  fails, before the fix (6 of 6, p 1e-6 to 1e-13) as after (20 of 20, median p 7e-12):
+  Warp deposits 2.9 % less than the reference in the exterior-air blocks (183 blocks,
+  mean z -0.91), down to 0.63 to 0.80 of it in blocks on the grid's outer faces, while
+  the water body agrees (24 blocks, 1.013, mean z +0.25). A pre-existing Warp/reference
+  difference at the grid boundary, plausibly the entrance deficit of AGENTS.md section 8
+  (energy booked as escaped at the outer faces); the shipped statistics pass it most of
+  the time. Not a statistics question.
+- *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
+  one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
+  direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
+  device chord, 0.026 cm, exceeds the absolute chord tolerance where the host's is 0.
+  Warp CPU passes. A tolerance model is proposed to the maintainer, not committed:
+  widen each attenuator's bound by the host chord's own spread under a four-ulp tilt
+  of the ray, which is about 1e-7 cm for the bulk and the chord itself for a ray in a
+  face plane.
 
 **No guard added.** A per-particle iteration cap could not have caught this one: the
 loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
