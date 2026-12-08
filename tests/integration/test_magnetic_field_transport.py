@@ -452,7 +452,13 @@ def test_electron_return_effect_on_warp(device: str, air) -> None:
 
     grid = _ere_grid()
     xs = _xs(grid)
-    kwargs = dict(n_histories=100_000, n_batches=8, seed=SEED)
+    # The lateral ratio's expectation is 1.189 on both paths (four seeds at 1e7
+    # histories, sd 0.003), 0.039 above its 1.15 pin. Its seed spread is 0.048 at 1e5
+    # histories (one realization in five failed, before and after the 2026-12-07 RNG
+    # change) and 0.0137 at 1.4e6 (200 seeds), scaling as 1/sqrt(n): at 1.6e6 the pin
+    # sits 3.0 sd below the expectation, about one realization in 800 (100 seeds there:
+    # none below 1.160). More histories, not a lower pin (docs/decisions.md).
+    kwargs = dict(n_histories=1_600_000, n_batches=8, seed=SEED)
     off = WarpEngine(grid=grid, cross_sections=xs, device=device).run(_ere_beam(), **kwargs)
     on = _expecting_caveat(
         air,

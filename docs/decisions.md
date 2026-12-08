@@ -2016,7 +2016,8 @@ test exists; Z_BOUND stays 4.
 CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
 It completes with the Gaussian hinge, at 1e7 and 1.59e7 histories, and at every other
 seed of both sets; with 1.625e7 it hangs. Not isolated further and not fixed here; any
-long VHEE GPU run should carry a time limit until it is.
+long VHEE GPU run should carry a time limit until it is. (Resolved the same day: a Warp
+random stream of period eight, not GS; see the next section.)
 
 **Open, for the maintainer.**
 
@@ -2035,10 +2036,207 @@ long VHEE GPU run should carry a time limit until it is.
   clinical results as well.
 - The Warp entrance deficit above (resolved: "Entrance layers of an electron beam on
   Warp, 2026-12-07").
-- The hang above.
+- The hang above (resolved; next section).
 - *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
   residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
   in the previous section); it was an experiment, not shipped.
+
+## A Warp stream of period eight: the VHEE hang, 2026-12-07
+
+**The hang was a random stream, not multiple scattering.** The 200 MeV full-physics
+Fano control at seed 1000003 (2e7 histories, CUDA) never finished because one primary
+drew its uniforms from a stream that repeats every eight draws, and its first Moller
+rejection loop met only rejected pairs.
+
+**Narrowed deterministically.** A history's transport stream is
+`init_slot(seed, history)` and its host-sampled position comes from a PCG64 stream
+advanced to the history, so any sub-range of histories reruns exactly by shifting the
+engine's history offset (scratch driver, not shipped). Chunk by chunk the run stopped in
+the chunk from 15333338; in chunks of 2000 in [15950000, 15952000); in chunks of one at
+history 15951234, which hangs alone (90 s limit) while its neighbour runs in 6 s.
+
+**A kernel that never returns, not a host loop.** An iteration cap on the photon and
+electron kernels' step loops never fired; a cap on each rejection sampler did:
+`sample_moller_delta_energy` at 41.642 MeV (ECUT 0.2 MeV) rejected 1e7 rounds, and,
+let through, the next Moller events at 37.4, 32.6, 27.0 and 20.1 MeV did the same, each
+with the slot at 3043653478 and the same four uniforms. The GPU ran the one lane for
+ever (99 % utilization), and the host thread at 100 % was the CUDA driver's spin-wait
+in the drain's status readback. Warp CPU does the same: the stream is integer
+arithmetic, and the trajectory agrees to float rounding (41.6402 against 41.6420 MeV at
+the same substep).
+
+**The particle.** The primary itself: a 200 MeV electron born at (98.50, 174.54,
+3.70) cm with direction (-0.4389, -0.5106, 0.7394) and slot
+`rand_init(1000003, 15951234)` = 3015203597. Its first Moller event came at substep
+201, at (97.60, 103.34, 52.89) cm in water voxel (8, 8, 105), on a 1.907 cm substep
+at 41.642 MeV, with nothing degenerate in position, direction, step or energy.
+
+**Cause.** `wp.randf` computes `rand_pcg(state)` — one step of the 32-bit LCG followed
+by the RXS-M-XS output permutation (Jarzynski and Olano, JCGT 9(3), 2020) — and stores
+that *output* as the next state. The stream is therefore the orbit of the seed under a
+fixed permutation of the 2^32 states, and a permutation's orbits can be short.
+Enumerated over all 2^32 states on the GPU: the cycles up to length 256 have 4, 8, 10,
+13, 19, 21, 32, 73, 148 and 206 states (534 in all). 3015203597 is on the 8-cycle,
+whose uniforms are 0.5075, 0.6686, 0.1749, 0.8340, 0.5728, 0.9337, 0.7020, 0.7087.
+The Moller sampler takes two per round and accepts when the second, times its bound
+(2.25 here), is below the acceptance (about 1); in the phase the particle reached, the
+second members are 0.6686, 0.8340, 0.9337 and 0.7087, so no round can accept. The
+other phase would have accepted at 0.1749. Everything before that event had drawn
+from the same eight values too. The earlier observations follow: 1.59e7 histories
+never reach history 15951234; the Gaussian hinge, a gap of air density and another
+seed each change how many draws come before the first Moller event, or which history
+sits on a short cycle; the GS change of the same day had nothing to do with it. A
+state lies on a cycle of length at most 256 with probability 534 / 2^32 = 1.2e-7, per
+stream: per primary and per spawned secondary. Most such particles only transport
+with a periodic stream (wrong, but finite and rare); a hang needs a phase in which a
+sampler rejects every round.
+
+**Fix: the shim draws PCG32.** `pyradmc/rng/warp_shim.py` keeps the LCG state in the
+slot and returns the top 24 bits of its permutation (O'Neill, HMC-CS-2014-0905, 2014).
+The LCG (odd increment, multiplier 1 mod 4) is one cycle through all 2^32 states, so
+every seed has the full period; the arithmetic per draw is that of `wp.randf`, and the
+first draw from a seed is `wp.randf`'s. Seeding (`wp.rand_init`) and
+`keyed_uniform` (one draw from a fresh state) are unchanged; `spawn_stream` seeds a
+child from the parent's next two words, as before. Pinned in
+`tests/unit/test_warp_rng.py`: the device stream equals a host emulation bit for bit on
+CPU and CUDA, from the trapped history among others; streams seeded on the 4- and
+8-cycles give 4096 distinct draws in 4096; and the Moller sampler returns from the
+recorded slot and energy. The reproducer now finishes in 30 s, gap over walls 0.99911
+(walls 0.99958), within the control's seed spread (1.00058 +- 0.00027 over ten seeds).
+The reference backend draws from NumPy's PCG64, a generator per history with period
+2^128, and has no such orbit; the same particle state is an ordinary Moller event
+there.
+
+**What moved.** Every Warp result, CPU and CUDA, by a realization: from the second draw
+of every particle on, the streams differ. The reference is untouched. Measured on
+CUDA, sixteen seeds per version, deposited over emitted energy (after - before, in %
+of before): 6 MV (Ali-Rogers `varian-6mv`, 10 x 10 cm, 4e6 histories) in water
+-0.0001 +- 0.0167 and in a water / cortical bone / lung slab +0.0034 +- 0.0156; 12 MeV
+electrons (10 x 10 cm, 4e6) in water -0.0012 +- 0.0015 and in the slab -0.0015 +-
+0.0014; 200 MeV electrons (6 x 6 cm, 2e5) in water +0.0015 +- 0.0203. Dose maps of
+one seed per version agree by the batched chi-squared over voxels above 10 % of the
+maximum (p = 0.99, 0.95, 0.99, 0.99, 1.00). Repeat runs of either version are
+bit-identical. Run time on CUDA, after over before, medians of four interleaved
+rounds of one process per version each (12 MeV 4e7, 6 MV 1e8, 200 MeV 2e6, runs of
+0.6 to 1.1 s): 0.993, 0.998 and 0.999, with rounds spread by 1 to 4 % because the test
+suite shared the GPU; no cost is resolved, as the per-draw arithmetic is unchanged.
+
+**The tests that failed on the new realization (maintainer decision, 2026-12-08: keep
+the fix; answer with statistics, tolerances back to the maintainer).** Every Warp test
+draws a different realization at its fixed seed, and four failed on it (CPU and CUDA
+alike where both run: the two targets share the integer stream), with the 50 MeV
+air-density Fano guard. Each was scanned over seeds `SEED + 104729 k`, both arms moving
+together, to measure its false-alarm rate:
+
+- *Electron return effect, lateral pin* (`test_electron_return_effect_on_warp`): the
+  ratio's expectation is 1.189 on both paths (1e7 histories), 0.039 above the 1.15 pin;
+  its seed spread was 0.048 at 1e5 histories, one realization in five failing before
+  the fix and after. **Now 1.6e6 histories:** spread 0.0137 over 200 seeds at 1.4e6,
+  so the pin sits 3.0 sd below the expectation, about one realization in 800 (100
+  seeds at 1.6e6: none below 1.160). The four parameters take 19.6 s, about 15 s more.
+- *50 MeV air-density full physics, Fano* (`test_fano_vhee.py`): twenty seeds give a
+  per-seed spread of 0.00141 (gap over control) and 0.00092 (control); the 0.001 guard
+  trips on 8.7 % of five-seed realizations and on none of 200000 simulated ten-seed
+  ones. **Now ten seeds, as the 200 MeV case already had** (`N_SEEDS_FULL_AIR`): ten
+  more 2e7-history runs in the validation tier.
+- *Air-gap bath electrons* (`test_matches_the_reference[bath-electrons]`): **not
+  changed; statistics do not make it honest.** Failures at alpha 0.01 were 3 of 50
+  seeds at the shipped 1600 / 16000 histories, 2 of 50 at twice and 4 of 100 at four
+  times both arms (about 25 s more per run of the two devices), the bulk of the p-values
+  uniform (KS p 0.94 at four times) but with p = 1e-5 twice in 100. The outliers are
+  single voxels on the faces of the 4 cm grid, next to the transported bath, where the
+  reference's eight-batch sigma is a few times below the deviation, of either sign.
+  Raising the histories does not shrink the rate; the oracle's treatment of those
+  voxels (more replicates, or the grid-face voxels) is the maintainer's call.
+  *Repeated after the entrance-table fix (merged 2026-12-08): unchanged, so not that
+  defect.* 6 of 100 seeds fail at the shipped statistics (12 below 0.05, KS p 0.36) and
+  4 of 100 at four times (8 below 0.05, KS p 0.70), with the same extreme seeds at the
+  same p (1.3e-5, 1.4e-5). What remains, pooled over 30 seeds at four times: no bias
+  (Warp over reference 0.9989 on the 56 face voxels, 1.0039 on the 8 interior ones;
+  mean z +0.03 and +0.12), and the batch sigmas match the seed scatter on the median
+  (ratio 0.99 reference, 1.01 Warp; at most 1.36). The excess is in the tails: 8 of
+  1680 face voxel-samples beyond |z| = 4 against about 2 expected from the eight-batch
+  t law, of both signs, from reference realizations scattering beyond their own batch
+  sigma (Warp's values in those voxels repeat across seeds to 1 %). Two face voxels sit
+  at pooled z +3.4 and +3.3 (Warp 4.5 and 4.0 % high), two at -2.8 and -2.7, which over
+  64 voxels is not significant.
+  *More batches, tried 2026-12-08 (maintainer decision), not shipped: they do not make it
+  honest.* Joint scans of 100 seeds, alpha 0.01: 32 batches at the shipped histories
+  fail 4 of 100 (95 % interval 1.1 to 9.9 %; 13 below 0.05, KS p 0.25), 32 batches at
+  four times the histories 8 of 100 (3.5 to 15 %; KS p 0.24), against 4 of 100 at eight
+  batches and four times. The extreme realizations are the same at every batch count
+  (seeds 22878936, 25916077, 26963367 fail at 8 and 32 batches alike): a reference
+  low in a sparse voxel by up to 30 % with a correspondingly low sample sigma (at
+  25916077, voxel (2, 1, 1): 0.160 +- 0.011 against Warp 0.227 +- 0.005), the skewed
+  per-history deposits that no batch count corrects. And the failure rate grows with
+  power because there is a small real difference: pooled over 30 seeds at four times,
+  with the seed scatter alone as the error, the 64 voxels give a sum of t^2 of 106
+  against a null mean of 69 (p 0.006), 90 of it from the 56 grid-face voxels, the
+  largest Warp over reference +4.5 and -3 %. The test stays as it is; aggregating the
+  face voxels, or the face difference itself, is open.
+  *Maintainer decision 2026-12-08:* the `bath-electrons` case is a strict xfail (CPU
+  and CUDA; its fixed seed fails on both, p 7.5e-4) whose reason states the face
+  difference and the skewed reference realizations; the face difference is open and
+  under investigation (AGENTS.md section 8).
+- *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
+  **not changed; more statistics expose a real difference.** At the shipped six
+  replicates of 1500 histories the p-values are far from uniform on both trees (median
+  0.13, KS p 1e-5 before and 4e-10 after; on 30 shared seeds, 1 and 4 failures at 0.01,
+  paired Wilcoxon p 0.34, so not the stream). At twelve replicates of 3000 every seed
+  fails, before the fix (6 of 6, p 1e-6 to 1e-13) as after (20 of 20, median p 7e-12):
+  Warp deposits 2.9 % less than the reference in the exterior-air blocks (183 blocks,
+  mean z -0.91), down to 0.63 to 0.80 of it in blocks on the grid's outer faces, while
+  the water body agrees (24 blocks, 1.013, mean z +0.25). A pre-existing Warp/reference
+  difference at the grid boundary, plausibly the entrance deficit of AGENTS.md section 8
+  (energy booked as escaped at the outer faces); the shipped statistics pass it most of
+  the time. Not a statistics question.
+  *Repeated after the entrance-table fix (merged 2026-12-08): the difference was that
+  defect.* At twelve replicates of 3000, 2 of 20 seeds fail at 0.01 (p 0.003, 0.008; 3
+  below 0.05, median p 0.38, KS p 0.34) against 20 of 20 before; at the fixed seed the
+  exterior-air blocks read 0.9856 of the reference with mean z -0.06 (was -0.91), the
+  worst blocks at |z| 3.1 or less and of both signs, and the body 1.012 (mean z +0.25,
+  as before). At the shipped six replicates of 1500: 2 of 50 fail (KS p 0.01, but skewed high: median p 0.69), one
+  of them the fixed seed at p = 2e-6. That realization is noise, not shift: z of both
+  signs in sparse air blocks and partial-body blocks (largest +8.4 and -5.6), mean z
+  +0.03 over the air blocks, sum of z^2 2.2 per block where the six-replicate law gives
+  about 1.3; it is the reference realization at that seed (the next-lowest seed,
+  22460020, was also low before both fixes).
+  *More replicates, tried 2026-12-08 (maintainer decision), not shipped: within the
+  time budget they do not reach 1 %.* Joint scans of 100 seeds at 1.5 T, alpha 0.01:
+  24 replicates of 375 histories (the same total) fail 4 of 100 (1.1 to 9.9 %, KS p
+  0.04), 48 of 188 7 of 100 (2.9 to 13.9 %), 24 of 560 3 of 100 (0.6 to 8.5 %, KS p
+  0.03); the shipped 6 of 1500 gave 2 of 50 (KS p 0.01). Together about 3 % (10 of
+  300 in the 24-replicate designs, 1.6 to 6.0 %), with the bulk of the p-values skewed
+  high (medians 0.55 to 0.63) and the excess in the tail. Only 24 of 750 (twice the
+  histories) looks calibrated: 3 of 100 (0.6 to 8.5 %), KS p 0.80, 5 below 0.05; at
+  0.35 T it gives 2 of 100 (KS p 0.40, against 1 of 100 and KS p 0.006 at 6 of 1500).
+  It costs 48 s more on the 1.5 T CPU parameter (94.9 s against 46.8 s; the reference
+  arm runs there) and 14 s on the 0.35 T one, beyond the 30 s allowance, so it waits
+  for the maintainer. The fixed seed passes in every new design (p 0.12 to 0.56).
+  *Maintainer decision 2026-12-08: 24 of 750 is shipped* for both field strengths, CPU
+  and CUDA, alpha and seeds unchanged. Measured afterwards on a quieter machine, the
+  comparison's CPU parameters take 64.7 s (1.5 T) and 19.4 s (0.35 T), the CUDA ones
+  about 1 s each; the module runs in 121 s.
+- *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
+  one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
+  direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
+  device chord, 0.026 cm, exceeds the absolute chord tolerance where the host's is 0.
+  Warp CPU passes. **Changed, maintainer approval 2026-12-08:** each attenuator's bound
+  (`RTOL L + ATOL`) is widened by the host chord's own spread under a tilt of the
+  float32 ray by four ulps along each axis (`_chord_spread` in
+  `tests/physics/test_warp_segment_generators.py`, shared by the four callers). The
+  float32 ray fixes a chord only to the offset at the attenuator over the sine of the
+  grazing angle: about 1e-7 cm for the bulk (median spread 1e-7 to 4e-7 cm), the chord
+  itself for a ray in a face plane (0 to 3 rays in 4000 to 4500 widened by more than
+  `ATOL`, the trapped one by 0.027 cm). The bulk median check (1e-5) is unchanged. Test
+  time, three segment modules, medians of three interleaved runs: CPU 2.22 to 2.35 s,
+  CUDA 2.41 to 2.49 s, about 0.2 s in all.
+
+**No guard added.** A per-particle iteration cap could not have caught this one: the
+loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
+the sampled distribution in a shared pure function, on the reference too. The step
+loops' own termination needs no cap once every stream has the full period. Not
+implemented; a maintainer decision if a belt-and-braces diagnostic is wanted.
 
 ## Entrance layers of an electron beam on Warp, 2026-12-07
 

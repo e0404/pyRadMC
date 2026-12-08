@@ -114,7 +114,7 @@ No physics routine ever hardcodes a cross-section formula. The analytic backend 
 implementation of `CrossSectionSource`; the tabulated backend is another. This is what makes
 the analytic-now, tabulated-later plan work without a rewrite.
 
-No physics routine ever sees the difference between `wp.randf` and a host generator.
+No physics routine ever sees the difference between the Warp stream and a host generator.
 It calls `uniform(state)` and nothing else.
 
 ### 2.7 Tabulated data: integrate products, not bin means
@@ -619,12 +619,22 @@ These outlive the work that produced them. Each is a live constraint, not histor
   high); replacing either moves clinical doses. The widest-bin branch and the 513-entry
   rows cost the default path nothing resolved on CUDA (after over before 0.997 to 1.000,
   eight interleaved rounds, twice); padding the rows to 544 gained nothing reproducible.
-- **A VHEE GS run can hang on CUDA.** The 200 MeV full-physics control of the Fano
-  fixture (`tests/validation/test_fano_vhee.py`) never finishes at seed 1000003 with
-  2e7 histories (it does with the Gaussian hinge, at 1.6e7 histories, and at every other
-  seed measured), before and after the 2026-12-07 GS change. Cause not established. Put a
-  time limit on every long VHEE GPU run, and treat a run far over its expected time as
-  this, not as slowness.
+- **A Warp stream steps a full-period generator; nothing iterates `wp.randf`.**
+  `wp.randf` stores its permuted output as its next state, so a stream drawn with it is
+  the orbit of its seed under one fixed permutation of the 2^32 states, and orbits can
+  be short: up to length 256 there are cycles of 4, 8, 10, 13, 19, 21, 32, 73, 148 and
+  206 states (534 states, enumerated over all 2^32). A particle seeded on one draws the
+  same few uniforms for ever. That was the "VHEE GS hang" (2026-12-07): the 200 MeV
+  full-physics Fano control at seed 1000003 seeded the primary of history 15951234 onto
+  the 8-cycle, and its first Moller rejection loop (`pyradmc/physics/moller.py`) drew
+  the same rejected pair for 7.5 h, on CUDA and on Warp CPU alike; GS, VHEE and the
+  Gaussian hinge had nothing to do with it beyond which histories a run reached. The
+  shim (`pyradmc/rng/warp_shim.py`) steps the 32-bit LCG and permutes its output
+  (PCG32): every seed has the period 2^32. Any code drawing more than once from one
+  state goes through the shim's `uniform`; a bare `wp.randf` is acceptable only as the
+  single draw from a fresh `wp.rand_init` (`keyed_uniform`). The change moved every
+  Warp result by a realization and nothing on the reference (docs/decisions.md, "A
+  Warp stream of period eight"); pinned in `tests/unit/test_warp_rng.py`.
 - **The flattened inverse-range tables continue each material's row above its own top
   range; they never clamp there.** The tables share one log-range grid whose top node
   is the longest material's range at `e_max`, so every other material's top range lies
@@ -642,6 +652,17 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `test_positron_tables.py` check a substep from the table top against the host loss in
   every material, and `tests/integration/test_entrance_dose_warp.py` checks the
   entrance layers against the restricted collision loss and the reference.
+- **Warp and the reference may differ on the grid faces next to a transported air gap.**
+  Open, under investigation (2026-12-08). In the bath comparison of
+  `tests/integration/test_air_gap_transport.py` (10 MeV electrons, a 4 cm water grid in
+  a 10 cm water `AirGap` transported with `air_gap="transport"`), pooled over 30 joint
+  seeds at four times the test's histories with the seed scatter as the error, the 64
+  compared voxels give a sum of t^2 of 106 against a null mean of 69 (p 0.006), 90 of it
+  from the 56 grid-face voxels, Warp over reference up to +4.5 % and -3 %. The test also
+  suffers skewed reference realizations that no batch count corrects, so its
+  `bath-electrons` case is a strict xfail until the face difference is explained
+  (docs/decisions.md, "A Warp stream of period eight"). Do not read a voxel on the face
+  between the grid and a transported air gap as validated on Warp until then.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp
