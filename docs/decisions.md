@@ -2098,6 +2098,18 @@ together, to measure its false-alarm rate:
   reference's eight-batch sigma is a few times below the deviation, of either sign.
   Raising the histories does not shrink the rate; the oracle's treatment of those
   voxels (more replicates, or the grid-face voxels) is the maintainer's call.
+  *Repeated after the entrance-table fix (merged 2026-12-08): unchanged, so not that
+  defect.* 6 of 100 seeds fail at the shipped statistics (12 below 0.05, KS p 0.36) and
+  4 of 100 at four times (8 below 0.05, KS p 0.70), with the same extreme seeds at the
+  same p (1.3e-5, 1.4e-5). What remains, pooled over 30 seeds at four times: no bias
+  (Warp over reference 0.9989 on the 56 face voxels, 1.0039 on the 8 interior ones;
+  mean z +0.03 and +0.12), and the batch sigmas match the seed scatter on the median
+  (ratio 0.99 reference, 1.01 Warp; at most 1.36). The excess is in the tails: 8 of
+  1680 face voxel-samples beyond |z| = 4 against about 2 expected from the eight-batch
+  t law, of both signs, from reference realizations scattering beyond their own batch
+  sigma (Warp's values in those voxels repeat across seeds to 1 %). Two face voxels sit
+  at pooled z +3.4 and +3.3 (Warp 4.5 and 4.0 % high), two at -2.8 and -2.7, which over
+  64 voxels is not significant.
 - *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
   **not changed; more statistics expose a real difference.** At the shipped six
   replicates of 1500 histories the p-values are far from uniform on both trees (median
@@ -2110,6 +2122,17 @@ together, to measure its false-alarm rate:
   difference at the grid boundary, plausibly the entrance deficit of AGENTS.md section 8
   (energy booked as escaped at the outer faces); the shipped statistics pass it most of
   the time. Not a statistics question.
+  *Repeated after the entrance-table fix (merged 2026-12-08): the difference was that
+  defect.* At twelve replicates of 3000, 2 of 20 seeds fail at 0.01 (p 0.003, 0.008; 3
+  below 0.05, median p 0.38, KS p 0.34) against 20 of 20 before; at the fixed seed the
+  exterior-air blocks read 0.9856 of the reference with mean z -0.06 (was -0.91), the
+  worst blocks at |z| 3.1 or less and of both signs, and the body 1.012 (mean z +0.25,
+  as before). At the shipped six replicates of 1500: 2 of 50 fail (KS p 0.01, but skewed high: median p 0.69), one
+  of them the fixed seed at p = 2e-6. That realization is noise, not shift: z of both
+  signs in sparse air blocks and partial-body blocks (largest +8.4 and -5.6), mean z
+  +0.03 over the air blocks, sum of z^2 2.2 per block where the six-replicate law gives
+  about 1.3; it is the reference realization at that seed (the next-lowest seed,
+  22460020, was also low before both fixes).
 - *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
   one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
   direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
