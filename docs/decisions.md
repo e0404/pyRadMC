@@ -1957,6 +1957,35 @@ mass path. The two that fail are not this change:
   (`N_SEEDS_FULL_200_AIR`): 0.98709 ± 0.00066 over a control of 1.00058 ± 0.00027,
   passing, in 165 s; none of the ten seeds meets the hang below.
 
+**`test_vhee_pencil_through_air_is_fermi_eyges[gs]` fails after this change, and its
+expectation is what is wrong (2026-12-08, reported to the maintainer; the test is
+unchanged).** It compares the unwindowed lateral `<x^2>` of a 100 MeV pencil after 100 cm
+of air with Fermi-Eyges, `T L^3 / 6`, at z = (mean − FE) / (std(x²)/sqrt(2N)). Under GS
+it reads 0.798 FE (z = −5.72); at 8ee365e it read 1.019 FE. An independent oracle,
+explicit screened-Rutherford single scattering in the same geometry (constant energy,
+the unrestricted scattering power of the test, about 1000 scatters per history, the
+test's 40 x 40 cm face and 60 x 60 cm box), gives 0.78 to 0.83 FE unwindowed: two
+independent sets of 2e5 and 4e5 histories read 0.777 and 0.831, 3.6 of their own batch
+standard errors apart, because `x^2` is tail-dominated up to the face's edge. Even
+without the face the exact answer is not FE: Lewis's moments with the closed-form
+`G_2` give 0.9475 FE, since `<sin^2 theta>` falls short of `2 <1 − cos theta>` by the
+tail's `<(1 − cos)^2>` (`G_2 / 3G_1` = 0.948 at this screening). Fermi-Eyges is the
+Gaussian hinge's own law, which is why `[gaussian]` passes (1.0004 FE).
+
+Inside |x| < 2 sqrt(FE) the comparison is clean: the GS tables composed at 5, 1 and
+0.25 cm steps give 0.4502 / 0.4506 / 0.4505 ± 0.0010 FE against the oracle's
+0.4490 ± 0.0007; the reference loop with its Moller split and energy loss gives 0.443 to
+0.450 (substep cap 5, 1 and 0.25 cm, no trend); at 8ee365e the same window (|x| < 2 cm)
+read 36 % above the oracle, the composition nodes' widened core (`Lambda` about 50 per
+5 cm of air). At 200 MeV and at 30 cm of air the GS unwindowed values (0.764, 0.843 FE)
+also sit with the oracle (0.788 ± 0.026, 0.916 ± 0.099). So the GS law is right and the
+test's expectation is not, for an exact angular law; and its z is not calibrated for a
+tail-dominated `x^2` (the naive standard error 0.0088 against 0.0094 by bootstrap over
+particles, and independent samples disagree by more than either). A sound gate would
+compare a windowed `<x^2>` with single-scattering composition run in the test (about
+30 s for 1e5 histories), or an unwindowed one with Lewis's `G_2` and a face large enough
+to hold the tail.
+
 **A pre-existing hang under GS at VHEE.** The full-physics control (water, no gap) of the
 200 MeV Fano fixture never finishes at seed 1000003 with 2e7 histories in 10 batches on
 CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
