@@ -2178,6 +2178,10 @@ together, to measure its false-alarm rate:
   and CUDA; its fixed seed fails on both, p 7.5e-4) whose reason states the face
   difference and the skewed reference realizations; the face difference is open and
   under investigation (AGENTS.md section 8).
+  *Investigated 2026-12-08: there is no face difference.* At 2.4e7 reference
+  histories the face groups agree within 0.1 %, and the failures are the test
+  statistic's ("The bath's grid faces, Warp against the reference", below); the xfail
+  stays, with its reason restated.
 - *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
   **not changed; more statistics expose a real difference.** At the shipped six
   replicates of 1500 histories the p-values are far from uniform on both trees (median
@@ -2337,6 +2341,109 @@ column and a 10 cm air column on Warp CPU, against the restricted-loss bound and
 reference: the water layer read 0.88 of the bound and z = -11.7, the air layers 0.58,
 before the fix). The GPU comparison (`test_entrance_layers_agree_at_200_mev`, no longer an
 xfail) was not run on CUDA here.
+
+## The bath's grid faces, Warp against the reference, 2026-12-08
+
+**No difference; the test statistic fails.** The `bath-electrons` comparison of
+`tests/integration/test_air_gap_transport.py` (broad 10 MeV electrons from 1 cm
+upstream in a 10 cm water `AirGap` under `air_gap="transport"`, through a 4 cm water
+grid, ranging out behind it) was suspected of a Warp-only face difference (Warp over
+reference up to +4.5 and -3 % in single face voxels, pooled over 30 seeds at 6400
+reference histories each; "A Warp stream of period eight", above). Nothing was
+changed in either backend.
+
+**Method.** Independent runs, the error taken from their scatter, never from a batch
+sigma: the reference in 50 000-history runs (30 processes), Warp in 4e6-history runs
+on CUDA, seeds `7000003 + 104729 k`. The beam and grid are symmetric under the eight
+reflections of the square, which gives twelve voxel classes (corner, edge and centre
+column, per layer); the face groups are the upstream layer (z0), the downstream layer
+(z3), the lateral ring of the two middle layers and the interior.
+
+**Warp over reference, by face group** (sums over the group; scatter errors in the
+last digits):
+
+| case | ref histories | upstream z0 | downstream z3 | lateral z1-2 | interior | grid |
+|---|---|---|---|---|---|---|
+| bath, three independent sets | 2.4e7 | 1.0000(1) | 1.0006(3) | 1.0000(2) | 0.9998(3) | 1.0000(1) |
+| grid in vacuum | 6e6 | 0.9998(1) | 0.9995(3) | 1.0000(3) | 0.9994(5) | 0.9997(1) |
+| grid in voxelized water | 6e6 | 0.9997(2) | 1.0012(7) | 0.9996(4) | 0.9994(5) | 0.9998(1) |
+| bath, 6 MeV | 3e6 | 0.9996(3) | 1.013(14) | 0.9993(9) | 1.0006(10) | 0.9997(2) |
+| bath, 20 MeV | 3e6 | 0.9996(2) | 0.9997(3) | 0.9998(5) | 0.9995(7) | 0.9997(2) |
+| bath, substep fraction 0.05 | 1.5e6 | 0.9996(3) | 0.9999(13) | 0.9996(6) | 1.0005(9) | 0.9998(3) |
+| bath, `max_substep` 0.2 cm | 3e6 | 1.0001(3) | 0.9999(10) | 0.9995(4) | 1.0002(8) | 0.9999(2) |
+| bath, ECUT 0.5 MeV | 3e6 | 0.9998(2) | 1.0006(11) | 0.9998(4) | 0.9995(8) | 0.9998(2) |
+| bath, 2 MeV photons | 5.4e7 | 0.9998(7) | 1.0004(7) | 0.9993(7) | 0.9994(8) | 0.9997(4) |
+| bath, Warp CPU (2e7) | 6e6 | 0.9997(2) | 1.0015(8) | 0.9998(4) | 0.9994(6) | 0.9998(2) |
+
+The 6 MeV pencil beside the grid (`bath-beside`, whose dose all enters through the
+bath and the lateral face x = 4 cm), 2.9e7 reference histories against 1e9: the
+voxel layer on that face 1.0002 +- 0.0003, the grid 1.0002 +- 0.0003, escaped energy
+0.88840 against 0.88837; a first set's +0.17 +- 0.06 % (6e6 histories) did not
+repeat in the second (0.9998 +- 0.0004). One of the second set's 30 reference
+processes ended without output and is missing; nothing selects it by its result.
+
+Warp ran 2e8 histories per case (8e8 for the bath, 2.2e9 photons). Single voxels of
+the pooled bath agree within 0.4 % at 0.1 to 0.2 % resolution (the largest |t| 2.7
+of 64); the photons within 0.9 % at 0.2 to 0.4 %. The bath's own step-size effect
+against voxels (the 0.4 to 0.7 % of section "Air outside the grid") is the same on
+both: voxelized-to-bath class ratios agree between the backends within 0.05 %, e.g.
+centre column z3 1.0076 on both, edge column z0 0.9987 on both. The vacuum and
+voxelized cases, and the variants, share the source-sampling streams with the first
+bath set (same seeds, same first two uniforms per history), so they are not
+independent tests of each other; the three bath sets are.
+
+What the suspected difference was: the per-voxel sum of t^2 is not a calibrated
+statistic here. On the first two bath sets it reached 107.6 on 64 voxels, but the
+same sum over each voxel's deviation from its own symmetry orbit, on the reference
+alone, where no physics difference can exist, reached 100.7: neighbouring voxels
+are correlated (adjacent voxels rho 0.17 on average, up to 0.54 along the beam),
+which inflates the variance of the sum by 1.5. Over all three sets the sum is 83.4,
+and with the run covariance the two-sample Hotelling T^2 gives p 0.28 on the 64
+voxels and 0.044 on the twelve classes (largest: centre column z3, 1.0015 +-
+0.0006). A lateral contrast seen in the first two sets (corner over centre column
+1.0014 +- 0.0007) went away in the third (0.9997 +- 0.0007); pooled 1.0006 +-
+0.0005. (The flattened scattering-power and range tables reproduce the host
+functions in water within 1e-5.)
+
+**Why the test fails: its statistic, measured by resampling.** 24 000 reference
+batches of 200 histories and 24 000 Warp batches of 2000 (the test's batch sizes),
+drawn into trials of the test, with the oracle, mask and alpha unchanged. Their
+means agree (total 1.00004). Fraction of trials failing at alpha 0.01:
+
+| design | trials | fail at 0.01 | below 0.05 | KS p |
+|---|---|---|---|---|
+| shipped: 8 batches, 1600 / 16000 | 3000 | 3.6 % | 8.8 % | 1.5e-5 |
+| 8 batches, four times the histories | 750 | 2.9 % | 7.3 % | 0.01 |
+| 32 batches, four times the histories | 750 | 4.3 % | 11.2 % | 8e-4 |
+| Warp against Warp, 8 batches of 2000 | 1500 | 2.5 % | 6.9 % | 2e-16 |
+
+These match the seed scans above (3 to 6, 4 and 8 of 100), so the scans' failures are
+fully accounted for by the null. Two causes. The oracle's null variance assumes
+independent voxels (the Warp-against-Warp line, nearly Gaussian batches, still fails
+2.5 %). And the reference's sparse voxels are zero-inflated: at the worst seed,
+25916077, voxel (2, 1, 1) took nothing from 88 % of the 1600 histories (mean 0.160
+MeV, sd 0.54, largest 5.3), the source had put 157 primaries in its column against
+178 expected, and its batch means ran from 0.106 to 0.200; a 200-history batch mean
+has skewness 0.2 to 0.7, and over eight batches its mean and sigma correlate (0.15
+to 0.46), so a low realization comes with a low sigma. The per-history skewness is
+the same on both backends (0.97 of each other): nothing in the reference is wrong.
+The design also cannot see what it was suspected of: injected into the Warp arm, a
++4.5 % bias on one lateral face voxel is flagged in 2 % of trials, +2 % on the whole
+upstream face in 4 %, +1 % everywhere in 5 %, the false-alarm rate.
+
+**Proposed, not implemented (block aggregation is not approved):** compare blocks,
+not voxels, with the batch covariance. Eight blocks (four layers, each split into
+its outer ring and its inner 2 x 2), summed over their voxels, tested by a two-sample
+Hotelling T^2 on at least 32 batches per side; on the resampled data at four times
+the histories, with the reference's degrees of freedom in the F law (conservative),
+it fails 0.1 % at 0.01 and 2.8 % below 0.05 and detects +2 % on the upstream face in
+41 % of trials and +1 % everywhere in 17 %. An unequal-covariance F (the modified
+Nel and van der Merwe test of Krishnamoorthy and Yu, Stat. Probab. Lett. 66 (2004)
+161) would calibrate it; not tried. Since Warp costs nothing here, a one-sample
+variant against a high-statistics Warp mean is the other option. Summing the voxels
+into the twelve symmetry classes or 27 face groups under the shipped normal
+approximation does not help (4 % at 0.01). The `bath-electrons` xfail stays strict until the maintainer
+chooses; its reason now states the above.
 
 ## Queue capacity from the run's energy, 2026-12-04
 

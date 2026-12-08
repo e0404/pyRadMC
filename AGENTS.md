@@ -652,17 +652,24 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `test_positron_tables.py` check a substep from the table top against the host loss in
   every material, and `tests/integration/test_entrance_dose_warp.py` checks the
   entrance layers against the restricted collision loss and the reference.
-- **Warp and the reference may differ on the grid faces next to a transported air gap.**
-  Open, under investigation (2026-12-08). In the bath comparison of
-  `tests/integration/test_air_gap_transport.py` (10 MeV electrons, a 4 cm water grid in
-  a 10 cm water `AirGap` transported with `air_gap="transport"`), pooled over 30 joint
-  seeds at four times the test's histories with the seed scatter as the error, the 64
-  compared voxels give a sum of t^2 of 106 against a null mean of 69 (p 0.006), 90 of it
-  from the 56 grid-face voxels, Warp over reference up to +4.5 % and -3 %. The test also
-  suffers skewed reference realizations that no batch count corrects, so its
-  `bath-electrons` case is a strict xfail until the face difference is explained
-  (docs/decisions.md, "A Warp stream of period eight"). Do not read a voxel on the face
-  between the grid and a transported air gap as validated on Warp until then.
+- **The bath comparison's chi-squared fails without a physics difference; its
+  `bath-electrons` case stays a strict xfail until the maintainer picks a test design.**
+  The suspected Warp/reference difference on the grid faces next to a transported air
+  gap is not there (measured 2026-12-08, docs/decisions.md, "The bath's grid faces,
+  Warp against the reference"): at 2.4e7 reference and 8e8 Warp histories, 10 MeV
+  electrons through the 4 cm grid in its 10 cm water `AirGap`, every face group agrees
+  within 0.1 % (upstream face 1.0000 +- 0.0001, downstream 1.0006 +- 0.0003, lateral
+  1.0000 +- 0.0002, interior 0.9998 +- 0.0003), single voxels within 0.4 % at 0.1 to
+  0.2 % resolution, and the same holds with the grid in vacuum and in a
+  voxelized water box, at 6 and 20 MeV, at substep fraction 0.05, `max_substep` 0.2 cm
+  and ECUT 0.5 MeV, for the photon and the beside cases, on Warp CPU and CUDA. The
+  earlier "+4.5 % and -3 %" was noise at 6400 reference histories. What fails is the
+  test statistic: resampled from measured batches, the shipped design (1600 / 16000
+  histories, eight batches) fails 3.6 % of null realizations at alpha 0.01, because
+  the oracle treats correlated neighbouring voxels as independent and the reference's
+  sparse voxels are zero-inflated (88 % of histories deposit nothing in one), and it
+  has no power at all for a 1 to 4.5 % face bias. Do not "fix" it with histories,
+  batches or alpha (section 2.4); a block design is proposed in that record.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp
