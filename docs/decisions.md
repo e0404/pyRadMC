@@ -1771,7 +1771,10 @@ Findings:
   first sternum voxel at 200 MeV and 0.005. Those follow the substep length near an
   interface, where the hinge and the face crossing have step-size behaviour of their
   own (the entrance-layer deficit of the Warp loop, recorded with the GS fix, is a
-  candidate not investigated).
+  candidate not investigated; since found to act only while a particle's range is in
+  the top bin of the inverse-range table, about the first 0.7 % of its energy, so
+  unlikely to reach an interface at depth: "Entrance layers of an electron beam on
+  Warp, 2026-12-07").
 - **Recommendation: keep 0.20.** 0.02 costs 1.7 to 2.3 times the run time (cost table
   above) and buys at most 0.03 % of the maximum; nothing below 0.02 is a converged
   reference yet. The GS tables no longer limit that question; the boundary handling and,
@@ -1935,7 +1938,8 @@ the Gaussian hinge as with GS, under every physics model, and at 8ee365e before 
 change; the missing energy is booked as escaped. The reference's entrance dose is the
 restricted collision loss (29.7 MeV/g per primary in the 2.5 mm voxel against about 30).
 Pinned as a strict xfail in `tests/validation/test_gs_vhee_cross_backend.py`; not
-investigated further here.
+investigated further here. (Resolved the same day: the flattened inverse-range table, not the
+loop; see "Entrance layers of an electron beam on Warp, 2026-12-07".)
 
 **Validation gates.** The GS validation tests pass (eta ladder, thorax cross-backend,
 binning fidelity, the `Lambda` 500 composition check) and so do 28 of the 30 Fano gates.
@@ -2008,11 +2012,112 @@ long VHEE GPU run should carry a time limit until it is.
 - *The atom in the widest bin of every legacy node:* `1 - <P_2>` +5 % and `1 - <P_10>`
   +20 % at clinical screening too. Giving legacy nodes a tail parameter would move
   clinical results as well.
-- The Warp entrance deficit above.
+- The Warp entrance deficit above (resolved: "Entrance layers of an electron beam on
+  Warp, 2026-12-07").
 - The hang above.
 - *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
   residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
   in the previous section); it was an experiment, not shipped.
+
+## Entrance layers of an electron beam on Warp, 2026-12-07
+
+A bug fix, no default changed. The "entrance deficit" recorded with the GS fix above
+(Warp at 0.45 and 0.74 of the reference in the first two 2.5 mm water layers of a
+200 MeV pencil) was in the flattened tables, not in the transport loop. Everything
+here was measured on Warp CPU; no CUDA run was made (another measurement had the GPU).
+
+**Cause.** Warp takes a substep's continuous loss as `E(R(e)) - E(R(e) - rho s)`, both
+ends through `energy_of_restricted_range` (AGENTS.md section 8). That inverse table has
+one log-range grid for all materials, topped by the *longest* material's range at the
+table's `e_max`. Every other material's own top range `R_m(e_max)` falls inside a bin
+`[r_j, r_j+1]` (0.67 % wide in range at 2048 nodes over six decades), and
+`build_cross_section_tables` stored the host query's clamp, `e_max`, at every node
+above it. A primary of a monoenergetic beam starts at `e_max`, so its first lookups
+interpolate between `E(r_j)` and that clamped node: the slope over the reachable part
+`[r_j, R_m]` was the fraction `(ln R_m - ln r_j) / (ln r_j+1 - ln r_j)` of the true one,
+and so was the loss, until the range left the bin. The fraction depends on where `R_m`
+falls, i.e. on the energy and on the material set; with the analytic source's five
+materials, at a 1e-3 g/cm^2 substep from the top: water 0.66 / 0.14 / 0.64 / 0.23 at
+6 / 15 / 40 / 200 MeV, air 0.10 / 0.56 / 0.19 / 0.34, cortical bone (the longest at
+those energies) 0.997. The positron table (`build_positron_tables`) was built the same
+way. The reference loop calls the host's `energy_after_mass_path` and never reads these
+tables, which is why only Warp showed it, and why it did not depend on the angular law
+or the physics models. Nothing in the kernel was wrong.
+
+**Oracle, independent of both loops.** The primary's restricted collision loss across
+a layer, `S_res(E0) rho dz`, is a lower bound on the energy in that layer (deltas
+deposited there, sub-PCUT bremsstrahlung, backscatter and obliquity only add to it).
+On the kernel's own arithmetic (host replay of the two lookups), the loss of the first
+2.5 mm of water from 200 MeV was 0.1815 MeV against `S_res rho dz` = 0.4242 MeV (0.43),
+from 15 MeV 0.4073 against 0.4196 (0.97); after the fix 0.4239 (0.999) and 0.4195
+(1.000). In transport, the validation test's grid (tabulated EPICS data, 200 MeV, GS,
+3000 histories a side, Warp on CPU), central entrance voxel in MeV/g per primary, against
+the primary-only bound `S_res / dz^2` = 27.15:
+
+| | layer 1 | layer 2 |
+|---|---|---|
+| reference (before = after, bit for bit) | 29.1 | 29.8 |
+| Warp before | 12.8 (0.44 of ref) | 21.7 (0.73) |
+| Warp after | 29.0 (0.996) | 29.7 (0.997) |
+
+Warp before sat at 0.47 of a lower bound it cannot physically go below; the reference
+sits 7 % above it, the secondaries' share. The strict xfail in
+`tests/validation/test_gs_vhee_cross_backend.py` passes on this CPU replay (chi-squared
+6707 on 2 voxels before), and the comparison below the first centimetre passes before
+and after. The reference was right; it was not changed.
+
+**Fix.** `pyradmc.data.tables._continue_above_own_top`, called for every electron and
+positron row: the nodes above a material's own top range continue the straight line
+(in `ln r`) through `(r_j, E(r_j))` and `(R_m, e_max)`. Inside `[r_j, R_m]` the lookup is
+then the chord between two exact host values, like every other bin; the extended nodes
+are never read by a particle at or below `e_max`, and a float32 rounding past `R_m`
+reads the same line. No value at or below `R_m` changes, no `Tables` field is added and
+no kernel changes, so every lookup outside the top bin is bit for bit what it was.
+After it, a substep from the top loses the host loss within 0.4 % in every material at
+6, 15, 40 and 200 MeV (the ordinary chord error of a bin), and the rows stay monotone.
+
+**What moved (Warp CPU, seed-paired, analytic data unless stated).** Only particles
+whose range is in a material's top bin, i.e. within roughly 0.7 % of the table top in
+range, read a changed value; after the first such substep the random streams diverge,
+so seed-paired runs differ voxel by voxel at the noise level everywhere downstream,
+and the systematic part is what is quoted.
+
+- Bit-identical: 6 MV photons (Ali-Rogers Varian spectrum, water and a water / lung /
+  bone slab), 6 MeV monoenergetic photons, a photon `run_dij` (6 MeV beamlet grid),
+  12 MeV positrons under `"bhabha-in-flight"` (their tables top out 0.77 MeV above the
+  source), the analytic air gap (`run` and `run_dij`, 15 MeV after 100 cm of air: the
+  primaries reach the water below its top bin), and the reference engine. Photons
+  reach the top bin only through a photoelectron of a photon at the spectrum's top.
+- Electron beams, water: the first 2.5 mm from 6 MeV gains 2.1 % of the primary's
+  restricted loss (table replay: 0.4058 to 0.4144 MeV), the first 1 cm from 12 MeV
+  0.12 %; measured in 1 cm voxels at 12 MeV, the first layer +0.18 % (source inside the
+  grid), +0.09 % (from vacuum), +0.18 % (slab), deeper layers unchanged within noise,
+  total deposited +0.007 / -0.001 / +0.023 %. Electron `run_dij` (12 MeV spots, from
+  vacuum and inside): largest voxel change 0.23 / 0.28 % of the column maximum, column
+  sums -0.002 / -0.003 %. A source with an energy spread moves only for its primaries in
+  the top 0.7 %.
+- Air: at 15 MeV a primary lost 0.56 of its restricted loss over the first 0.055 g/cm^2
+  (45 cm of air at 1.205e-3 g/cm^3): 0.026 MeV of the 0.212 MeV a 100 cm air path
+  takes. With an `AirGap` under `air_gap="transport"` (15 MeV spot 100 cm upstream of
+  a 10 cm water cube, 1e5 histories), the escaped books (the air's share) gain
+  0.037 MeV per primary (the replay above predicts 0.026 for the primary's continuous
+  loss alone; the gap was not resolved, and the books' noise was not estimated), the
+  water holds 0.32 % less in total, and the distal fall-off moves upstream: -0.68 +- 0.25 %
+  and -0.31 +- 0.10 % of the maximum at 6.5 and 7.5 cm depth, the plateau unchanged
+  within 0.4 %. Air voxels inside a grid (a CT's couch-side air, an MR-linac's
+  extended air) behave the same way.
+
+Why the deficit decayed over two layers at 200 MeV and was confined to the first
+layer at 15 MeV: the top bin is 0.67 % of the range, about 0.8 g/cm^2 of water at
+200 MeV and 0.06 at 15 MeV, and the reachable part of it shorter still.
+
+Pinned by `tests/unit/test_range_tables.py` and `test_positron_tables.py` (a substep from
+the top against the host loss, every material, 6 to 200 MeV, 1 % against a measured 0.4 %
+chord error) and `tests/integration/test_entrance_dose_warp.py` (15 MeV, a 0.5 mm water
+column and a 10 cm air column on Warp CPU, against the restricted-loss bound and the
+reference: the water layer read 0.88 of the bound and z = -11.7, the air layers 0.58,
+before the fix). The GPU comparison (`test_entrance_layers_agree_at_200_mev`, no longer an
+xfail) was not run on CUDA here.
 
 ## Queue capacity from the run's energy, 2026-12-04
 

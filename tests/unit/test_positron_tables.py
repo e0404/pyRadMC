@@ -132,3 +132,39 @@ def test_the_annihilation_spectrum_refuses_a_positron_at_rest() -> None:
     """Annihilation in flight needs a moving positron; at rest is a separate branch."""
     with pytest.raises(ValueError, match="non-positive positron kinetic energy"):
         annihilation_dcs_per_electron(0.0, ELECTRON_MASS_MEV)
+
+
+@pytest.mark.parametrize("e_max", [15.0, 200.0])
+def test_a_substep_from_the_table_top_loses_the_host_loss(e_max: float) -> None:
+    """The positron inverse shares the electron's top-of-table construction.
+
+    See ``test_range_tables.py``: each material's own top range sits inside a bin of
+    the shared range grid, where a positron born at the table top starts; the
+    interpolation there must follow the host query, as in every other bin.
+    """
+    xs = AnalyticCrossSections()
+    tab = build_positron_tables(xs, ecut=ECUT, e_max=e_max)
+    mass_path = 1e-3
+    for material in range(xs.n_materials):
+        available = lookup_loglinear_2d(
+            tab.restricted_range,
+            material,
+            tab.electron_log_e_min,
+            tab.electron_inv_dlog,
+            tab.n_points,
+            tab.e_max,
+        )
+        ends = [
+            lookup_loglinear_2d(
+                tab.energy_of_restricted_range,
+                material,
+                tab.range_log_r_min,
+                tab.range_inv_dlog,
+                tab.n_points,
+                r,
+            )
+            for r in (available, available - mass_path)
+        ]
+        exact = tab.e_max - xs.positron_energy_after_mass_path(tab.e_max, material, ECUT, mass_path)
+        assert ends[0] - ends[1] == pytest.approx(exact, rel=1e-2), f"material {material}"
+        assert np.all(np.diff(tab.energy_of_restricted_range[material]) >= 0.0)
