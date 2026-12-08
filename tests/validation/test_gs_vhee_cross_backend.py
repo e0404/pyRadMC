@@ -13,16 +13,17 @@ equal history counts per side (the arrangement of
 reference loop was impractical at VHEE under GS: a legacy node took about 0.1 s
 to build lazily, where a planar node takes 7 ms.
 
-**The first centimetre is compared separately, and fails.** Writing this test found
-that Warp deposits less than the reference in the entrance layers of an electron
-pencil beam entering from vacuum, independently of the angular law: on this grid at
-200 MeV the first two 2.5 mm layers hold 13.5 and 22.8 against 29.7 and 30.9 MeV/g
-per primary (0.45 and 0.74), with the Gaussian hinge as with GS, under every physics
-model, and at 8ee365e before the GS change; at 40 MeV the first layer reads 0.87,
-at 15 MeV 0.95. From the third layer on the two agree. The energy is booked as
-escaped. Not a GS-table effect and not fixed here (docs/decisions.md, 2026-12-07):
-:func:`test_entrance_layers_agree_at_200_mev` pins it as a strict xfail, and the GS
-comparison starts below 1 cm.
+**The entrance layers are compared separately.** Writing this test found that Warp
+deposited less than the reference in the entrance layers of an electron pencil beam,
+independently of the angular law: on this grid at 200 MeV the first two 2.5 mm
+layers held 13.5 and 22.8 against 29.7 and 30.9 MeV/g per primary (0.45 and 0.74).
+The cause was the flattened inverse-range table, not GS: above each material's own
+top range its nodes were clamped to ``e_max``, so a primary's first substeps from the
+table top lost a fraction of their restricted collision loss (fixed 2026-12-07,
+docs/decisions.md; pinned in ``tests/unit/test_range_tables.py`` and, at 15 MeV on
+Warp CPU, ``tests/integration/test_entrance_dose_warp.py``).
+:func:`test_entrance_layers_agree_at_200_mev` compares the first two layers, and the
+GS comparison starts below them, at 1 cm.
 
 Needs both ``PYRADMC_EPDL_PATH`` and ``PYRADMC_EEDL_PATH``; otherwise it skips.
 """
@@ -121,11 +122,6 @@ def test_reference_and_warp_agree_at_200_mev(arms) -> None:  # type: ignore[no-u
 
 
 @pytest.mark.gpu
-@pytest.mark.xfail(
-    strict=True,
-    reason="Warp under-deposits the entrance layers of a pencil beam from vacuum "
-    "(independent of GS; docs/decisions.md, 2026-12-07)",
-)
 def test_entrance_layers_agree_at_200_mev(arms) -> None:  # type: ignore[no-untyped-def]
     ref, other = arms
     mask = np.zeros(ref.dose.shape, dtype=bool)

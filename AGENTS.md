@@ -635,16 +635,23 @@ These outlive the work that produced them. Each is a live constraint, not histor
   single draw from a fresh `wp.rand_init` (`keyed_uniform`). The change moved every
   Warp result by a realization and nothing on the reference (docs/decisions.md, "A
   Warp stream of period eight"); pinned in `tests/unit/test_warp_rng.py`.
-- **Warp under-deposits the entrance layers of an electron beam entering from vacuum.**
-  Found 2026-12-07 comparing the loops at 200 MeV and not investigated: in 2.5 mm water
-  voxels Warp deposits 0.45 and 0.74 of the reference in the first two layers at
-  200 MeV, 0.87 of the first at 40 MeV and 0.95 at 15 MeV, and agrees from the third on;
-  the energy is booked as escaped. It does not depend on the angular law or the physics
-  models, and predates the GS change. The reference's entrance dose is the restricted
-  collision loss. Pinned as a strict xfail in
-  `tests/validation/test_gs_vhee_cross_backend.py`; compare the loops below the entrance
-  until it is resolved, and do not read a Warp surface dose of an electron beam as
-  validated.
+- **The flattened inverse-range tables continue each material's row above its own top
+  range; they never clamp there.** The tables share one log-range grid whose top node
+  is the longest material's range at `e_max`, so every other material's top range lies
+  inside a bin, exactly where a primary at the table top starts. Until 2026-12-07 the
+  nodes above it held `e_max`, the interpolation across that bin ran at a fraction of
+  the true slope, and on Warp a primary lost that fraction of its restricted collision
+  loss until its range left the bin: 0.44 and 0.73 of the reference in the first two
+  2.5 mm water layers at 200 MeV, 0.85 of the first 0.5 mm at 15 MeV, 0.56 over the first
+  45 cm of air at 15 MeV (found as an "entrance deficit"; docs/decisions.md, "Entrance
+  layers of an electron beam on Warp, 2026-12-07"). The reference never reads these
+  tables. `pyradmc.data.tables._continue_above_own_top` (electron and positron rows)
+  continues the row's last chord, so inside the reachable part of the bin the lookup is
+  the chord between two exact host values. A new shared-grid table, or a change to the
+  range grid, keeps that property: `tests/unit/test_range_tables.py` and
+  `test_positron_tables.py` check a substep from the table top against the host loss in
+  every material, and `tests/integration/test_entrance_dose_warp.py` checks the
+  entrance layers against the restricted collision loss and the reference.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp
