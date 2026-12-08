@@ -256,20 +256,21 @@ CASES = {
     "bath-beside": (_small, BATH, BESIDE["electron"], "electron"),
 }
 
-# The bath-electrons comparison is pinned as a strict xfail pending a physics
-# investigation (maintainer decision 2026-12-08; AGENTS.md section 8,
-# docs/decisions.md, "A Warp stream of period eight").
+# The bath-electrons comparison is pinned as a strict xfail (maintainer decision
+# 2026-12-08); the physics agrees and the test statistic is what fails, pending the
+# maintainer's choice of a design (AGENTS.md section 8; docs/decisions.md, "The
+# bath's grid faces, Warp against the reference").
 BATH_ELECTRONS_XFAIL = pytest.mark.xfail(
     strict=True,
     reason=(
-        "suspected Warp-vs-reference difference on the grid faces next to the "
-        "transported bath: pooled over 30 joint seeds at four times the histories, with "
-        "the seed scatter as the error, the 64 compared voxels give sum t^2 = 106 "
-        "against a null mean of 69 (p = 0.006), 90 of it from the 56 face voxels, Warp "
-        "over reference up to +4.5 % and -3 %; on top of it, skewed reference "
-        "realizations (a sparse voxel up to 30 % low with a sample sigma low with it) "
-        "that no batch count corrects: 4 of 100 seeds fail at 8 or 32 batches, 8 of 100 "
-        "at 32 batches and four times the histories. Under investigation."
+        "the test statistic, not the physics: at 2.4e7 reference and 8e8 Warp "
+        "histories every grid-face group agrees within 0.1 % and single voxels within "
+        "0.4 %, with or without the bath; resampled from measured batches, this design "
+        "fails 3.6 % of null realizations at alpha 0.01 (correlated neighbouring "
+        "voxels counted as independent, zero-inflated sparse reference voxels whose "
+        "batch sigma falls with their mean) and cannot see a 1 to 4.5 % face bias; "
+        "its fixed seed is one of those realizations (p 7.5e-4). A block design "
+        "awaits the maintainer."
     ),
 )
 REFERENCE_CASES = [
