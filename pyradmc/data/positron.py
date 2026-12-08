@@ -376,7 +376,11 @@ def build_positron_tables(
         Grid nodes; defaults to :data:`pyradmc.data.tables.TABLE_POINTS`.
     """
     from pyradmc.data.interface import require_energy_domain
-    from pyradmc.data.tables import _RANGE_R_MIN_FRACTION, TABLE_POINTS
+    from pyradmc.data.tables import (
+        _RANGE_R_MIN_FRACTION,
+        TABLE_POINTS,
+        _continue_above_own_top,
+    )
 
     require_energy_domain(source, e_max)
     if n_points is None:
@@ -402,7 +406,8 @@ def build_positron_tables(
             restricted_range[material, j] = source.positron_restricted_range(e, material, ecut)
 
     # The inverse on one shared log-range grid, as for the electron
-    # (build_cross_section_tables): per-material values clamp into [ecut, e_max].
+    # (build_cross_section_tables): host values up to each material's own top
+    # range, and above it the row's last chord continued, never the clamp at e_max.
     e_top = float(energies[-1])
     r_top = max(float(restricted_range[m, -1]) for m in range(n_materials))
     range_nodes = np.geomspace(r_top * _RANGE_R_MIN_FRACTION, r_top, n_points)
@@ -413,6 +418,7 @@ def build_positron_tables(
             energy_of_restricted_range[material, j] = source.positron_energy_after_mass_path(
                 e_top, material, ecut, r_top_mat - float(r)
             )
+        _continue_above_own_top(energy_of_restricted_range[material], range_nodes, r_top_mat, e_top)
 
     log_min = float(np.log(energies[0]))
     log_max = float(np.log(energies[-1]))

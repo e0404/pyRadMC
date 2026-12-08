@@ -342,6 +342,31 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Fixed
 
+- **Warp deposits the entrance of an electron beam, and its path through air, in full.**
+  The flattened inverse-range tables (electron and positron) share one range grid, and
+  above each material's own top range their nodes held `e_max`; a primary at the table
+  top, where every primary of a monoenergetic beam starts, then lost only a fraction of
+  its restricted collision loss until its range left that 0.67 % bin. Warp's entrance
+  dose read 0.44 and 0.73 of the reference in the first two 2.5 mm water layers at
+  200 MeV (a primary-only lower bound it fell to 0.47 of), 0.85 of the first 0.5 mm at
+  15 MeV, and a 15 MeV beam lost 0.56 of its restricted loss over its first 45 cm of air.
+  Those nodes now continue the row's last chord (`pyradmc.data.tables`), so the lookup
+  in that bin is the chord between two exact host values. The reference engine never
+  read these tables and is unchanged. **What moves (Warp only; measured on CPU, and the
+  host-built tables are what CUDA uploads too):** electron beams, in the first mass path
+  of each primary: 2.1 % more of the primary's loss in the first 2.5 mm of water at
+  6 MeV, +0.09 to +0.18 % in the first 1 cm voxel layer at 12 MeV, the 200 MeV entrance
+  up by a factor 2.3; electron
+  Dij columns by up to 0.3 % of their maximum; with an `AirGap` under
+  `air_gap="transport"` (15 MeV, 100 cm of air) 0.32 % less energy reaches the water
+  and the distal fall-off moves upstream by up to 0.7 % of the maximum; air voxels in
+  a grid likewise. **What does not:** photon runs (6 MV, `run` and `run_dij`), the
+  analytic air gap after 100 cm of air, 12 MeV positrons under `"bhabha-in-flight"`,
+  and every lookup outside a material's top range bin are bit-identical. No `Tables`
+  field or kernel changed. docs/decisions.md, "Entrance layers of an electron beam on
+  Warp, 2026-12-07"; the strict xfail `test_entrance_layers_agree_at_200_mev` is now a
+  passing test.
+
 - **Goudsmit-Saunderson multiple scattering is step-consistent at VHEE energies.** Both
   table builds were wrong below a screening parameter of 2.46e-8 (above about 27 MeV in
   water): the Legendre series cut at 1024 orders was still significant, and its spurious
