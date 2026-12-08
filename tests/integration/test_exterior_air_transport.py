@@ -487,9 +487,12 @@ class TestWarp:
 # sparse voxels. The compared quantity is rebinned: energy per coarse block over the body
 # and the margin, at replicate level, because air voxels are sparse and voxelwise batched
 # chi^2 has no power there.
+#
+# Replicates: 24 of 750 histories per arm (maintainer decision 2026-12-08; see the test's
+# docstring for the measured false-alarm rates).
 
-N_SEEDS = 6
-N_HISTORIES = 1500
+N_SEEDS = 24
+N_HISTORIES = 750
 REBIN = 4
 
 
@@ -533,6 +536,17 @@ def _reference_replicates(field: MagneticField, grid: VoxelGrid, air: ExteriorAi
 @pytest.mark.warp
 @pytest.mark.parametrize("field", [TRANSVERSE, LOW], ids=["1.5T", "0.35T"])
 def test_warp_matches_the_reference_through_the_path(device: str, field) -> None:
+    """Warp against the reference oracle on the exterior-air path, block by block.
+
+    Replicate design: ``N_SEEDS`` = 24 replicates of ``N_HISTORIES`` = 750 per arm
+    (maintainer decision 2026-12-08). Six of 1500 left each block's error on five
+    degrees of freedom and the p-values were not uniform; 24 of 375 and 48 of 188 at the
+    same total stayed near 3 to 7 % false alarms. Measured on CUDA over 100 joint seeds
+    ``SEED + 104729 k`` at alpha 0.01: 3 of 100 at 1.5 T (95 % interval 0.6 to 8.5 %,
+    KS p 0.80 for uniform p-values) and 2 of 100 at 0.35 T (KS p 0.40). Cost: about
+    62 s more in the fast tier, almost all in the reference arm on the CPU parameter
+    (docs/decisions.md, "A Warp stream of period eight").
+    """
     grid = _grid()
     air = ExteriorAirMap.from_grid(grid)
     ref = _reference_replicates(field, grid, air)
