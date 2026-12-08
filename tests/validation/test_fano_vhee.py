@@ -80,8 +80,8 @@ uniform across the gap and the walls next to it show no excess. The shipped frac
 stays 0.20 (AGENTS.md section 8: a change needs a measurement on realistic geometry).
 
 **Statistics: the seed spread, not the in-run sigma.** Each case is ``N_SEEDS``
-independent runs (``N_SEEDS_FULL_200_AIR`` for the 200 MeV air-density full-physics case
-and its control), and its sigma is the standard error of their mean. The quadrature of
+independent runs (``N_SEEDS_FULL_AIR`` for the air-density full-physics cases and their
+controls), and its sigma is the standard error of their mean. The quadrature of
 per-voxel batch sigmas that the low-energy gates quote ignores the covariance between
 voxels of a region and between gap and walls; AGENTS.md section 8 records it two to three
 times below the seed scatter there. For these regions it is not an underestimate (the
@@ -117,12 +117,15 @@ DZ_CM = 0.5
 AIR_LIKE = 1.0e-3
 N_SEEDS = 5
 SEED_STRIDE = 7919
-N_SEEDS_FULL_200_AIR = 10
-"""Seeds for the 200 MeV air-density full-physics case and its control (maintainer
-decision, 2026-12-07). Its seed spread is the largest of the module: after the GS change
-of that day five seeds gave a standard error of 0.00124 against ``SEM_LIMIT``, with the
-mean (0.98655) well inside its gate and the second seed set at 0.00050. More seeds of the
-same scheme, not a looser guard."""
+N_SEEDS_FULL_AIR = 10
+"""Seeds for the air-density full-physics cases and their controls (maintainer decisions,
+2026-12-07 for 200 MeV, 2026-12-08 for 50 MeV). Their seed spread is the largest of the
+module. At 200 MeV, after the GS change of 2026-12-07, five seeds gave a standard error of
+0.00124 against ``SEM_LIMIT``, with the mean (0.98655) well inside its gate. At 50 MeV,
+after the RNG change of the same day, five gave 0.0010035; twenty seeds put the per-seed
+spread at 0.00141 (gap over control) and 0.00092 (control), so the guard trips on 8.7 %
+of five-seed realizations and on none of 200000 simulated ten-seed ones (expected
+standard error 0.00053). More seeds of the same scheme, not a looser guard."""
 CONVERGED_STEP_FRACTION = 0.02
 # Gates: |ratio - 1|. Measured values and margins in the module docstring.
 GATE_SHIPPED = {0.1: 0.015, AIR_LIKE: 0.02}
@@ -264,7 +267,7 @@ def test_photon_free_gap_converges_with_the_substep(energy: float, gap_density: 
 @pytest.mark.parametrize("energy", [50.0, 200.0])
 def test_full_physics_gap_over_its_control(energy: float, gap_density: float) -> None:
     """Gate 3: the ``"auto"`` path with photons, against the control's photon dome."""
-    n_seeds = N_SEEDS_FULL_200_AIR if (energy, gap_density) == (200.0, AIR_LIKE) else N_SEEDS
+    n_seeds = N_SEEDS_FULL_AIR if gap_density == AIR_LIKE else N_SEEDS
     control, control_walls = _ratios(energy, 1.0, photon_free=False, n_seeds=n_seeds)
     ratios, walls = _ratios(energy, gap_density, photon_free=False, n_seeds=n_seeds)
     c_mean, c_sem = _mean_sem(control)
