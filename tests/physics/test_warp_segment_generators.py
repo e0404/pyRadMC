@@ -60,8 +60,39 @@ def _read(q, n: int) -> dict[str, np.ndarray]:
     return {name: getattr(q, name).numpy()[:n].copy() for name in (*names, "rng")}
 
 
+# The device holds each ray in float32: a direction component to one ulp (2^-24,
+# relative), the origin (the focal point, about 100 cm out) to about 1e-7 relative,
+# which at the attenuators is a tilt of the same order. Four ulps cover both.
+RAY_TILT = 4.0 * 2.0**-24
+
+
+def _chord_spread(stack, origins, directions, chords) -> np.ndarray:
+    """Largest change of each attenuator chord when the ray tilts by ``RAY_TILT``.
+
+    The float32 ray fixes a chord only to the offset at the attenuator over the sine
+    of the angle between the ray and the face it crosses. Crossing at an angle that is
+    some 1e-7 cm, far below ``ATOL``; for a ray lying in a face plane a one-ulp tilt
+    decides whether it runs inside the attenuator or beside it, and the chord is not
+    determined by the device's input at all. Six tilts (+-x, +-y, +-z) of the host's
+    float64 ray measure that conditioning per ray and attenuator.
+    """
+    spread = np.zeros_like(chords)
+    for axis in range(3):
+        for sign in (-1.0, 1.0):
+            tilted = directions.copy()
+            tilted[:, axis] += sign * RAY_TILT
+            tilted /= np.linalg.norm(tilted, axis=1, keepdims=True)
+            spread = np.maximum(spread, np.abs(stack.path_lengths(origins, tilted) - chords))
+    return spread
+
+
 def _assert_weights(source, segments, cols) -> None:
-    """Device weights equal the host transmission within the device chord tolerance."""
+    """Device weights equal the host transmission within the device chord tolerance.
+
+    Per attenuator ``RTOL L + ATOL`` (the float32 geometry tolerance) plus the chord's
+    own spread under a float32 tilt of the ray (:func:`_chord_spread`), which is
+    negligible except for rays within about 1e-7 rad of a face plane.
+    """
     origins = np.stack([cols["x"], cols["y"], cols["z"]], axis=1).astype(np.float64)
     directions = np.stack([cols["ux"], cols["uy"], cols["uz"]], axis=1).astype(np.float64)
     energy = cols["energy"].astype(np.float64)
@@ -69,11 +100,13 @@ def _assert_weights(source, segments, cols) -> None:
     bound = np.zeros(segments.size)
     for s in np.unique(segments):
         rows = segments == s
-        chords = source.segment_stack(int(s)).path_lengths(origins[rows], directions[rows])
+        stack = source.segment_stack(int(s))
+        chords = stack.path_lengths(origins[rows], directions[rows])
+        spread = _chord_spread(stack, origins[rows], directions[rows], chords)
         for j in range(chords.shape[1]):
             mu = source.attenuation_tables.total(j, energy[rows])
             tau[rows] += mu * chords[:, j]
-            bound[rows] += mu * (RTOL * chords[:, j] + ATOL)
+            bound[rows] += mu * (RTOL * chords[:, j] + ATOL + spread[:, j])
     host = np.exp(-tau)
     assert host.min() < 0.05 and host.max() > 0.9  # blocked and open rays both present
     dtau = np.abs(np.log(cols["weight"].astype(np.float64)) + tau)

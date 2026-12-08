@@ -2137,10 +2137,16 @@ together, to measure its false-alarm rate:
   one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
   direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
   device chord, 0.026 cm, exceeds the absolute chord tolerance where the host's is 0.
-  Warp CPU passes. A tolerance model is proposed to the maintainer, not committed:
-  widen each attenuator's bound by the host chord's own spread under a four-ulp tilt
-  of the ray, which is about 1e-7 cm for the bulk and the chord itself for a ray in a
-  face plane.
+  Warp CPU passes. **Changed, maintainer approval 2026-12-08:** each attenuator's bound
+  (`RTOL L + ATOL`) is widened by the host chord's own spread under a tilt of the
+  float32 ray by four ulps along each axis (`_chord_spread` in
+  `tests/physics/test_warp_segment_generators.py`, shared by the four callers). The
+  float32 ray fixes a chord only to the offset at the attenuator over the sine of the
+  grazing angle: about 1e-7 cm for the bulk (median spread 1e-7 to 4e-7 cm), the chord
+  itself for a ray in a face plane (0 to 3 rays in 4000 to 4500 widened by more than
+  `ATOL`, the trapped one by 0.027 cm). The bulk median check (1e-5) is unchanged. Test
+  time, three segment modules, medians of three interleaved runs: CPU 2.22 to 2.35 s,
+  CUDA 2.41 to 2.49 s, about 0.2 s in all.
 
 **No guard added.** A per-particle iteration cap could not have caught this one: the
 loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
