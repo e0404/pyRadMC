@@ -256,6 +256,27 @@ CASES = {
     "bath-beside": (_small, BATH, BESIDE["electron"], "electron"),
 }
 
+# The bath-electrons comparison is pinned as a strict xfail pending a physics
+# investigation (maintainer decision 2026-12-08; AGENTS.md section 8,
+# docs/decisions.md, "A Warp stream of period eight").
+BATH_ELECTRONS_XFAIL = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "suspected Warp-vs-reference difference on the grid faces next to the "
+        "transported bath: pooled over 30 joint seeds at four times the histories, with "
+        "the seed scatter as the error, the 64 compared voxels give sum t^2 = 106 "
+        "against a null mean of 69 (p = 0.006), 90 of it from the 56 face voxels, Warp "
+        "over reference up to +4.5 % and -3 %; on top of it, skewed reference "
+        "realizations (a sparse voxel up to 30 % low with a sample sigma low with it) "
+        "that no batch count corrects: 4 of 100 seeds fail at 8 or 32 batches, 8 of 100 "
+        "at 32 batches and four times the histories. Under investigation."
+    ),
+)
+REFERENCE_CASES = [
+    pytest.param(case, marks=BATH_ELECTRONS_XFAIL) if case == "bath-electrons" else case
+    for case in sorted(CASES)
+]
+
 
 @pytest.mark.warp
 class TestWarp:
@@ -299,7 +320,7 @@ class TestWarp:
         assert result.provenance.physics.air_gap == "transport"
         assert _balance(result) == pytest.approx(result.energy_emitted, rel=1e-4)
 
-    @pytest.mark.parametrize("case", sorted(CASES))
+    @pytest.mark.parametrize("case", REFERENCE_CASES)
     def test_matches_the_reference(self, device: str, case: str) -> None:
         make_grid, gap, source, kind = CASES[case]
         kwargs = dict(n_batches=8, seed=SEED, primary_kind=kind, physics=TRANSPORT)

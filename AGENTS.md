@@ -652,6 +652,17 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `test_positron_tables.py` check a substep from the table top against the host loss in
   every material, and `tests/integration/test_entrance_dose_warp.py` checks the
   entrance layers against the restricted collision loss and the reference.
+- **Warp and the reference may differ on the grid faces next to a transported air gap.**
+  Open, under investigation (2026-12-08). In the bath comparison of
+  `tests/integration/test_air_gap_transport.py` (10 MeV electrons, a 4 cm water grid in
+  a 10 cm water `AirGap` transported with `air_gap="transport"`), pooled over 30 joint
+  seeds at four times the test's histories with the seed scatter as the error, the 64
+  compared voxels give a sum of t^2 of 106 against a null mean of 69 (p 0.006), 90 of it
+  from the 56 grid-face voxels, Warp over reference up to +4.5 % and -3 %. The test also
+  suffers skewed reference realizations that no batch count corrects, so its
+  `bath-electrons` case is a strict xfail until the face difference is explained
+  (docs/decisions.md, "A Warp stream of period eight"). Do not read a voxel on the face
+  between the grid and a transported air gap as validated on Warp until then.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp

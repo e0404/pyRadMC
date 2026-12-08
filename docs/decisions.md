@@ -2174,6 +2174,10 @@ together, to measure its false-alarm rate:
   against a null mean of 69 (p 0.006), 90 of it from the 56 grid-face voxels, the
   largest Warp over reference +4.5 and -3 %. The test stays as it is; aggregating the
   face voxels, or the face difference itself, is open.
+  *Maintainer decision 2026-12-08:* the `bath-electrons` case is a strict xfail (CPU
+  and CUDA; its fixed seed fails on both, p 7.5e-4) whose reason states the face
+  difference and the skewed reference realizations; the face difference is open and
+  under investigation (AGENTS.md section 8).
 - *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
   **not changed; more statistics expose a real difference.** At the shipped six
   replicates of 1500 histories the p-values are far from uniform on both trees (median
@@ -2209,6 +2213,10 @@ together, to measure its false-alarm rate:
   It costs 48 s more on the 1.5 T CPU parameter (94.9 s against 46.8 s; the reference
   arm runs there) and 14 s on the 0.35 T one, beyond the 30 s allowance, so it waits
   for the maintainer. The fixed seed passes in every new design (p 0.12 to 0.56).
+  *Maintainer decision 2026-12-08: 24 of 750 is shipped* for both field strengths, CPU
+  and CUDA, alpha and seeds unchanged. Measured afterwards on a quieter machine, the
+  comparison's CPU parameters take 64.7 s (1.5 T) and 19.4 s (0.35 T), the CUDA ones
+  about 1 s each; the module runs in 121 s.
 - *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
   one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
   direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
