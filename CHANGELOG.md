@@ -411,8 +411,12 @@ RNG fix below changes every Warp result bit-wise, statistically unchanged.
   is bit-identical, and 12 MeV electron and 6 MV photon doses are byte-identical on the
   reference engine, Warp CPU and Warp CUDA. The GS grid cache moves to version 2; the
   first run rebuilds it once (about 80 s for a full development window) and version-1
-  files are left on disk unread. docs/decisions.md, "Goudsmit-Saunderson tables at VHEE
-  screening, 2026-12-07".
+  files are left on disk unread. The validation check of a 100 MeV pencil through 100 cm
+  of air no longer holds GS to Fermi-Eyges, which an exact angular law does not follow
+  (single scattering itself gives 0.78 to 0.83 of it there): under GS it compares the
+  lateral second moment inside two Fermi-Eyges sigmas with explicit single scattering
+  run in the test, and the Gaussian hinge keeps the Fermi-Eyges check. docs/decisions.md,
+  "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07".
 
 - **`run_dij_device` no longer runs out of device memory part-way through a large
   matrix.** The automatic beamlet group size budgets the dense group maps and the
