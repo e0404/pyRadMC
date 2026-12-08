@@ -2160,6 +2160,20 @@ together, to measure its false-alarm rate:
   sigma (Warp's values in those voxels repeat across seeds to 1 %). Two face voxels sit
   at pooled z +3.4 and +3.3 (Warp 4.5 and 4.0 % high), two at -2.8 and -2.7, which over
   64 voxels is not significant.
+  *More batches, tried 2026-12-08 (maintainer decision), not shipped: they do not make it
+  honest.* Joint scans of 100 seeds, alpha 0.01: 32 batches at the shipped histories
+  fail 4 of 100 (95 % interval 1.1 to 9.9 %; 13 below 0.05, KS p 0.25), 32 batches at
+  four times the histories 8 of 100 (3.5 to 15 %; KS p 0.24), against 4 of 100 at eight
+  batches and four times. The extreme realizations are the same at every batch count
+  (seeds 22878936, 25916077, 26963367 fail at 8 and 32 batches alike): a reference
+  low in a sparse voxel by up to 30 % with a correspondingly low sample sigma (at
+  25916077, voxel (2, 1, 1): 0.160 +- 0.011 against Warp 0.227 +- 0.005), the skewed
+  per-history deposits that no batch count corrects. And the failure rate grows with
+  power because there is a small real difference: pooled over 30 seeds at four times,
+  with the seed scatter alone as the error, the 64 voxels give a sum of t^2 of 106
+  against a null mean of 69 (p 0.006), 90 of it from the 56 grid-face voxels, the
+  largest Warp over reference +4.5 and -3 %. The test stays as it is; aggregating the
+  face voxels, or the face difference itself, is open.
 - *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
   **not changed; more statistics expose a real difference.** At the shipped six
   replicates of 1500 histories the p-values are far from uniform on both trees (median
@@ -2183,6 +2197,18 @@ together, to measure its false-alarm rate:
   +0.03 over the air blocks, sum of z^2 2.2 per block where the six-replicate law gives
   about 1.3; it is the reference realization at that seed (the next-lowest seed,
   22460020, was also low before both fixes).
+  *More replicates, tried 2026-12-08 (maintainer decision), not shipped: within the
+  time budget they do not reach 1 %.* Joint scans of 100 seeds at 1.5 T, alpha 0.01:
+  24 replicates of 375 histories (the same total) fail 4 of 100 (1.1 to 9.9 %, KS p
+  0.04), 48 of 188 7 of 100 (2.9 to 13.9 %), 24 of 560 3 of 100 (0.6 to 8.5 %, KS p
+  0.03); the shipped 6 of 1500 gave 2 of 50 (KS p 0.01). Together about 3 % (10 of
+  300 in the 24-replicate designs, 1.6 to 6.0 %), with the bulk of the p-values skewed
+  high (medians 0.55 to 0.63) and the excess in the tail. Only 24 of 750 (twice the
+  histories) looks calibrated: 3 of 100 (0.6 to 8.5 %), KS p 0.80, 5 below 0.05; at
+  0.35 T it gives 2 of 100 (KS p 0.40, against 1 of 100 and KS p 0.006 at 6 of 1500).
+  It costs 48 s more on the 1.5 T CPU parameter (94.9 s against 46.8 s; the reference
+  arm runs there) and 14 s on the 0.35 T one, beyond the 30 s allowance, so it waits
+  for the maintainer. The fixed seed passes in every new design (p 0.12 to 0.56).
 - *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
   one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
   direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
