@@ -1990,6 +1990,27 @@ compare a windowed `<x^2>` with single-scattering composition run in the test (a
 30 s for 1e5 histories), or an unwindowed one with Lewis's `G_2` and a face large enough
 to hold the tail.
 
+**The maintainer chose the windowed comparison (2026-12-08).** The `[gaussian]` case
+keeps Fermi-Eyges as `test_vhee_pencil_through_air_is_fermi_eyges`; under GS the test is
+now `test_vhee_pencil_through_air_matches_single_scattering`: the lateral second moment
+inside |x| < 2 sigma_FE per plane (1.0 cm, 97.9 % of the coordinates) against
+screened-Rutherford single scattering through the same box onto the same face, 1e5
+histories run in the test, from the transport's own source (its `elastic_screening`, and
+the rate from its unrestricted `scattering_power`). Each arm's error is the ratio
+estimator's over particles, which keeps the correlation of a particle's `x` and `y`.
+Seed scan, 20 seeds per arm: the quoted errors are 0.94 (transport) and 0.81 (oracle) of
+the seed spreads; over the 400 pairs z has standard deviation 0.90 and never passes 4
+(5.8 % pass 3). Its mean is −1.52: the transport's core is 1.24 ± 0.17 % below single
+scattering, so about 0.6 % of runs would cross 4; at the shipped seeds z = −2.44. That
+offset is the transport's Class II partition, not the GS tables: composed alone, the
+tables read +0.1 % against the oracle at the unrestricted strength and −3.6 % at the
+ECUT-restricted strength without hard collisions (the restricted power is 0.957 of the
+unrestricted in air at 100 MeV), and the explicit Moller deflections, rarer and wider
+than a screened-Rutherford share of the same moment, return two thirds of that to the
+core. Power: the tables of 8ee365e read z = +27, and a law whose widest bin carries a
+quarter more of the first moment (the row renormalized) z = −14. No Warp variant of the
+test exists; Z_BOUND stays 4.
+
 **A pre-existing hang under GS at VHEE.** The full-physics control (water, no gap) of the
 200 MeV Fano fixture never finishes at seed 1000003 with 2e7 histories in 10 batches on
 CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
