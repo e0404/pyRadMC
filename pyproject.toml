@@ -102,6 +102,7 @@ markers = [
     "gpu: requires a CUDA device",
     "warp: requires the warp-lang optional dependency",
     "ct: requires the SimpleITK optional dependency",
+    "calibrated_retry: a calibrated statistical test with pre-declared retries (AGENTS.md 2.4)",
 ]
 filterwarnings = [
     "error",
