@@ -2974,6 +2974,338 @@ and float32 rounds the stored sigma, so neither is bit-inert; neither was done.
 `run_dij_device` budgeting its own output in the auto group size would remove the
 out-of-memory failure above; it is scheduling only, but it is not done here.
 
+## Photon Dij truncation on a clinical plan, 2026-12-09 (awaiting the maintainer's decision)
+
+The VHEE record above left the photon default (`DIJ_TRUNCATION_RELATIVE` = 1e-3, hard)
+open until it was measured on a clinical photon plan at realistic histories per beamlet.
+This section is that measurement. **No default was changed**; the threshold and the mode
+are maintainer decisions (AGENTS.md 2.8). Scripts and raw results are local
+(`local_pdij/`, untracked).
+
+**In brief.**
+
+- The two earlier numbers lie on one curve. The TG-119 arc's −3.8 % (target, 160k
+  histories per beamlet) and the water field's −11.6 % (1e6) differ mainly by the
+  histories (a factor 6), then by the depth of the target. Arc against nine fields, and
+  the normalization, change little.
+- Realistic statistics for 5 mm photon beamlets on a 3 mm grid are 1e5 to 5e5 histories
+  per beamlet, about 4e5 for a 1 % Monte Carlo sigma in the target of the optimized
+  plan.
+- There the hard 1e-3 rule removes 6 to 8 % of the target dose and 12 to 15 % of the
+  body's. A plan optimized on that matrix delivers 5 to 6 % more to the target than the
+  planner sees, and up to 4 times the dose the plan shows in the 1-10 % band.
+- The photon bias saturates too, but late and high: at about −9.4 % of the target dose
+  on TG-119 (−13.3 % in the water field), 90 % of it by 8e5 histories.
+- Hard 1e-4 keeps the target and core within 0.25 % at realistic statistics (0.5 % at
+  saturation), for 2.6 to 10 times the entries of hard 1e-3. Its low-dose bands still
+  read 3 to 12 % low, more with more histories. The stochastic rule is unbiased. At 1e-3
+  its noise exceeds the plan's Monte Carlo sigma in the 1-10 % band from 2e5 to 3e5; at
+  3e-4 it stays below it up to 8e5.
+- Recommendation (below): lower the photon default to the stochastic rule at 3e-4, with
+  hard 1e-4 as the deterministic alternative. Both cost about 9 times the entries of
+  hard 1e-3 at 4e5.
+
+**Setup.** TG-119 C-shape: matRad's `TG119.mat` as pyRadPlan ships it (this repository
+has no TG-119 definition of its own), CT numbers through the default HU calibration,
+cropped as pyradmc-study's `studies/tg119/case.py` crops it (to the body in x and y, to
+the target +- 7.5 cm in z): 104 x 53 x 93 voxels of 3 x 3 x 2.5 mm. matRad's phantom is
+water with HU noise of about 20 HU. Inside the body the calibration makes 94 % of the
+voxels water, 3.7 % adipose and 2.0 % lung (the noise tail and the skin's partial
+volume). Structures and overlap priorities are matRad's: target 7458 voxels, core 1320,
+body 468613. Isocentre at the target's centre of mass. Beams: the 6 MV Ali-Rogers Varian
+spectrum from a point source at SAD 100 cm, nine coplanar fields at 0, 40, ..., 320
+degrees (TG-119's IMRT arrangement), and a 36-beam arc at 10 degrees. Bixels are 5 x 5
+mm at the isocentre, covering the target's beam's-eye view grown by 5 mm, and open (no
+MLC in the transport): 2865 beamlets for the nine fields (256 to 355 per field), 11358
+for the arc. Warp on CUDA (RTX A6000), analytic cross-sections, correlated sampling (the
+shipped Dij), 8 batches, engine at `truncation=0`. Both rules were applied on the host
+to the untruncated columns exactly as `DijAssembler` applies them: the stochastic one
+through its keyed host roulette on the plan-wide column index, as one `run_dij` call
+over the plan would draw it.
+
+Every history count of the nine-field plan ran as two replicas with independent seeds.
+Truncated and untruncated matrices of one replica share every transport stream, so their
+difference is the truncation alone. Biases are the mean of the replicas, with half their
+difference in brackets. The replicas' difference also gives the plan's Monte Carlo sigma
+(median over the region of |a − b| / (√2 · 0.6745) over the local dose), which includes
+the covariance a quadrature of a correlated Dij would miss.
+
+Plans: "uniform" is every beamlet at unit weight, scaled to a 50 Gy target mean on the
+untruncated matrix. "Optimized" is matRad's TG-119 objective (target squared deviation
+from 50 Gy, penalty 1000; core squared overdose above 25 Gy, 300; body squared overdose
+above 30 Gy, 100; each normalized by its voxel count) minimized over w >= 0 by scipy's
+L-BFGS-B from the uniform start. The body term is evaluated on the body voxels above 20
+% of Rx in the uniform plan. At most 3 voxels outside them exceeded 30 Gy (up to 33 Gy)
+in any optimized plan; see the open items. The optimizer runs on each variant's matrix.
+The resulting weights are recalculated on the same replica's untruncated matrix
+("delivered") and on the other replica's (Monte Carlo noise). Stopping at 400 or 1000
+iterations changed no bias below by more than 0.01 % of Rx. Regions: target, core, the
+body without target and core ("NT"), and NT bands by untruncated dose: 10-50 %, 1-10 %
+and 0.1-1 % of Rx. DVH points and means are in % of Rx (50 Gy); the body, the bands and
+the matrix sizes are relative.
+
+**Pipeline checks.** On a reduced case (6 x 6 x 10 cm water in 5 mm voxels, nine 6 MV
+beamlets, 2000 histories), the post-hoc hard cut reproduced each engine's own
+`truncation=1e-3` matrix exactly, on the reference and on Warp CUDA. The post-hoc
+stochastic draw reproduced the reference engine's `truncation_mode="stochastic"` matrix
+exactly. One 5 mm beamlet in a 10 x 10 x 12 cm water phantom, 8 seeds x 6000 histories
+per engine, reference against CUDA: column integral z = +1.25; the fraction of the
+column below 1e-3 and 1e-4 of its maximum z = −0.85 and −0.29; voxels above 1e-3 of the
+maximum, rms z 1.04 over 2928 voxels. The water field's 1e5 / 3e5 / 1e6 numbers of the
+VHEE record are reproduced: −2.43 / −7.78 / −11.62 % target, −22.1 % body at 1e6.
+
+**1. Reconciliation: one curve, read at different histories.** The hard 1e-3 rule's
+change of the target mean, uniform weights, in % of the untruncated target mean (= % of
+Rx), on matrices that differ in one factor at a time:
+
+| setup (6 MV, uniform weights) | 25k | 1e5 | 3e5 / 4e5 | 1e6 / 1.6e6 | plateau |
+|---|---|---|---|---|---|
+| water, one 10 x 10 cm field, 5 mm beamlets, 2.5 mm voxels, target 10-16 cm (the VHEE record's) | −0.38 | −2.43 | −7.78 (3e5) | −11.62 (1e6) | −13.3 (1e7 to 3e7) |
+| same field, target box at 2-8 / 6-12 / 18-24 cm | | −1.5 / −2.0 / −3.1 | −4.2 / −6.1 / −11.3 (3e5) | −5.7 / −8.7 / −17.4 (1e6) | −6.3 / −9.9 / −20.0 |
+| same field, 5 mm voxels | −3.98 | −9.78 | −11.93 (3e5) | −12.62 (1e6) | |
+| same field, 1 cm beamlets (100) | −0.06 | −0.44 | −1.34 (3e5) | −3.31 (1e6) | |
+| TG-119, nine fields, 3 x 3 x 2.5 mm | −0.56 | −3.40 | −7.58 (4e5) | −8.98 (1.6e6) | −9.3 (6.4e6) |
+| TG-119, nine fields, 6 x 6 x 2.5 mm | −2.02 | −5.67 | −7.50 (4e5) | −8.02 (1.6e6) | |
+| TG-119, field 0 alone / field 80 alone | | −2.39 / −3.86 | | | |
+| TG-119, 36-beam arc | −0.41 (20k) | −2.57 (80k), −5.03 (160k) | −7.46 (4e5) | −8.57 (1e6) | |
+| 2026-11-25 record, TG-119 arc | −0.3 (20k) | −2.0 (80k), −3.8 (160k) | | | |
+
+- **Histories per beamlet carry most of it.** The two numbers sit a factor 6 apart in
+  histories on a curve that rises steeply between 1e5 and 1e6. At 160k the water field
+  reads about −4.7 % (interpolated) against the arc's −5.0 %. At 1e6 the arc reads −8.6
+  %, the water field −11.6 %.
+- **Target depth carries the rest.** The water target lies 10-16 cm deep under a single
+  field; TG-119's lies 4 to 19 cm deep, depending on the field, reached from nine
+  directions. In the same water field at 1e6 the bias runs from −5.7 % at 2-8 cm to
+  −17.4 % at 18-24 cm. On TG-119 at 1e5 the anterior field alone gives −2.4 %, a lateral
+  field −3.9 %. A deeper voxel takes more of its dose as scatter from beamlets whose own
+  maximum lies at 1.5 cm, so more of it sits below 1e-3 of that maximum.
+- **Plan geometry does not matter at equal histories.** The 36-beam arc and the nine
+  fields agree within 0.2 % of Rx at every count, interpolating the nine-field curve
+  (arc −5.03 against −5.07 at 160k, −7.46 against −7.58 at 4e5).
+- **The grid enters through the hits per voxel.** Coarser voxels see more hits per
+  history, so the tail converges at fewer histories. 4 times the voxel volume on TG-119
+  shifts the curve by a factor 2 to 2.5 in histories (6 mm at 1e5 reads what 3 mm reads
+  at 2e5). The plateau barely moves (−8.0 against −9.3 %). In water, 8 times the volume
+  puts 1e5 at three quarters of its plateau, where 2.5 mm voxels are at a fifth.
+- **Beamlet size is the strongest geometric factor.** 1 cm beamlets lose 3.3 % at 1e6,
+  where 5 mm beamlets lose 11.6 %. At equal fluence (1 cm at 1e6 against 5 mm at 2.5e5,
+  interpolated −6.9 %) the loss is still about half. A wider beamlet keeps more of its
+  own scatter above 1e-3 of its maximum.
+- **Normalization and optimization do not explain it.** For a uniform plan, % of Rx and
+  the relative target mean are the same number. After optimization, the planner's target
+  mean is low by 0.8 to 0.85 times the uniform plan's bias (−2.68 against −3.40 at 1e5,
+  −6.23 against −7.58 at 4e5, −7.51 against −8.98 at 1.6e6). The optimizer moves some
+  weight toward beamlets that lose less, which recovers only 15 to 20 % of the bias.
+- **The earlier arc record is reproduced within the uncertainty of its setup.** Body:
+  −0.8 / −1.9 / −5.1 / −10.3 % at 20k / 40k / 80k / 160k here, against the record's −0.8
+  / −2.1 / −5.3 / −10.6 %. Target: about 1.3 times the record's at 80k and 160k. Its
+  script is not in the repository. It probably used pyradmc-study's MLC-fan beamlets
+  (`studies/tg119/fmo.py`) rather than open bixels; that difference is not resolved.
+
+**2. Realistic histories per beamlet.** Criterion: **the optimized plan's Monte Carlo
+sigma in the target reaches 1 %**, as the median per-voxel sigma over the local dose,
+measured from the two replicas. The cross-check is AGENTS.md section 1's 2 to 3 % per
+beamlet: the median, over columns, of each column's median sigma over its voxels above
+half its maximum. The criterion is the planner's: the target DVH of the optimized plan
+is the number they act on. The column criterion is the engine's accuracy target and is
+stricter at the plan level, since every target voxel collects several beamlets. Nine
+fields, 3 x 3 x 2.5 mm, 5 mm bixels:
+
+| histories / beamlet | 25k | 50k | 100k | 200k | 400k | 800k | 1.6M |
+|---|---|---|---|---|---|---|---|
+| column sigma above half max | 9.0 % | 6.5 % | 4.5 % | 3.3 % | 2.3 % | 1.6 % | 1.2 % |
+| plan sigma, target, uniform | 3.1 % | 2.2 % | 1.5 % | 1.3 % | 0.81 % | 0.62 % | 0.39 % |
+| plan sigma, target, optimized | 3.3 % | 2.5 % | 1.8 % | 1.5 % | 0.97 % | 0.76 % | 0.52 % |
+| plan sigma, NT 1-10 % band, optimized | 21 % | 14 % | 9.8 % | 7.0 % | 4.9 % | 3.5 % | 2.4 % |
+
+**Realistic is therefore 1e5 to 5e5 histories per 5 mm beamlet on a 3 mm grid**: 2 % in
+the target of the optimized plan at about 8e4 (1e5 is the lower end), 1 % at 4e5, and
+the columns' 3 % / 2 % at 2.3e5 / 5.5e5. The water record's 1e6 histories lies above
+that range by a factor 2; its column reaches 2 % at 8e5 on its smaller voxels. 4e5 is
+the reference point below. These counts scale about inversely with the voxel volume, and
+with the beamlet area at the same histories per unit area (a 1 cm beamlet needs about 4
+times the histories of a 5 mm one). The correlated Dij's plan-wide fluctuations are much
+larger than an independent Dij's at the same histories. The seed-to-seed spread of the
+uniform plan's target mean was 0.91 / 0.43 / 0.11 % at 25k / 200k / 1.6M (16 seeds),
+against 0.09 / 0.04 % for `correlated=False` at 25k / 200k (8 seeds); it falls as
+1/sqrt(N) in both. The per-voxel sigma is the same in both modes within 10 %.
+
+**3. The rules on the TG-119 plan.** Nine fields; mean of two replicas (their half
+difference is at most 0.1 % of Rx for target and core and 0.4 % for the body, often
+0.0). "Uniform" is truncated minus untruncated, same weights. "Optimized" is the plan
+optimized on the truncated matrix: what it shows (planned) minus what its weights
+deliver on the untruncated matrix. Target and core in % of Rx; body and bands relative:
+
+| histories / beamlet | rule | uniform: target mean / core mean / body / NT 1-10 % | optimized, planned − delivered: target mean / D98 / core mean / body / NT 1-10 % / NT 0.1-1 % |
+|---|---|---|---|
+| 100k | hard 1e-3 | −3.40 / −3.31 / −6.7 / −32.6 | −2.68 / −2.75 / −2.71 / −6.8 / −34.6 / −50.8 |
+| 100k | hard 3e-4 | −0.45 / −0.43 / −1.0 / −5.3 | −0.34 / −0.34 / −0.34 / −1.0 / −5.6 / −8.8 |
+| 100k | hard 1e-4 | −0.06 / −0.06 / −0.1 / −0.8 | −0.05 / −0.05 / −0.05 / −0.1 / −0.8 / −1.3 |
+| 200k | hard 1e-3 | −5.87 / −5.76 / −11.8 / −57.2 | −4.72 / −4.64 / −4.87 / −11.9 / −61.6 / −87.9 |
+| 200k | hard 3e-4 | −0.91 / −0.88 / −2.4 / −13.1 | −0.68 / −0.70 / −0.70 / −2.4 / −14.2 / −22.9 |
+| 200k | hard 1e-4 | −0.14 / −0.13 / −0.4 / −2.3 | −0.10 / −0.10 / −0.10 / −0.4 / −2.6 / −4.3 |
+| 400k | hard 1e-3 | −7.58 / −7.50 / −14.4 / −67.8 | −6.23 / −6.16 / −6.49 / −14.6 / −74.5 / −99.2 |
+| 400k | hard 3e-4 | −1.71 / −1.65 / −5.3 / −30.3 | −1.27 / −1.27 / −1.29 / −5.4 / −34.7 / −57.3 |
+| 400k | hard 1e-4 | −0.24 / −0.23 / −0.9 / −5.7 | −0.17 / −0.17 / −0.17 / −1.0 / −6.6 / −11.9 |
+| 800k | hard 1e-3 | −8.54 / −8.53 / −15.5 / −70.9 | −7.13 / −6.91 / −7.52 / −15.7 / −78.7 / −99.9 |
+| 800k | hard 3e-4 | −2.42 / −2.36 / −8.0 / −46.4 | −1.78 / −1.76 / −1.81 / −8.2 / −54.3 / −87.7 |
+| 800k | hard 1e-4 | −0.36 / −0.34 / −2.0 / −12.7 | −0.24 / −0.23 / −0.24 / −2.0 / −15.3 / −30.6 |
+| 1.6M | hard 1e-3 | −8.98 / −9.02 / −15.9 / −71.9 | −7.51 / −7.18 / −8.00 / −16.2 / −81.8 / −100.0 |
+| 1.6M | hard 3e-4 | −2.86 / −2.80 / −9.4 / −54.4 | −2.09 / −2.09 / −2.12 / −9.7 / −64.7 / −97.4 |
+| 1.6M | hard 1e-4 | −0.44 / −0.42 / −3.3 / −22.3 | −0.28 / −0.29 / −0.28 / −3.4 / −27.9 / −59.9 |
+
+The stochastic rule at 1e-3 and at 3e-4 is unbiased in every column at every count:
+every mean within 0.01 % of Rx (or relative) of zero. D2 reads up to +0.11 % (1.6M,
+uniform), the roulette's noise lifting a high percentile. Lower counts (25k / 50k)
+follow the same pattern at a sixth / two fifths of the 1e5 values. D2 tracks the mean
+within 0.9 % of Rx, core D10 within 1.3 %. At 1e-3 the D98 loses 10 to 20 % less than
+the mean in the uniform plans and the same in the optimized ones.
+
+What the planner gets, at the 4e5 reference: optimized on the hard 1e-3 matrix, the plan
+shows a 50 Gy target mean and delivers 53.1 Gy (D98 likewise +6.2 % of Rx), the core 6.5
+% of Rx (3.2 Gy) more than shown, the body 17 % more. The core's D10 reads 24.6 to 25.1
+Gy in the plan, within TG-119's 25 Gy goal, and is 28.3 to 28.4 Gy delivered. In the
+1-10 % band it delivers 3.9 times, and in the 0.1-1 % band more than 100 times, what the
+plan shows. Against the plan optimized on the untruncated matrix (both delivered):
+target +6.2 % of Rx, core mean +4.9 %, body +7.0 %, bands +7 to +9 %. The 1e-3 plan
+therefore delivers more than intended everywhere, by about the target's overdose. Hard
+1e-4: target +0.17, core +0.15, body +0.24 %. Stochastic 1e-3: target and D98 exact, but
+core +0.64 % of Rx, body +1.0 %, 1-10 % band +3.1 % (at 1.6M: +1.6 / +2.5 / +8.3 %). The
+optimizer finds the roulette's noise in the normal tissue and trades against it.
+Stochastic 3e-4: core +0.14 (0.06), body +0.02 (0.10), 1-10 % band +0.1 (0.4) %, the
+untruncated plan within its replica spread.
+
+**4. Does the photon bias saturate? Yes, late and high.** Hard 1e-3, uniform weights,
+target mean / body in % (one replica above 1.6M):
+
+| histories / beamlet | 25k | 100k | 400k | 1.6M | 3.2M | 6.4M | 10M | 30M |
+|---|---|---|---|---|---|---|---|---|
+| TG-119, nine fields, 3 mm | −0.56 / −1.0 | −3.40 / −6.7 | −7.58 / −14.4 | −8.98 / −15.9 | −9.24 / −16.1 | −9.34 / −16.2 | | |
+| water field, target 10-16 cm, 2.5 mm | −0.38 / −0.7 | −2.43 / −4.6 | −7.78 / −16.2 (3e5) | −11.62 / −22.1 (1e6) | −12.81 / −23.1 (3e6) | | −13.19 / −23.4 | −13.34 / −23.5 |
+
+The curve is sigmoid in log N. On TG-119 it reaches half its plateau near 1.5e5, 80 % at
+4e5 and 90 % at 8e5. At hard 1e-4 the target saturates at about −0.5 % (TG-119 −0.48 /
+−0.50 % at 3.2M / 6.4M; water −0.55 / −0.54 / −0.50 % at 3e6 / 1e7 / 3e7), but the body
+keeps falling (TG-119 −3.3 / −4.3 / −4.9 % at 1.6M / 3.2M / 6.4M; water −9.2 % at 3e7).
+Unlike VHEE (about 96 % of a column above 1e-3, saturated by 3e4), a 5 mm photon beamlet
+carries a broad scatter tail. At 1e-3 its converged tail is 9 to 13 % of the target dose
+and 16 to 23 % of the body's, and it is reached only near or above realistic statistics.
+The hard matrix *shrinks* as the statistics improve (18k → 8k entries per column from
+1e5 to 1.6M at 1e-3), because lone tail hits stop clearing the threshold.
+
+**5. What each rule stores, and the noise the stochastic rule adds.** Stored entries,
+millions (thousands per column), and bytes at the stored 24 B per entry. Stochastic
+counts are the expectation (exact over the draw). Nine fields, 2865 beamlets; the
+36-beam arc (11358 beamlets) at 4e5 and 1e6:
+
+| histories / beamlet | untruncated | hard 1e-3 | hard 3e-4 | hard 1e-4 | stochastic 1e-3 | stochastic 3e-4 | stochastic 1e-4 |
+|---|---|---|---|---|---|---|---|
+| 100k | 156M (54k) 3.7 GB | 53M (18k) 1.3 GB | 109M (38k) 2.6 GB | 137M (48k) 3.3 GB | 94M (33k) 2.3 GB | 131M (46k) 3.2 GB | 147M (51k) 3.5 GB |
+| 200k | 263M (92k) 6.3 GB | 39M (14k) 0.9 GB | 143M (50k) 3.4 GB | 208M (73k) 5.0 GB | 112M (39k) 2.7 GB | 194M (68k) 4.7 GB | 234M (82k) 5.6 GB |
+| 400k | 420M (147k) 10.1 GB | 29M (10k) 0.7 GB | 142M (50k) 3.4 GB | 285M (99k) 6.8 GB | 120M (42k) 2.9 GB | 253M (88k) 6.1 GB | 345M (120k) 8.3 GB |
+| 800k | 625M (218k) 15.0 GB | 25M (9k) 0.6 GB | 120M (42k) 2.9 GB | 335M (117k) 8.0 GB | 123M (43k) 2.9 GB | 288M (100k) 6.9 GB | 458M (160k) 11.0 GB |
+| 1.6M | 859M (300k) 20.6 GB | 23M (8k) 0.6 GB | 107M (37k) 2.6 GB | 336M (117k) 8.1 GB | 125M (44k) 3.0 GB | 307M (107k) 7.4 GB | 545M (190k) 13.1 GB |
+| arc, 400k | 1668M (147k) 40.0 GB | 117M (10k) 2.8 GB | 568M (50k) 13.6 GB | 1133M (100k) 27.2 GB | 478M (42k) 11.5 GB | 1004M (88k) 24.1 GB | 1366M (120k) 32.8 GB |
+| arc, 1e6 | 2771M (244k) 66.5 GB | 97M (9k) 2.3 GB | 458M (40k) 11.0 GB | 1349M (119k) 32.4 GB | 492M (43k) 11.8 GB | 1172M (103k) 28.1 GB | 1945M (171k) 46.7 GB |
+
+At realistic statistics the hard 1e-3 matrix is a third (1e5) to a fifteenth (4e5) of
+the untruncated one, and shrinks further. Hard 1e-4 costs 2.6 (1e5) to 10 (4e5) times
+hard 1e-3, 13 to 15 times above (VHEE: 2.1 to 3.3). Stochastic 3e-4 costs 0.86 to 0.96
+times hard 1e-4, stochastic 1e-3 1.8 to 5.4 times hard 1e-3. A 6 MV arc at 4e5 is 27 GB
+at hard 1e-4: `run_dij` needs about twice that in host memory, and `run_dij_device`
+holds it on a 48 GB card only.
+
+Roulette sigma against the plan's Monte Carlo sigma, median per voxel over the local
+dose, optimized plans. Stochastic 3e-4 was optimized at 4e5 only; its other rows are the
+uniform plan, whose roulette sigma is 0.75 to 0.9 times the optimized plan's for
+stochastic 1e-3:
+
+| histories / beamlet | rule | target | NT 10-50 % | NT 1-10 % | NT 0.1-1 % |
+|---|---|---|---|---|---|
+| 100k | MC | 1.78 % | 3.43 % | 9.8 % | 18.4 % |
+| 100k | stochastic 1e-3 | 0.14 % | 0.38 % | 4.0 % | 8.1 % |
+| 100k | stochastic 3e-4 (uniform) | 0.03 % | 0.07 % | 0.72 % | 1.3 % |
+| 200k | MC | 1.50 % | 2.35 % | 7.0 % | 13.1 % |
+| 200k | stochastic 1e-3 | 0.19 % | 0.54 % | 5.9 % | 12.0 % |
+| 200k | stochastic 3e-4 (uniform) | 0.04 % | 0.10 % | 1.2 % | 2.3 % |
+| 400k | MC | 0.97 % | 1.70 % | 5.0 % | 9.5 % |
+| 400k | stochastic 1e-3 | 0.24 % | 0.68 % | 7.3 % | 15.1 % |
+| 400k | stochastic 3e-4 | 0.05 % | 0.18 % | 2.2 % | 4.9 % |
+| 800k | MC | 0.76 % | 1.30 % | 3.5 % | 6.7 % |
+| 800k | stochastic 1e-3 | 0.27 % | 0.76 % | 8.1 % | 16.7 % |
+| 800k | stochastic 3e-4 (uniform) | 0.06 % | 0.21 % | 2.6 % | 5.1 % |
+| 1.6M | MC | 0.52 % | 0.88 % | 2.4 % | 4.8 % |
+| 1.6M | stochastic 1e-3 | 0.29 % | 0.80 % | 8.5 % | 17.5 % |
+| 1.6M | stochastic 3e-4 (uniform) | 0.07 % | 0.24 % | 3.0 % | 6.0 % |
+
+Stochastic 1e-3 stays below the Monte Carlo sigma in the target and the 10-50 % band
+throughout; in quadrature it raises the target's sigma by 0.3 % (100k) to 15 % (1.6M).
+In the 1-10 % band it reaches it between 2e5 and 3e5 and is 1.5 to 3.5 times it above.
+Stochastic 3e-4 stays below the Monte Carlo sigma in every region up to 8e5 (2.2 against
+5.0 % in the 1-10 % band at 4e5) and crosses it there near 1.6M. Its noise is roughly
+sqrt(t): 3e-4 has about half the 1e-3 sigma. On the arc the roulette averages over four
+times the beamlets: stochastic 1e-3 gives 3.2 / 5.6 % in the two low bands at 4e5 (nine
+fields: 6.4 / 11.4 %).
+
+**Recommendation, for the maintainer to decide: lower the photon default. Hard 1e-3 does
+not hold at realistic statistics.** At 2e5 to 5e5 histories per 5 mm beamlet, a plan
+optimized on the hard 1e-3 matrix shows the prescription and delivers 4.7 to 6.2 % more
+to the target and 4.9 to 6.5 % of Rx more to the core. TG-119's core goal is met on
+screen and missed by 3 Gy delivered. In the 1-10 % band it delivers 2.6 to 3.9 times
+what it shows. The size of the error depends on the histories chosen. Two candidates
+cost about the same memory, 9 to 10 times hard 1e-3 at 4e5 (6 to 7 GB for nine fields,
+24 to 27 GB for the 36-beam arc):
+
+1. **Stochastic at 3e-4 (recommended).** Unbiased at every count in every region. The
+   plan optimized on it delivers the untruncated plan within the replica spread (core
+   +0.14 % of Rx at 4e5). Its roulette sigma stays below the Monte Carlo sigma in every
+   region up to about 8e5 (half of it in the 1-10 % band at 4e5). It stores 0.86 to 0.96
+   times the entries of hard 1e-4. Its costs: it changes the default *mode* for photons;
+   its noise does not fall with the histories, so it exceeds the Monte Carlo sigma in
+   the low-dose bands above about 1e6; and host and device give the same Dij only
+   statistically (section 8). The VHEE record found stochastic 3e-4 below the Monte
+   Carlo sigma in the 1-10 % band too (1.2 to 1.5 % against 3 %), so one stochastic 3e-4
+   default could serve both modalities. That is a design decision of its own:
+   `resolve_truncation` resolves only the threshold today.
+2. **Hard 1e-4, as for charged beamlets.** Deterministic, no added noise, and one
+   threshold for every modality. Target and core stay within 0.10 to 0.24 % of Rx
+   (plateau about 0.5 %) and the body within 0.4 to 2 %. But the low-dose bands still
+   read low, and more so with more histories: in the optimized plan, planned against
+   delivered, the 1-10 % band is −2.6 / −6.6 / −15 % and the 0.1-1 % band −4 / −12 / −31
+   % at 2e5 / 4e5 / 8e5. That is the same statistics-dependent bias, moved into the
+   region where NTCP and integral-dose objectives operate (AGENTS.md 2.8). It is also
+   why the VHEE answer (hard 1e-4: target under 0.1 %, body 0.4 %) does not carry over
+   unchanged.
+
+Stochastic 1e-3 is the low-memory unbiased option: 2.9 GB at 4e5, 2.1 to 2.4 times less
+than either candidate. Its price is roulette noise above the Monte Carlo sigma in the
+1-10 % band from 2e5 to 3e5, and a noise-driven shift of the optimized plan (core +0.64
+% of Rx and body +1.0 % at 4e5; +1.6 % and +2.5 % at 1.6M). Keeping hard 1e-3 as the
+default is defensible only as a memory floor that a user chooses knowingly, at a bias of
+3 to 8 % of the target dose that moves with the histories. Any change of the default
+needs, per AGENTS.md 2.8 and section 8, a DVH-endpoint test and a repeat on
+heterogeneous geometry (below).
+
+**Not measured, open.**
+
+- A heterogeneous photon plan (lung). TG-119 is water with HU noise, and section 8 warns
+  that a homogeneous phantom has been measured about twice as forgiving. A wider scatter
+  tail in lung likely makes the hard bias larger; this is unmeasured.
+- MLC-collimated beamlets (leaf penumbra and transmission), other bixel sizes on TG-119
+  (1 cm only in water), and 10 to 18 MV.
+- Stochastic 3e-4 was optimized at 4e5 only; at the other counts its entries and noise
+  are from the uniform plan, analytically. Stochastic 1e-4 is analytic only.
+- The arc was not optimized: two dense restricted matrices of 165k x 11358 did not fit
+  beside the rest. The arc's Monte Carlo sigma (one replica) was not measured.
+- A forward run of the optimized plans. The plan sigma here is from replicas of the Dij,
+  which is what the planner's dose carries.
+- The optimizer's body term ran on the voxels above 20 % of Rx in the uniform plan. At
+  most 3 of about 300k voxels outside them reached 30 to 33 Gy in some plans; this
+  shapes the plan, not the truncated-against-untruncated comparison of the same weights.
+- Why the 2026-11-25 arc's target bias is about 0.77 times this rebuild's (its body
+  matches): its setup is not recorded.
+
 ## Analytic data for the low-Z media, 2026-12-03
 
 Maintainer decision: the analytic source covers air and the ICRP tissues as well as
