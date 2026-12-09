@@ -69,6 +69,29 @@ a source of noise. Therefore:
   is fixed and the failure is reproducible.
 - Never increase history counts to make a test pass. That hides a bias behind reduced variance.
 
+**Pre-declared retries are the one sanctioned way to buy a lower false-alarm rate
+(maintainer decision 2026-12-09).** A test may be given a fixed number of attempts at
+seeds `SEED + 104729 k` (`calibrated_retry` and `run_calibrated` in `tests/conftest.py`);
+it fails only if every attempt fails, and every retry is reported as a
+`StatisticalRetryWarning` naming the test, the seed and the p-value. This is not seed
+shopping, and it holds only under all of these:
+
+- the seeds and the number of attempts are fixed in the code before any result is seen;
+  a retry runs only after a failure, so a first-attempt pass is one run;
+- the per-run false-alarm rate is *measured* (a joint seed scan of at least 100 seeds, or
+  a resampling of measured batches), recorded in the test's docstring, and is what the
+  attempts are computed from, never the nominal alpha;
+- the attempts are independent runs of a calibrated statistic: the effective rate
+  `rate ** attempts` means nothing for a statistic whose null is wrong (one that fails
+  "too often" because it ignores correlations or skew is fixed, not retried);
+- it pays in power: a detection probability `P` per run becomes about `P ** attempts`, so
+  a retried test needs a per-run power near 1 for the bias it exists to catch, measured
+  and recorded with the rate.
+
+Never retry a test that fails reproducibly, or one whose failures were not shown to match
+its measured null rate: that hides a bias exactly as more histories would. A suite whose
+log shows retries often is a signal to investigate, not to raise the count.
+
 Every Monte Carlo test needs an uncertainty estimate. Dose **and** dose-squared are scored per
 batch so that sigma is always available. This is required infrastructure, not an optimization.
 
@@ -263,6 +286,15 @@ systematic effects. The detection floor scales as 1/sqrt(n_voxels).
 
 This ordering was established empirically, not assumed. Do not reorder it without rerunning
 `test_oracle_power.py`.
+
+**The voxel oracles assume independent voxels.** Neighbouring voxels share histories; on
+a small grid with few voxels that correlation alone takes the batched chi-squared from
+1 % to 2.5 % false alarms, and sparse, zero-inflated voxels make it worse
+(docs/decisions.md, "The bath's grid faces, Warp against the reference"). There, compare
+blocks of voxels with their batch covariance (`assert_hotelling_consistent_batched`,
+one independent run per batch, more batches than blocks), and measure the test's
+false-alarm rate before trusting it. Pre-declared retries (section 2.4) come after that
+measurement, never instead of it.
 
 ---
 
@@ -652,24 +684,6 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `test_positron_tables.py` check a substep from the table top against the host loss in
   every material, and `tests/integration/test_entrance_dose_warp.py` checks the
   entrance layers against the restricted collision loss and the reference.
-- **The bath comparison's chi-squared fails without a physics difference; its
-  `bath-electrons` case stays a strict xfail until the maintainer picks a test design.**
-  The suspected Warp/reference difference on the grid faces next to a transported air
-  gap is not there (measured 2026-12-08, docs/decisions.md, "The bath's grid faces,
-  Warp against the reference"): at 2.4e7 reference and 8e8 Warp histories, 10 MeV
-  electrons through the 4 cm grid in its 10 cm water `AirGap`, every face group agrees
-  within 0.1 % (upstream face 1.0000 +- 0.0001, downstream 1.0006 +- 0.0003, lateral
-  1.0000 +- 0.0002, interior 0.9998 +- 0.0003), single voxels within 0.4 % at 0.1 to
-  0.2 % resolution, and the same holds with the grid in vacuum and in a
-  voxelized water box, at 6 and 20 MeV, at substep fraction 0.05, `max_substep` 0.2 cm
-  and ECUT 0.5 MeV, for the photon and the beside cases, on Warp CPU and CUDA. The
-  earlier "+4.5 % and -3 %" was noise at 6400 reference histories. What fails is the
-  test statistic: resampled from measured batches, the shipped design (1600 / 16000
-  histories, eight batches) fails 3.6 % of null realizations at alpha 0.01, because
-  the oracle treats correlated neighbouring voxels as independent and the reference's
-  sparse voxels are zero-inflated (88 % of histories deposit nothing in one), and it
-  has no power at all for a 1 to 4.5 % face bias. Do not "fix" it with histories,
-  batches or alpha (section 2.4); a block design is proposed in that record.
 - **The Warp kernel's substep loss is `E(R(e)) - E(R(e) - rho s)`, both ends through the
   inverse-range table.** Its two range tables sit on different grids; `e - E(R(e) - rho s)`
   carried their round-trip error (~1e-6 MeV) into every substep and, with the clamp

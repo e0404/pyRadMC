@@ -18,6 +18,21 @@ RNG fix below changes every Warp result bit-wise, statistically unchanged.
 
 ### Added
 
+- **Pre-declared retries for calibrated statistical tests, and a block Hotelling
+  oracle (tests only; no dose moves).** `tests/conftest.py` gains `calibrated_retry`,
+  `run_calibrated` and `RetryPlan`: a test whose per-run false-alarm rate was measured
+  gets a fixed number of attempts at seeds `SEED + 104729 k` declared in advance, fails
+  only if all fail, and reports every retry as a `StatisticalRetryWarning` (maintainer
+  decision 2026-12-09; rules in AGENTS.md 2.4, which sanctions it as the one way to buy
+  a lower false-alarm rate). And `hotelling_unequal_covariance` /
+  `assert_hotelling_consistent_batched`, a two-sample Hotelling T^2 on batch samples
+  with the Krishnamoorthy-Yu F law, for quantities that share histories. The Warp
+  against reference comparison of the bath's electron field now compares eight voxel
+  blocks with it over 64 independent batches a side and is no longer an xfail:
+  measured per-run false-alarm rate 1.13 % (420-seed scan and resampling), four
+  attempts (1.6e-8), per-run power 96 % for +2 % on the upstream layer, 71 % for +1 %
+  everywhere; +24 s in the fast tier (docs/decisions.md, "Calibrated retries, and the
+  bath compared by blocks").
 - **The air gap transported with full physics: `air_gap="transport"`.** With an
   `AirGap`, photons, electrons and positrons are transported through the air box with
   the voxels' physics, in a homogeneous medium that is never voxelized: a particle

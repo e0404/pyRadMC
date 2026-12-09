@@ -83,6 +83,18 @@ The branch model is `AGENTS.md` section 9. The short version:
 4. Writing a sampling routine inside `backends/` instead of `physics/`.
 5. Hardcoding a cross-section instead of going through `CrossSectionSource`.
 
+## Retrying a statistical test
+
+A statistical test may retry, but only by the one sanctioned mechanism
+(`calibrated_retry` in `tests/conftest.py`, `AGENTS.md` 2.4): a fixed number of attempts
+at seeds declared in the code, the number computed from the test's *measured* per-run
+false-alarm rate (a seed scan or a resampling, recorded in its docstring), every retry
+reported as a `StatisticalRetryWarning`. Use it only for a test whose statistic is
+calibrated and whose failures match its measured rate, and state the power it keeps: a
+detection probability `P` per run becomes `P ** attempts`. Never use it to pass a test
+that fails reproducibly, never pick or change the seeds after seeing a result, and never
+apply it to a test nobody has calibrated. If a suite shows retries often, investigate.
+
 ## Ask, don't guess
 
 Open an issue before writing code when a change would:

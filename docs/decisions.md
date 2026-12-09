@@ -2180,8 +2180,9 @@ together, to measure its false-alarm rate:
   under investigation (AGENTS.md section 8).
   *Investigated 2026-12-08: there is no face difference.* At 2.4e7 reference
   histories the face groups agree within 0.1 %, and the failures are the test
-  statistic's ("The bath's grid faces, Warp against the reference", below); the xfail
-  stays, with its reason restated.
+  statistic's ("The bath's grid faces, Warp against the reference", below).
+  *2026-12-09:* the xfail is replaced by a calibrated block comparison with
+  pre-declared retries ("Calibrated retries, and the bath compared by blocks").
 - *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
   **not changed; more statistics expose a real difference.** At the shipped six
   replicates of 1500 histories the p-values are far from uniform on both trees (median
@@ -2442,8 +2443,75 @@ Nel and van der Merwe test of Krishnamoorthy and Yu, Stat. Probab. Lett. 66 (200
 161) would calibrate it; not tried. Since Warp costs nothing here, a one-sample
 variant against a high-statistics Warp mean is the other option. Summing the voxels
 into the twelve symmetry classes or 27 face groups under the shipped normal
-approximation does not help (4 % at 0.01). The `bath-electrons` xfail stays strict until the maintainer
-chooses; its reason now states the above.
+approximation does not help (4 % at 0.01). The maintainer chose the block design
+(next section), which replaced the xfail.
+
+## Calibrated retries, and the bath compared by blocks, 2026-12-09
+
+Two maintainer decisions of 2026-12-09.
+
+**A statistical test whose false-alarm rate is measured may retry, pre-declared.**
+The maintainer's proposal: rather than buying a lower false-alarm rate with more
+statistics per run, give a calibrated test a fixed number of attempts at seeds fixed in
+advance; it fails only if every attempt fails, so for independent attempts its rate is
+the measured per-run rate to the power of the attempts, aiming at about 1e-6.
+Implemented in `tests/conftest.py`: `RetryPlan` (seeds `SEED + 104729 k`, the stride of
+every seed scan in this record; the attempts from a measured per-run rate and a target,
+or a retry count), `run_calibrated` (a retry only after a failure; each retried failure a
+`StatisticalRetryWarning` naming the test, the seed and the statistic and p-value, shown
+in pytest's warnings summary despite `filterwarnings = error`; a final failure lists
+every attempt) and the decorator `calibrated_retry` (the test takes `attempt_seed`, is
+marked `calibrated_retry`, carries its plan). The rules, and why this is not seed
+shopping, are AGENTS.md 2.4. The cost is power: a detection probability `P` per run
+becomes `P ** attempts`. Pinned in `tests/unit/test_calibrated_retry.py` with a fake
+check of known failure probability: 20 000 plans of three attempts at 0.3 fail at
+`0.3 ** 3`, the seeds are the declared ones, a retry warns with seed and p-value, a
+first pass is one call, a final failure lists every attempt. Applied to one test only;
+a survey of the others is shelved (the maintainer looks at a test when it fails).
+
+**The bath's electron field is compared by blocks** (the design proposed in the
+previous section). `test_bath_electrons_match_the_reference_by_blocks` replaces the
+`bath-electrons` case of the voxel comparison and its strict xfail; the other three
+cases are unchanged. Each side is 64 independent runs of one batch (reference 200
+histories, Warp 2000; batch b of an attempt at seed s runs at s + 7919 b); each batch
+gives eight block sums (per layer, the inner 2 x 2 and the outer ring), compared by the
+two-sample Hotelling T^2 with the batch covariances and the Krishnamoorthy-Yu F law
+(`hotelling_unequal_covariance`, `assert_hotelling_consistent_batched`), alpha 0.01. On
+Gaussian batches with covariances unequal by a factor ten the oracle holds its nominal
+rate (pinned, 4000 trials).
+
+Calibration on this test, alpha 0.01:
+
+| measurement | trials | fail at 0.01 | fail at 0.05 | KS p |
+|---|---|---|---|---|
+| joint seed scan, `SEED + 104729 k`, k = 0 to 419, Warp CUDA | 420 | 4 (0.95 %, 0.26 to 2.4 %) | 8.6 % | 0.55 |
+| resampled measured batches (previous section's data) | 375 | 1.33 % | 6.9 % | 0.02 |
+| 32 batches a side, resampled, for comparison | 750 | 1.07 % | 5.7 % | 0.21 |
+
+Pooled at 64 batches, 9 of 795: a per-run rate of 1.13 %, nominal within its
+uncertainty (the voxel design: 3.6 %). The rate below 0.05 runs somewhat high (8.6 %
+and 6.9 %); the test runs at 0.01. Warp CPU on the scan's first 60 seeds gives the
+CUDA p-values within 0.008 (no failures on either). At the fixed seeds the first
+attempt passes on both targets (p 0.65); the other three attempt seeds give 0.26,
+0.58 and 0.46 on CUDA.
+
+Power per attempt, each bias put into the Warp arm of the 420 scan realizations:
++2 % on the upstream layer 96 %, +1 % everywhere 71 %, +4.5 % on one block 99 % (the
+z1 outer ring, the z0 inner block) but 15 % on the downstream outer ring, the noisiest
+block. Thirty-two batches of the same histories gave 55 %, 22 % and 66 % (resampled):
+the batch count, through the covariance estimate, matters as much as the histories.
+
+Retries: 1.13 % and a target of 1e-6 give four attempts, 1.6e-8 effective (three
+would give 1.4e-6); four still meet 1e-6 at a per-run rate of 3.2 %, above the scan's
+upper bound. With them the power is 87 % (+2 % upstream), 26 % (+1 % everywhere) and
+94 to 95 % (+4.5 % on a high-dose block). A uniform 1 % bias is therefore not something
+this test is there to catch; the voxelized-bath and validation comparisons see the
+field's scale.
+
+Cost: the reference arm (12 800 histories) is computed once per attempt seed and
+shared by the CPU and CUDA parameters. The test takes 33.5 s for both targets (32.7 s
+CPU, 0.9 s CUDA) against 10.0 s for the two xfailed voxel cases it replaces: +24 s in
+the fast tier, while the first attempt passes. A retry would add a full attempt.
 
 ## Queue capacity from the run's energy, 2026-12-04
 
