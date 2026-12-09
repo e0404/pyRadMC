@@ -17,7 +17,9 @@ energy left in the air is escaped. Oracles:
   grid, which the analytic crossing cannot return;
 - a photon beam that misses the grid deposits nothing in it under the analytic
   crossing, and the scatter of the medium around it under transport;
-- reference against Warp, CPU and CUDA, by the batched chi-squared.
+- reference against Warp, CPU and CUDA, by the batched chi-squared; the bath's
+  electron field by blocks of voxels and the unequal-covariance Hotelling T^2, a
+  calibrated test with pre-declared retries (AGENTS.md section 2.4).
 
 The comparison against Fermi-Eyges, where the analytic crossing is valid, is in
 ``tests/integration/test_air_gap_fermi_eyges.py``.
@@ -43,7 +45,12 @@ from pyradmc.geometry.source import ParallelBeamSource, PencilBeamSource, Primar
 from pyradmc.physics_options import PhysicsOptions
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
-from tests.conftest import SEED, assert_chi2_consistent_batched
+from tests.conftest import (
+    SEED,
+    assert_chi2_consistent_batched,
+    assert_hotelling_consistent_batched,
+    calibrated_retry,
+)
 
 ANALYTIC = PhysicsOptions(air_gap="analytic")
 TRANSPORT = PhysicsOptions(air_gap="transport")
@@ -256,27 +263,54 @@ CASES = {
     "bath-beside": (_small, BATH, BESIDE["electron"], "electron"),
 }
 
-# The bath-electrons comparison is pinned as a strict xfail (maintainer decision
-# 2026-12-08); the physics agrees and the test statistic is what fails, pending the
-# maintainer's choice of a design (AGENTS.md section 8; docs/decisions.md, "The
-# bath's grid faces, Warp against the reference").
-BATH_ELECTRONS_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the test statistic, not the physics: at 2.4e7 reference and 8e8 Warp "
-        "histories every grid-face group agrees within 0.1 % and single voxels within "
-        "0.4 %, with or without the bath; resampled from measured batches, this design "
-        "fails 3.6 % of null realizations at alpha 0.01 (correlated neighbouring "
-        "voxels counted as independent, zero-inflated sparse reference voxels whose "
-        "batch sigma falls with their mean) and cannot see a 1 to 4.5 % face bias; "
-        "its fixed seed is one of those realizations (p 7.5e-4). A block design "
-        "awaits the maintainer."
-    ),
-)
-REFERENCE_CASES = [
-    pytest.param(case, marks=BATH_ELECTRONS_XFAIL) if case == "bath-electrons" else case
-    for case in sorted(CASES)
-]
+# The bath-electrons field is compared by blocks, not voxels (maintainer decision
+# 2026-12-09; docs/decisions.md, "The bath's grid faces, Warp against the
+# reference"): the per-voxel chi-squared counts correlated voxels as independent and
+# fails 3.6 % of null realizations here.
+REFERENCE_CASES = sorted(case for case in CASES if case != "bath-electrons")
+
+# Each side of the block comparison: BLOCK_BATCHES independent runs (one batch
+# each), batch b of an attempt at seed s run at seed s + BATCH_SEED_STRIDE * b (a
+# prime, coprime to the attempts' stride, so no two batches of any attempt share a
+# seed).
+BLOCK_BATCHES = 64
+BLOCK_REF_HISTORIES = 200
+BLOCK_WARP_HISTORIES = 2_000
+BATCH_SEED_STRIDE = 7_919
+# The reference arm does not depend on the Warp target: one per attempt seed serves
+# the CPU and the CUDA parameter alike.
+_REFERENCE_BLOCKS: dict[int, np.ndarray] = {}
+
+
+def bath_blocks(dose: np.ndarray) -> np.ndarray:
+    """The eight blocks of the 4 cm grid: per layer, the inner 2 x 2 and the outer ring."""
+    ring = np.ones((4, 4), dtype=bool)
+    ring[1:3, 1:3] = False
+    return np.array([[dose[:, :, z][~ring].sum(), dose[:, :, z][ring].sum()] for z in range(4)])
+
+
+def batch_blocks(engine, seed: int, n_histories: int) -> np.ndarray:
+    """``(BLOCK_BATCHES, 8)`` block sums of the bath's electron field, one row per batch."""
+    source, kind = BATH_SOURCES["electrons"]
+    rows = []
+    for b in range(BLOCK_BATCHES):
+        run = engine.run(
+            source,
+            n_histories=n_histories,
+            n_batches=1,
+            seed=seed + BATCH_SEED_STRIDE * b,
+            primary_kind=kind,
+            physics=TRANSPORT,
+        )
+        rows.append(bath_blocks(run.dose).ravel())
+    return np.array(rows)
+
+
+def reference_blocks(seed: int) -> np.ndarray:
+    """The reference arm of the block comparison at one attempt seed, computed once."""
+    if seed not in _REFERENCE_BLOCKS:
+        _REFERENCE_BLOCKS[seed] = batch_blocks(_ref(_small(), BATH), seed, BLOCK_REF_HISTORIES)
+    return _REFERENCE_BLOCKS[seed]
 
 
 @pytest.mark.warp
@@ -338,6 +372,38 @@ class TestWarp:
             warp.n_batches,
             mask=mask,
         )
+
+    @calibrated_retry(per_run_rate=0.0113, target_rate=1e-6)
+    def test_bath_electrons_match_the_reference_by_blocks(
+        self, device: str, attempt_seed: int
+    ) -> None:
+        """The bath's electron field, by eight blocks and the unequal-covariance T^2.
+
+        Broad 10 MeV electrons cross the bath, the 4 cm grid and range out in the
+        bath behind it, so every block of the grid borders the transported bath. Each
+        side is 64 independent batches (reference 200 histories each, Warp 2000);
+        each batch gives the sums over the eight blocks (per layer, the inner 2 x 2
+        and the outer ring), and the two samples are compared by the Hotelling T^2
+        with the Krishnamoorthy-Yu F law (``hotelling_unequal_covariance``).
+
+        Calibration, measured 2026-12-09 at alpha 0.01: a joint seed scan of this
+        test at seeds ``SEED + 104729 k``, k = 0 to 419, failed 4 of 420 (0.95 %,
+        95 % interval 0.26 to 2.4 %; KS p 0.55); 375 resampled trials of measured
+        batches failed 1.33 %; pooled, 9 of 795 = 1.13 %, the ``per_run_rate``.
+        Power per attempt on the scan's realizations, the bias put into the Warp
+        arm: +2 % on the upstream layer 96 %, +1 % everywhere 71 %, +4.5 % on one
+        block 99 % (z1 ring, z0 inner), 15 % on the noisy downstream ring.
+
+        Retries (AGENTS.md section 2.4): 1.13 % and a target of 1e-6 give four
+        attempts (1.6e-8; 1e-6 is still met at a per-run rate of 3.2 %), at seeds
+        ``SEED + 104729 k``, k = 0 to 3, fixed in advance; each retry is reported as
+        a ``StatisticalRetryWarning``. With them the power is 87 %, 26 % and 94 to
+        95 % for the biases above. The reference arm (12 800 histories) is computed
+        once per attempt seed and shared by the two Warp targets.
+        """
+        reference = reference_blocks(attempt_seed)
+        warp = batch_blocks(_warp(device, _small(), BATH), attempt_seed, BLOCK_WARP_HISTORIES)
+        assert_hotelling_consistent_batched(reference, warp)
 
     @pytest.mark.parametrize("beam", sorted(BATH_SOURCES))
     def test_the_bath_is_the_voxels(self, device: str, beam: str) -> None:
