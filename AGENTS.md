@@ -530,9 +530,14 @@ These outlive the work that produced them. Each is a live constraint, not histor
     loses 1.1 to 2.1 % of the prescription in the target at 100 to 250 MeV and 3 to 5 %
     of the integral dose at 1e-3, and under 0.1 % / about 0.4 % at 1e-4, for 2.1 to 3.3
     times the entries. The same study found 5 mm 6 MV beamlets at 1e6 histories losing
-    8 to 12 % of the target dose at 1e-3, far beyond the TG-119 numbers above; the photon
-    default is unchanged until that is re-measured on a clinical photon plan at
-    realistic histories per beamlet (an open task, not a decision).
+    8 to 12 % of the target dose at 1e-3, far beyond the TG-119 numbers above.
+    Re-measured on a clinical photon plan (docs/decisions.md, "Photon Dij truncation on
+    a clinical plan", 2026-12-09): both are one curve read at different histories. At realistic
+    statistics, 1e5 to 5e5 histories per 5 mm beamlet on a 3 mm grid, hard 1e-3 removes
+    3 to 8 % of the TG-119 target dose, rising to a plateau near 9 % above 1e6. A plan
+    optimized on it delivers 5 to 6 % more to the target than it shows. The photon
+    default is unchanged pending the maintainer's decision on that record (open, not a
+    decision).
 
   Neither mode is recommended here: the choice trades a measured bias against a
   measured noise, and is the planner's and the maintainer's. These details bind the
