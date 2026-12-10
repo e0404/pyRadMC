@@ -689,7 +689,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   step-invariance tests (`tests/unit/test_gs_step_invariance.py`,
   `tests/validation/test_gs_vhee_step_invariance.py`), the device-against-host tail test
   (`tests/physics/test_warp_gs_sampler_vhee.py`) and the clinical bit-identity check of
-  that record. Open, a maintainer decision: the legacy composition nodes below
+  that record. Open, a maintainer decision (see
+  [Clinical-screening GS nodes, 2026-12-10](docs/decisions.md#clinical-screening-gs-nodes-2026-12-10-awaiting-the-maintainers-decision)):
+  the legacy composition nodes below
   `Lambda` 300 lose the single-scattering tail at clinical screening as well (raw first
   moment 0.69 to 1.12 of exact, node by node; median scaled deflection 10 % to 25 % off),
   and every legacy node's widest bin is an atom (`1 - <P_2>` 5 % and `1 - <P_10>` 20 %

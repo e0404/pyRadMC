@@ -3885,3 +3885,468 @@ peak to the matrix itself, but it is exactly the copy this route exists to avoid
 pins the shrunk run against other groupings and chunk sizes, hard and stochastic, on CPU
 and CUDA (two batch lanes included), and the early raise; the plan's arithmetic is pinned
 in `tests/unit/test_dij_device_output_plan.py`. `run_dij` is unchanged.
+
+## Clinical-screening GS nodes, 2026-12-10 (awaiting the maintainer's decision)
+
+**Measurement only. Shipped physics, defaults, tolerances and GS cache version 2
+are unchanged.** This study starts at `c2d83d1` on `vhee-clinical-gs`.
+Experimental constructors and raw results are in the ignored
+`local_clinical_gs/` directory of its worktree. Every process pins `PYTHONPATH`
+to that worktree; each arm has its own GS cache. The reference transport loop,
+production sampler and Warp kernels are untouched.
+
+**Variants.** S is shipped. A uses the existing planar construction, including its
+widest-bin law, for previously legacy composition nodes with `Lambda < 300`
+and `theta2 <= 0.03` (the input strength `2 Lambda G1`). B keeps the legacy bin means exactly and fits the existing
+truncated-Rutherford widest-bin law to that construction's own normalized bin
+mean and lower edge, capped at 180 degrees. A+B applies A and then B to the
+remaining legacy nodes. Already-planar VHEE nodes are unchanged in every arm.
+A includes the tail law on the nodes it replaces: separating that law from the
+planar construction would reproduce the previously measured defect.
+A cache audit over 5184 shared nodes verifies B's body bins are bit-identical
+to S and A's rows outside its criterion are unchanged.
+Beyond A's angular boundary, composition remains the legacy Monte Carlo build
+below Lambda 300 and the legacy Legendre series above it.
+
+**Planar validity.** This is a conservative construction criterion, not an energy
+switch. The leading raw first-moment curvature error is `theta2 / 4`, at most
+0.75% at the chosen boundary. Against the converged spherical GS series with
+60-digit closed-form Legendre moments, at theta2 0.03 the largest normalized
+median / p90 / p99 errors are 0.377 / 0.119 / 0.474%; at 0.1 they are
+0.999 / 0.191 / 1.628%. The comparison scans water and cortical bone at
+0.2, 0.5, 1, 2, 6, 20 and 30 MeV and theta2 0.003, 0.01, 0.03, 0.1, 0.3 and 1.
+These bounds describe the continuous construction, before 512-bin discretization.
+The boundary was selected before the main dose measurements. All composition
+strengths below 300 qualify above approximately 2.55 MeV in water, 2.55 in lung,
+3.12 in cortical bone and 2.35 in adipose; at 1 MeV only Lambda below
+75.9 / 76.1 / 55.2 / 86.2 qualifies, respectively. Actual interpolation keys
+straddle these energy equivalents.
+
+**Table accuracy.** The scan covers all 3248 keys with
+`ix = -72..-44`, `iy = -111..0`, `eta = exp(ix/4)`,
+`theta2 = exp(iy/4)`: the bracketing screening columns for 1–30 MeV in water,
+lung, cortical bone and adipose, and strengths up to theta2 1. Of these, 1236 have
+Lambda at least 1. Their percentile oracle is explicit spherical composition
+below Lambda 300 (four fixed seeds, 12500 histories each), and a converged
+closed-form spherical series above it. A separate 120-case material/energy
+scan uses 1, 2, 6, 12, 20 and 30 MeV and Lambda 1, 10, 100, 299 and 520.
+The raw legacy first moment on the actually shipped legacy nodes is
+0.6733–1.1741 of exact. A's raw planar moment on selected nodes is
+1.000008–1.004435 of exact; normalization removes that mean error.
+Before normalization, the legacy P2/P10 deficit ratios span
+0.7171-1.2029 / 0.8719-1.2169; on the nodes A replaces, planar ratios span
+1.000007-1.003926 / 1.000007-1.001828. B inherits the legacy raw construction.
+The normalized higher moments below include the sampled widest-bin law.
+All four arms' numerically integrated sampler first moments on the Lambda-at-least-1 scan agree with
+the exact anchor within 6.1e-8 relative (numerical tail quadrature).
+
+Across each arm's entire Lambda-at-least-1 scan, the raw deficit-ratio ranges
+(including the nodes deliberately left legacy) are:
+
+| Arm | Raw P1 ratio | Raw P2 ratio | Raw P10 ratio |
+|---|---|---|---|
+| S / B | 0.67329-1.17405 | 0.71711-1.20294 | 0.87193-1.21687 |
+| A / A+B | 0.94067-1.12963 | 0.96812-1.07357 | 0.98217-1.01504 |
+
+S/B's low P1/P2/P10 key is (-69,-33); their high P1/P2 key is (-60,-27)
+and high P10 key is (-70,-53). A/A+B's low P1/P2/P10 keys are
+(-46,-9) / (-44,-7) / (-51,-13), and their high keys are
+(-52,-14) / (-52,-14) / (-51,-14). These A/A+B extremes remain legacy.
+
+Worst-node errors below are percentages; percentile errors carry the explicit
+oracle's seed SEM where applicable. These are maxima selected from a scan,
+not unbiased estimates of a typical error.
+
+| Arm | Median error | p90 error | p99 error | Worst error in 1−P2 | Worst error in 1−P10 |
+|---|---:|---:|---:|---:|---:|
+| S | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +8.90 | +34.46 |
+| A | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | +5.60 | +8.72 |
+| B | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +7.03 | +28.60 |
+| A+B | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | −4.81 | −8.59 |
+
+The S/B percentile worst keys are (-69,-33), (-67,-45), (-68,-29):
+eta 3.224e-8 / 5.316e-8 / 4.140e-8, Lambda 124.66 / 3.884 / 268.03.
+A/A+B's median and p90 worst key is (-52,-14), eta 2.260e-6,
+theta2 0.030197, Lambda 278.33, just beyond the conservative planar boundary;
+their p99 worst key is (-46,-14), Lambda 70.97. These remain legacy composition
+nodes. B cannot repair their normalized core: it preserves every body bin.
+The higher-moment worst keys for S are (-46,-31) / (-58,-42); for A,
+(-70,-30) for both; for B, (-56,-32) / (-67,-45); and for A+B,
+(-49,-14) / (-52,-14). The first-moment anchor alone never certified the shape.
+
+**Rare-scatter qualification.** In the remaining 2012 keys with Lambda below 1,
+relative percentile errors are undefined at the ballistic atom. S and B have
+472 zero-mean rows, whose largest omitted first moment is 4.87e-10 absolute.
+A and A+B remove those zero rows, with first-moment error at most 2.16e-12
+absolute, but do not make the fixed-bin representation exact: at key (-44,-111)
+their relative error in 1−P10 is +62.6%, an absolute 9.40e-12.
+When the widest bin's lower edge is zero, the existing fitted law returns
+`t = 0`; A+B is therefore not a uniform-percent-accuracy angular sampler at
+arbitrarily small Lambda. The node scan does not cover theta2 above 1; the dose
+runs and validation gates use their complete reachable grids.
+
+**Step-length invariance.** Constant energy, water and bone at 6 and 20 MeV,
+total Lambda 1000, divided into 1, 4, 10 or 100 steps; actual four-node
+bilinear rows and the production sampling formula, spherical rotations.
+Eight independent samples of 12500 histories per arm; the truth independently
+composes 1000 single scatters per history. For 100 steps the median / p90 / p99
+relative errors are:
+
+| Medium, energy | S | A | B | A+B |
+|---|---|---|---|---|
+| water, 6 MeV | +8.0 / +40.1 / −21.1% | −0.7 / +0.0 / −0.9% | −0.1 / +3.3 / +6.6% | same as A |
+| water, 20 MeV | +8.9 / +76.6 / −4.3% | −0.7 / −0.0 / −1.1% | −1.3 / −0.3 / +0.6% | same as A |
+| bone, 6 MeV | −1.3 / +41.5 / −19.8% | −0.7 / +0.1 / −0.9% | −8.4 / −2.9 / +8.9% | same as A |
+| bone, 20 MeV | +13.3 / +66.9 / −8.2% | −0.7 / −0.0 / −1.1% | +3.1 / +4.5 / +5.0% | same as A |
+
+Across the displayed step comparisons, one-standard-error uncertainties in
+the median / p90 / p99 errors range over 0.69–0.86 / 0.72–1.72 /
+2.25–4.56 percentage points, including both sampled arms.
+
+For the single long step, a deterministic comparison with the converged spherical
+CDF gives a p99 error of −5.21 to −5.51% in all four cases; adding a
+widest-bin tail does not move this body-bin quantile. The empirical p99
+averaged over the eight small batches instead read about +7%: an atom-boundary
+effect, not the distribution's exact quantile. A separate 100-seed scan at
+20 MeV water confirms that finite-batch quantile bias. The many-step
+quantiles above have continuous distributions after azimuthal composition.
+This test isolates angular composition, not the spatial hinge or interface
+handling. Exact Legendre moment propagation separately checks the composed law.
+Across all four cases and all 1/4/10/100-step choices, the largest absolute
+P2/P10 deficit errors are S 7.10/27.29%, A 4.34/1.40%, B 6.13/18.21%,
+and A+B 0.87/0.53%. For the single long step, B and A+B improve P2 to
+0.052-0.348% and P10 to -0.018 to +0.056%; their unchanged body-bin p99
+above shows why a few accurate moments are not a complete shape certificate.
+
+**Dose setup and statistics.** EPICS tabulated data compiled through 30 MeV,
+full auto physics, default ECUT/PCUT, no field or exterior air. Voxels are 2.5 mm
+in a 12×12×20 cm phantom. Electron beams are parallel, uniform 4×4 cm fields,
+at 6, 12 and 20 MeV. The slab replaces water by cortical bone at z=1–1.5 cm and
+lung at z=2–4 cm (density 0.26); the remainder is water. The photon case is the
+Ali–Rogers Varian 6 MV spectrum, 4×4 cm at the surface, point source 100 cm
+upstream, in water. Electron output remains uncertified research output.
+
+Each arm uses 16 fixed seeds `20261210 + 104729*k`, k=0..15, paired within a
+backend and across variants/fractions. CUDA uses 2e6 electron or 1e7 photon
+histories per seed; reference uses 1000 per seed. Every run scores ten batches.
+Uncertainties here come from the independent seed replicates, preserving all
+spatial and paired-arm covariance; voxel sigmas are never summed in quadrature.
+Zero displayed uncertainty, particularly in the sparse reference photon arm,
+can mean no changed history was observed; it is not evidence of exact agreement.
+Nonlinear endpoint errors use 4000 paired seed-bootstrap replicates, fixed
+bootstrap seed 20261211. There is no cross-target equality assertion, seed
+selection, statistical retry or tolerance change in this study.
+
+PDD averages the central 2×2 cm. R50 is a descending linear crossing; Rp is
+the steepest-gradient tangent's intersection with the mean distal background
+in the last 2 cm. The surface score is the first 2.5 mm layer, not a z=0 skin
+dose. Penumbra is the mean left/right 80–20% width, averaged over 5 mm of
+depth at 1.5 / 3 / 5 cm for 6 / 12 / 20 MeV electrons, and 5 cm for photons;
+the lateral profile averages the central 2 cm in y. Sub-voxel changes are
+changes of these interpolation estimators, not claims of sub-voxel spatial
+accuracy. The 0.02 arm is a finer-step comparison; this study does not establish
+that it is converged.
+
+![Paired clinical GS dose changes](assets/clinical_gs_20261210.png)
+
+**CUDA PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.047 ± 0.011 | -0.098 ± 0.006 | -0.088 ± 0.006 |
+| water, 6 MeV e | 0.02 | -0.112 ± 0.006 | -0.605 ± 0.009 | -0.641 ± 0.009 |
+| water, 12 MeV e | 0.20 | +0.049 ± 0.025 | +0.245 ± 0.004 | +0.250 ± 0.004 |
+| water, 12 MeV e | 0.02 | +0.127 ± 0.029 | +0.456 ± 0.011 | +0.556 ± 0.027 |
+| water, 20 MeV e | 0.20 | -0.053 ± 0.022 | +0.398 ± 0.012 | +0.413 ± 0.017 |
+| water, 20 MeV e | 0.02 | +0.113 ± 0.035 | +0.743 ± 0.014 | +0.796 ± 0.026 |
+| slab, 6 MeV e | 0.20 | -0.038 ± 0.008 | -0.109 ± 0.005 | -0.099 ± 0.007 |
+| slab, 6 MeV e | 0.02 | -0.112 ± 0.005 | -0.661 ± 0.008 | -0.705 ± 0.010 |
+| slab, 12 MeV e | 0.20 | +0.059 ± 0.023 | -0.420 ± 0.008 | -0.407 ± 0.009 |
+| slab, 12 MeV e | 0.02 | +0.093 ± 0.026 | -0.697 ± 0.011 | -0.734 ± 0.012 |
+| slab, 20 MeV e | 0.20 | +0.075 ± 0.033 | +0.359 ± 0.005 | +0.383 ± 0.011 |
+| slab, 20 MeV e | 0.02 | +0.103 ± 0.022 | +0.646 ± 0.009 | +0.681 ± 0.015 |
+| water, 6 MV photons | 0.20 | -0.043 ± 0.011 | -0.017 ± 0.008 | +0.050 ± 0.008 |
+| water, 6 MV photons | 0.02 | -0.050 ± 0.015 | -0.034 ± 0.013 | -0.076 ± 0.018 |
+
+**REF PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.160 ± 0.523 | -0.132 ± 0.185 | -0.202 ± 0.244 |
+| water, 6 MeV e | 0.02 | +0.391 ± 0.458 | -0.725 ± 0.493 | -0.315 ± 0.599 |
+| water, 12 MeV e | 0.20 | +1.424 ± 1.124 | +0.246 ± 0.226 | +0.520 ± 0.220 |
+| water, 12 MeV e | 0.02 | -1.711 ± 2.027 | -0.612 ± 0.585 | -1.282 ± 1.989 |
+| water, 20 MeV e | 0.20 | -1.036 ± 1.149 | +0.301 ± 0.494 | -1.353 ± 1.301 |
+| water, 20 MeV e | 0.02 | -2.565 ± 1.330 | +0.775 ± 0.575 | +1.137 ± 1.206 |
+| slab, 6 MeV e | 0.20 | +0.080 ± 0.360 | -0.331 ± 0.192 | -0.341 ± 0.216 |
+| slab, 6 MeV e | 0.02 | +0.002 ± 0.545 | -0.768 ± 0.605 | -0.544 ± 0.825 |
+| slab, 12 MeV e | 0.20 | -0.908 ± 1.029 | -0.189 ± 0.414 | +0.188 ± 0.541 |
+| slab, 12 MeV e | 0.02 | +0.447 ± 1.215 | -0.576 ± 0.438 | -0.411 ± 0.517 |
+| slab, 20 MeV e | 0.20 | -0.745 ± 1.006 | +0.538 ± 0.402 | +0.405 ± 0.537 |
+| slab, 20 MeV e | 0.02 | +2.724 ± 1.893 | +0.124 ± 0.597 | +0.766 ± 0.880 |
+| water, 6 MV photons | 0.20 | +0.002 ± 0.007 | +0.000 ± 0.000 | -1.093 ± 0.823 |
+| water, 6 MV photons | 0.02 | -0.296 ± 0.928 | +2.745 ± 2.830 | +0.029 ± 1.382 |
+
+**CUDA endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.004 ± 0.001 | -0.001 ± 0.003 | +0.012 ± 0.002 | -0.003 ± 0.004 |
+| 6 MeV e | 0.20 | B | +0.002 ± 0.000 | +0.002 ± 0.000 | -0.098 ± 0.005 | -0.001 ± 0.002 |
+| 6 MeV e | 0.20 | A+B | +0.005 ± 0.001 | -0.000 ± 0.003 | -0.088 ± 0.006 | -0.002 ± 0.005 |
+| 6 MeV e | 0.02 | A | +0.008 ± 0.002 | -0.008 ± 0.003 | +0.034 ± 0.002 | -0.010 ± 0.007 |
+| 6 MeV e | 0.02 | B | +0.034 ± 0.001 | +0.010 ± 0.001 | +0.068 ± 0.007 | -0.019 ± 0.004 |
+| 6 MeV e | 0.02 | A+B | +0.038 ± 0.002 | -0.001 ± 0.003 | +0.093 ± 0.008 | -0.026 ± 0.005 |
+| 12 MeV e | 0.20 | A | +0.012 ± 0.006 | +0.005 ± 0.015 | +0.003 ± 0.001 | -0.010 ± 0.007 |
+| 12 MeV e | 0.20 | B | +0.022 ± 0.003 | -0.005 ± 0.004 | +0.245 ± 0.004 | -0.001 ± 0.003 |
+| 12 MeV e | 0.20 | A+B | +0.029 ± 0.006 | +0.006 ± 0.015 | +0.250 ± 0.004 | -0.007 ± 0.006 |
+| 12 MeV e | 0.02 | A | +0.026 ± 0.005 | +0.023 ± 0.014 | +0.018 ± 0.001 | -0.048 ± 0.007 |
+| 12 MeV e | 0.02 | B | +0.104 ± 0.002 | +0.046 ± 0.003 | +0.286 ± 0.003 | -0.052 ± 0.004 |
+| 12 MeV e | 0.02 | A+B | +0.130 ± 0.005 | +0.069 ± 0.013 | +0.308 ± 0.004 | -0.097 ± 0.008 |
+| 20 MeV e | 0.20 | A | -0.002 ± 0.012 | -0.107 ± 0.039 | +0.002 ± 0.001 | -0.002 ± 0.008 |
+| 20 MeV e | 0.20 | B | +0.115 ± 0.005 | +0.003 ± 0.013 | +0.111 ± 0.002 | -0.027 ± 0.002 |
+| 20 MeV e | 0.20 | A+B | +0.109 ± 0.013 | -0.091 ± 0.040 | +0.112 ± 0.003 | -0.026 ± 0.010 |
+| 20 MeV e | 0.02 | A | +0.054 ± 0.014 | +0.002 ± 0.053 | +0.002 ± 0.001 | +0.008 ± 0.010 |
+| 20 MeV e | 0.02 | B | +0.313 ± 0.007 | +0.131 ± 0.014 | +0.115 ± 0.003 | -0.084 ± 0.006 |
+| 20 MeV e | 0.02 | A+B | +0.356 ± 0.014 | +0.120 ± 0.057 | +0.119 ± 0.003 | -0.082 ± 0.011 |
+| 6 MV photons | 0.20 | A | — | — | -0.001 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.20 | B | — | — | +0.012 ± 0.003 | +0.000 ± 0.001 |
+| 6 MV photons | 0.20 | A+B | — | — | +0.011 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.02 | A | — | — | -0.016 ± 0.005 | +0.001 ± 0.002 |
+| 6 MV photons | 0.02 | B | — | — | -0.007 ± 0.011 | -0.002 ± 0.001 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.016 ± 0.013 | +0.000 ± 0.002 |
+
+**REF endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.003 ± 0.061 | +0.020 ± 0.144 | -0.173 ± 0.164 | +0.008 ± 0.276 |
+| 6 MeV e | 0.20 | B | +0.058 ± 0.015 | -0.065 ± 0.038 | -0.132 ± 0.176 | +0.016 ± 0.136 |
+| 6 MeV e | 0.20 | A+B | +0.039 ± 0.064 | +0.025 ± 0.140 | -0.202 ± 0.235 | -0.059 ± 0.302 |
+| 6 MeV e | 0.02 | A | +0.083 ± 0.066 | -0.026 ± 0.133 | +0.007 ± 0.184 | -0.201 ± 0.539 |
+| 6 MeV e | 0.02 | B | -0.015 ± 0.040 | -0.061 ± 0.035 | +0.062 ± 0.268 | +0.061 ± 0.410 |
+| 6 MeV e | 0.02 | A+B | +0.103 ± 0.080 | -0.084 ± 0.133 | -0.083 ± 0.273 | -0.392 ± 0.545 |
+| 12 MeV e | 0.20 | A | +0.282 ± 0.244 | -0.296 ± 0.484 | +0.201 ± 0.141 | +0.023 ± 0.357 |
+| 12 MeV e | 0.20 | B | -0.011 ± 0.059 | -0.224 ± 0.188 | +0.246 ± 0.219 | +0.150 ± 0.226 |
+| 12 MeV e | 0.20 | A+B | +0.316 ± 0.268 | -0.323 ± 0.490 | +0.520 ± 0.216 | +0.072 ± 0.368 |
+| 12 MeV e | 0.02 | A | -0.064 ± 0.263 | -0.307 ± 0.682 | -0.019 ± 0.164 | +0.321 ± 0.514 |
+| 12 MeV e | 0.02 | B | -0.117 ± 0.161 | -1.006 ± 0.764 | +0.390 ± 0.186 | +0.271 ± 0.244 |
+| 12 MeV e | 0.02 | A+B | -0.094 ± 0.278 | -0.404 ± 0.636 | +0.326 ± 0.221 | +0.149 ± 0.521 |
+| 20 MeV e | 0.20 | A | -0.860 ± 0.691 | -1.395 ± 2.065 | -0.036 ± 0.239 | -0.940 ± 0.664 |
+| 20 MeV e | 0.20 | B | -0.031 ± 0.210 | -0.304 ± 0.981 | -0.100 ± 0.154 | +0.100 ± 0.400 |
+| 20 MeV e | 0.20 | A+B | -0.995 ± 0.692 | -0.962 ± 2.209 | +0.028 ± 0.187 | -1.096 ± 0.748 |
+| 20 MeV e | 0.02 | A | -0.700 ± 0.990 | +3.299 ± 3.106 | -0.030 ± 0.192 | +0.428 ± 0.645 |
+| 20 MeV e | 0.02 | B | +0.021 ± 0.397 | +4.538 ± 2.634 | +0.313 ± 0.166 | -0.351 ± 0.533 |
+| 20 MeV e | 0.02 | A+B | -0.756 ± 0.969 | +1.275 ± 3.593 | +0.333 ± 0.237 | +0.154 ± 0.794 |
+| 6 MV photons | 0.20 | A | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.20 | B | — | — | +0.000 ± 0.000 | +0.000 ± 0.000 |
+| 6 MV photons | 0.20 | A+B | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.02 | A | — | — | -0.033 ± 0.027 | -0.117 ± 1.611 |
+| 6 MV photons | 0.02 | B | — | — | +0.000 ± 0.000 | -0.022 ± 0.677 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.033 ± 0.027 | -0.119 ± 1.608 |
+
+**CUDA step-fraction dependence.** 0.20 minus 0.02, % of each variant's
+0.02 D_max; maximum selected as above.
+
+| Geometry / beam | Shipped | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | -1.201 ± 0.031 | -1.206 ± 0.027 | -1.418 ± 0.031 | -1.421 ± 0.027 |
+| water, 12 MeV e | -0.481 ± 0.026 | -0.523 ± 0.021 | -0.757 ± 0.034 | -0.837 ± 0.036 |
+| water, 20 MeV e | +0.392 ± 0.041 | +0.308 ± 0.046 | -0.359 ± 0.029 | -0.403 ± 0.030 |
+| slab, 6 MeV e | -1.184 ± 0.042 | -1.227 ± 0.034 | -1.396 ± 0.044 | -1.444 ± 0.036 |
+| slab, 12 MeV e | -0.561 ± 0.020 | -0.545 ± 0.017 | -0.619 ± 0.023 | -0.662 ± 0.032 |
+| slab, 20 MeV e | +0.329 ± 0.040 | +0.310 ± 0.043 | -0.302 ± 0.025 | -0.395 ± 0.028 |
+| water, 6 MV photons | +0.227 ± 0.087 | +0.234 ± 0.081 | +0.219 ± 0.084 | +0.221 ± 0.078 |
+
+**Slab interface regions, CUDA.** Changes in % of shipped D_max ± paired seed SEM.
+Water before bone is z=0.75–1 cm; bone 1–1.5 cm; lung entrance 2–2.25 cm;
+lung exit 3.75–4 cm; water after lung 4–4.25 cm. All use the central 2×2 cm.
+
+| Energy | Fraction | Variant | Water before bone | Bone | Lung entrance | Lung exit | Water after lung |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 6 | 0.20 | A | -0.038 ± 0.008 | -0.014 ± 0.005 | +0.025 ± 0.023 | -0.012 ± 0.013 | -0.007 ± 0.005 |
+| 6 | 0.20 | B | +0.009 ± 0.007 | +0.025 ± 0.002 | +0.009 ± 0.003 | +0.006 ± 0.002 | +0.003 ± 0.001 |
+| 6 | 0.20 | A+B | -0.021 ± 0.010 | +0.021 ± 0.006 | +0.033 ± 0.023 | -0.011 ± 0.013 | -0.006 ± 0.005 |
+| 6 | 0.02 | A | -0.112 ± 0.005 | -0.025 ± 0.007 | +0.058 ± 0.023 | -0.003 ± 0.018 | -0.013 ± 0.005 |
+| 6 | 0.02 | B | -0.565 ± 0.015 | +0.041 ± 0.006 | +0.182 ± 0.007 | +0.039 ± 0.004 | +0.013 ± 0.001 |
+| 6 | 0.02 | A+B | -0.660 ± 0.017 | +0.030 ± 0.010 | +0.216 ± 0.019 | +0.032 ± 0.017 | -0.001 ± 0.005 |
+| 12 | 0.20 | A | +0.012 ± 0.004 | +0.009 ± 0.003 | +0.016 ± 0.016 | +0.019 ± 0.015 | +0.020 ± 0.016 |
+| 12 | 0.20 | B | -0.420 ± 0.008 | -0.183 ± 0.005 | +0.202 ± 0.007 | +0.039 ± 0.009 | -0.013 ± 0.008 |
+| 12 | 0.20 | A+B | -0.407 ± 0.009 | -0.179 ± 0.006 | +0.226 ± 0.018 | +0.038 ± 0.018 | -0.014 ± 0.015 |
+| 12 | 0.02 | A | +0.029 ± 0.005 | -0.002 ± 0.005 | -0.038 ± 0.023 | +0.067 ± 0.024 | +0.078 ± 0.026 |
+| 12 | 0.02 | B | +0.034 ± 0.010 | -0.533 ± 0.007 | +0.015 ± 0.014 | +0.523 ± 0.013 | +0.406 ± 0.007 |
+| 12 | 0.02 | A+B | +0.069 ± 0.010 | -0.553 ± 0.008 | -0.045 ± 0.021 | +0.585 ± 0.026 | +0.470 ± 0.028 |
+| 20 | 0.20 | A | +0.006 ± 0.002 | +0.001 ± 0.003 | -0.002 ± 0.011 | +0.000 ± 0.013 | +0.026 ± 0.009 |
+| 20 | 0.20 | B | +0.092 ± 0.004 | -0.164 ± 0.004 | -0.094 ± 0.008 | +0.346 ± 0.007 | +0.359 ± 0.005 |
+| 20 | 0.20 | A+B | +0.097 ± 0.004 | -0.160 ± 0.005 | -0.093 ± 0.011 | +0.345 ± 0.015 | +0.383 ± 0.011 |
+| 20 | 0.02 | A | +0.003 ± 0.003 | +0.002 ± 0.002 | +0.001 ± 0.013 | -0.009 ± 0.016 | +0.006 ± 0.011 |
+| 20 | 0.02 | B | +0.129 ± 0.004 | -0.013 ± 0.004 | -0.372 ± 0.010 | +0.544 ± 0.008 | +0.630 ± 0.008 |
+| 20 | 0.02 | A+B | +0.135 ± 0.005 | -0.010 ± 0.004 | -0.373 ± 0.016 | +0.549 ± 0.016 | +0.637 ± 0.011 |
+
+**Validation gates.** A+B, the recommended candidate, ran the unchanged
+modules below through the private constructor. All 46 tests passed, with no
+skips, changed tolerances or statistical retries. These are the existing
+gates, not an external certification of electron dose.
+
+| Module under tests/validation | Result |
+|---|---:|
+| test_gs_eta_ladder.py | 3 passed |
+| test_gs_thorax_cross_backend.py | 3 passed |
+| test_fano_magnetic.py | 16 passed |
+| test_fano_vhee.py | 14 passed |
+| test_fano_exterior_air.py | 6 passed |
+| test_air_gap_transport_converged.py | 4 passed |
+
+The eta ladder is unchanged by construction: it tests the single-scattering
+screening law, which none of these variants changes. The thorax module
+compares reference and CUDA at zero field and 1.5 T, including exterior air.
+The air-gap single-scattering gate passes; its pass does not establish that
+the previously recorded approximately -1.2% core offset has disappeared.
+The study did not repeat the full gate modules on A or B alone, since neither
+is the recommendation.
+
+**Fano seed diagnostic.** The known marginal magnetic case was measured
+separately at ten predeclared seeds `20260711 + 104729*k`, k=0..9:
+0.5 MeV electrons, 2 cm gap at density 0.001, zero field versus 1.5 T.
+Each arm uses the existing 60-million-history, ten-batch setup, including
+the existing 0.05 MeV ECUT test instrument. This is a fixed scan, not retries
+of a failed test or a modification of the clinical cutoff.
+
+| Tables | Mean field-induced gap/wall change, % +/- seed SEM | Runs crossing the unchanged 1% field gate |
+|---|---:|---:|
+| S | -0.813 +/- 0.079 | 3 / 10 |
+| A+B | -0.826 +/- 0.048 | 1 / 10 |
+
+The paired A+B-minus-S change is -0.013 +/- 0.075 percentage points:
+no resolved change in this residual. At the prescribed test seed both pass;
+the measured ranges over the scan are -1.210 to -0.511% for S and
+-1.093 to -0.644% for A+B. In particular A+B crosses the gate at seed
+20993814 (-1.093%); this observation is retained, not retried or discarded.
+
+The empirical seed standard deviation divided by the RMS reported
+single-run sigma is 1.57 / 1.21 for S (zero field / field), and
+1.36 / 1.62 for A+B. This confirms why the voxel-quadrature sigma must not
+be trusted for a regional z-score. The uncertainties in this paragraph use
+the actual seed spread and pairing. Ten seeds do not calibrate a
+false-alarm probability, establish an improvement from 3/10 to 1/10, or
+authorize `calibrated_retry`. No test or tolerance was changed.
+
+**Cost.** The cold-build window is the actual all-material window returned
+by `gs_window_from_tables` for the EPICS tables compiled through 30 MeV
+(ECUT 0.2 MeV, PCUT 0.05 MeV): log eta -17.85438 to -5.70432,
+theta2 up to 25037.78. The bracketing grid is 51 x 153 x 513 entries.
+Three fresh processes per arm, 16 workers, rotated order; the reference dose
+jobs had finished, while the separate GPU Fano diagnostic was running.
+These are observed wall times on this machine, not a universal build budget.
+
+| Arm | Median build seconds | Median paired ratio to S [range of three rounds] | Cache file bytes |
+|---|---:|---|---:|
+| S | 62.12 | 1 | 32,024,908 |
+| A | 49.67 | 0.798 [0.756, 0.968] | 32,024,908 |
+| B | 64.97 | 1.010 [0.990, 1.133] | 32,024,908 |
+| A+B | 54.67 | 0.833 [0.799, 0.915] | 32,024,908 |
+
+The values occupy 32,023,512 bytes; each cache file is 32,024,908 bytes,
+identical in size across arms. Each disposable cold-build cache was removed.
+An earlier smaller diagnostic-window campaign is retained in the scratch
+results but is not used for this full-window comparison.
+
+CUDA timing uses the tabulated slab phantom above, 12 MeV electrons
+(20 million histories) and the 6 MV spectrum (40 million), at the default
+fraction. Eight rotated rounds, a fresh process for each variant in every
+round, two warmups and nine timed runs per case. The shipped median times
+were 0.992 s for 20 million electrons and 0.357 s for 40 million photons. GPU compute occupancy was
+checked before starting: no other compute job found, 3% display utilization,
+P8. Ratios compare process medians within each round; intervals are the
+95% bootstrap intervals over the eight paired rounds.
+
+| Arm | Electron time ratio [95% interval] | Photon time ratio [95% interval] |
+|---|---|---|
+| A | 0.998 [0.992, 1.012] | 1.007 [0.995, 1.019] |
+| B | 1.001 [0.991, 1.016] | 1.004 [0.975, 1.016] |
+| A+B | 1.004 [0.999, 1.013] | 1.009 [0.992, 1.014] |
+
+No CUDA cost is resolved at this approximately 1–2% precision. This is not a
+claim of identical time: table changes alter trajectories and activate the
+existing tail branch. No kernel layout, field, branch or source was added.
+
+**Interpretation and recommendation.** Recommend A+B with the measured
+`theta2 <= 0.03`, `Lambda < 300` boundary for a subsequent maintainer-approved
+change. A fixes the noisy normalization of the selected composition nodes;
+B removes the fixed widest-bin value on the remaining nodes. B alone leaves
+the defective core untouched. A alone leaves that tail defect on the legacy
+series and the composition nodes beyond its boundary. A+B improves the
+measured angular law without introducing a new runtime sampler.
+
+The deterministic 20 MeV water, Lambda 100 check illustrates the distinction:
+the sampled/exact `1-P10` ratio is 1.24614 shipped (fails the existing 2% bound),
+1.00202 for A and A+B (passes), and 1.19457 for B (still fails).
+This is an experimental red/green check, not a changed shipped test.
+
+The trade-off is a real dose change, chiefly from B: at the default fraction,
+A+B moves the selected electron PDD values by up to 0.413 +/- 0.017% of D_max
+in water and -0.407 +/- 0.009% across the slab. At fraction 0.02 the largest
+water change is +0.796 +/- 0.026%. The 6 MV changes are +0.050 +/- 0.008%
+and -0.076 +/- 0.018%, respectively. These are resolved with the empirical
+paired seed errors. The figure and tables retain the signs and depth dependence;
+the change is not a single correction factor.
+
+The exploratory centered, paired-bootstrap simultaneous PDD bands resolve
+all B and A+B electron comparisons. For A they do not resolve the default
+12/20 MeV water or slab maxima; A's other electron comparisons are resolved.
+They resolve A and A+B in the photon case, but not B, at either fraction.
+These bands preserve depth covariance but are based on only 16 seeds; they
+are descriptive evidence, not a new calibrated acceptance test. The reference
+measurements are too sparse to independently resolve most sub-percent changes;
+the unchanged thorax cross-backend gates provide the stronger port check.
+
+Do not reduce the step fraction on this evidence. A+B improves angular
+composition but does not uniformly improve dose step dependence: the largest
+0.20-minus-0.02 difference in 6 MeV water grows from -1.201 +/- 0.031%
+to -1.421 +/- 0.027%, and in 12 MeV water from -0.481 +/- 0.026%
+to -0.837 +/- 0.036%. In 20 MeV water its sign changes, with a similar
+maximum magnitude. Spatial stepping, energy loss and interfaces remain in
+that comparison. Fraction 0.02 was not independently demonstrated converged.
+
+The construction boundary also leaves a visible residual: a legacy node just
+outside it still has about a 12.5% core error. Moving the boundary merely to
+remove that discontinuity is not justified by this study; a converged
+large-angle construction remains unmeasured. The widest-bin fit does not
+remove the other 511 atoms or fix every rare-scattering relative moment.
+No external electron benchmark was run, so improved angular agreement does
+not certify a clinical dose as closer to measurement. Electron beams remain
+uncertified.
+
+**Limits and reproduction.** The node comparison is restricted to the stated
+1-30 MeV screening rectangle and theta2 at most 1; boundary comparisons
+extend to 0.2 MeV. Dose runs and gates use the full reachable table windows.
+No replacement for large-angle legacy construction was measured. No dose
+comparison below fraction 0.02, voxel-size convergence, clinical plan/DVH,
+broad-field or electron external benchmark was performed. The dose maxima
+reported here exclude depths below 10% of D_max; they do not bound every
+low-dose voxel or every field size.
+
+The independent seed replicates measure uncertainty for these setups.
+Sixteen dose seeds and ten Fano diagnostic seeds are not a calibration of
+rare test failures, and are not grounds for adding retries. The reference
+dose runs deliberately report their much larger errors rather than claiming
+sub-percent cross-backend equivalence.
+
+The ignored `local_clinical_gs/README.md` records commands and artifact names:
+`variants.py`, boundary/grid/raw-moment/step studies, the 1792 dose files,
+`dose_summary.json`, gate logs, the paired Fano scan and interleaved timing
+records. The working base is `c2d83d1`; seeds, materials, geometry, histories,
+cutoffs and construction formulas are given above. Disposable grids were
+deleted; experimental scripts and compact numerical results remain local.
+Only this record, its figure and the open AGENTS decision link are committed.
+No shipped Python file, physics default, table, tolerance or cache version
+changed. The full fast tier and full validation suite were not run; the
+specified six validation modules were run for A+B.
