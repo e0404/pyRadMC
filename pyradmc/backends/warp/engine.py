@@ -2336,8 +2336,8 @@ class WarpEngine:
         truncation
             Per-column relative threshold, as in the reference engine: ``None``
             (default) resolves from the source's primary kinds
-            (:func:`~pyradmc.scoring.dij.resolve_truncation`; 1e-3 for photon
-            beamlets, 1e-4 when they start electrons or positrons), and the
+            (:func:`~pyradmc.scoring.dij.resolve_truncation`; 1e-4 for photon
+            beamlets and for those that start electrons or positrons), and the
             result records the value used.
         truncation_mode
             ``"hard"`` (default) or the opt-in ``"stochastic"``, as in the

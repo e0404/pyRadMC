@@ -11,10 +11,12 @@ must be able to find out from this file whether the numbers should have moved.
 
 ## [Unreleased]
 
-No cutoff or tolerance changes. An explicit zero field remains byte-identical to no
-field on each target. The hinge boundary and Warp loss fixes below also affect runs
-without a field, so results are not byte-identical to the previous release; the Warp
-RNG fix below changes every Warp result bit-wise, statistically unchanged.
+No cutoff or tolerance changes. The photon Dij truncation default changes from 1e-3 to
+1e-4 (`Changed`), which moves every photon Dij computed with the default. An explicit
+zero field remains byte-identical to no field on each target. The hinge boundary and
+Warp loss fixes below also affect runs without a field, so results are not
+byte-identical to the previous release; the Warp RNG fix below changes every Warp
+result bit-wise, statistically unchanged.
 
 ### Added
 
@@ -584,6 +586,22 @@ RNG fix below changes every Warp result bit-wise, statistically unchanged.
 
 ### Changed
 
+- **Photon beamlets are truncated at 1e-4 by default, as charged ones are (maintainer
+  decision 2026-12-10).** `DIJ_TRUNCATION_RELATIVE` goes from 1e-3 to 1e-4; every photon
+  Dij computed with `truncation=None` on either engine, `run_dij` and `run_dij_device`,
+  keeps more of its tail and moves. Measured on a TG-119 plan (6 MV, nine fields, 5 mm
+  bixels, 3 mm voxels) at 1e5 to 5e5 histories per beamlet: at 1e-3 the hard cut removed
+  3 to 8 % of the target dose (a plateau near 9 % above 1e6), and a plan optimized on it
+  delivered 5 to 6 % more to the target and 5 to 6.5 % of the prescription more to the
+  core than it showed. At 1e-4 the target and core move by at most 0.24 % (0.5 % at the
+  plateau), and by at most 0.05 % in a 7-field lung plan; the 1-10 % dose band still
+  reads 0.6 to 7 % low. **Cost: about 9 times the entries** of the 1e-3 matrix at 4e5
+  histories per beamlet (6.8 GB against 0.7 GB for the nine fields, 27 GB for a 36-beam
+  arc), 2.6 times at 1e5; plan memory for `run_dij` (about twice the matrix on the host)
+  and for `run_dij_device` accordingly. `DIJ_TRUNCATION_RELATIVE_CHARGED` stays, also
+  1e-4, and `resolve_truncation` is unchanged; pass `truncation=1e-3` to reproduce an
+  earlier photon Dij. The DVH effect is pinned in `tests/dij/test_dij_truncation_dvh.py`
+  (docs/decisions.md, "Photon Dij truncation on a clinical plan").
 - **Electron and positron beamlets are truncated at 1e-4 by default.** `run_dij` and
   `run_dij_device` (both engines) take `truncation=None`, resolved from the source's
   primary kinds: `DIJ_TRUNCATION_RELATIVE` (1e-3, unchanged) for photon beamlets,

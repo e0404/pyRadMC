@@ -25,24 +25,36 @@ ECUT_MEV: float = 0.200
 PCUT_MEV: float = 0.050
 """Photon transport cutoff in MeV. Below this, energy is deposited locally."""
 
-DIJ_TRUNCATION_RELATIVE: float = 1.0e-3
-"""Dij column truncation, relative to that beamlet column's maximum.
+DIJ_TRUNCATION_RELATIVE: float = 1.0e-4
+"""Dij column truncation for photon beamlets, relative to the column's maximum.
 
 This biases the low-dose tail, which is where NTCP and LET-guided objectives operate.
-It is tested against DVH endpoints, never against a matrix norm. The default for
-photon beamlets; a source that starts electrons or positrons gets
-:data:`DIJ_TRUNCATION_RELATIVE_CHARGED`.
+It is tested against DVH endpoints, never against a matrix norm. A source that starts
+electrons or positrons gets :data:`DIJ_TRUNCATION_RELATIVE_CHARGED`, currently the
+same value.
+
+Measured on TG-119 (6 MV, 5 mm bixels, 3 mm voxels, nine fields) at realistic
+statistics, 1e5 to 5e5 histories per beamlet: the hard cut at the former 1e-3 removed
+3 to 8 % of the target dose (plateau near 9 % above 1e6), and a plan optimized on it
+delivered 5 to 6 % more to the target than it showed. At 1e-4 the target and core
+move by at most 0.24 % of the prescription (0.5 % at the plateau), and by at most
+0.05 % in a lung plan. The low-dose bands still read low (1-10 % of Rx: 2 to 7 % at
+2e5 to 4e5), and the matrix holds about 9 times the entries of 1e-3 at 4e5
+(docs/decisions.md, "Photon Dij truncation on a clinical plan"; maintainer decision
+2026-12-10).
 """
 
 DIJ_TRUNCATION_RELATIVE_CHARGED: float = 1.0e-4
 """Dij column truncation for beamlets that start electrons or positrons.
 
 Measured on VHEE spots (50-250 MeV, 2.5 mm voxels, 400-spot plans): the hard cut at
-:data:`DIJ_TRUNCATION_RELATIVE` under-doses the target by a fixed 1.1-2.1 % of the
-prescription at 100-250 MeV and drops 3-5 % of the integral dose; at 1e-4 the target
-moves by under 0.1 % and the integral by about 0.4 %, at 2.1-3.3 times the entries
-(docs/decisions.md, "Dij size and truncation at VHEE energies"; maintainer decision
-2026-12-04). Resolved per call by :func:`pyradmc.scoring.dij.resolve_truncation`.
+1e-3 under-doses the target by a fixed 1.1-2.1 % of the prescription at 100-250 MeV
+and drops 3-5 % of the integral dose; at 1e-4 the target moves by under 0.1 % and the
+integral by about 0.4 %, at 2.1-3.3 times the entries (docs/decisions.md, "Dij size
+and truncation at VHEE energies"; maintainer decision 2026-12-04). Equal to
+:data:`DIJ_TRUNCATION_RELATIVE` since 2026-12-10; kept separate so that the two
+modalities can again differ by a measured decision. Resolved per call by
+:func:`pyradmc.scoring.dij.resolve_truncation`.
 """
 
 HIGH_ENERGY_PHYSICS_THRESHOLD_MEV: float = 30.0

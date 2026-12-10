@@ -45,13 +45,17 @@ treatment-plan optimizer runs thousands of times.
 
 ![Hard and stochastic Dij truncation: kept plan dose against histories, and per-voxel noise](https://raw.githubusercontent.com/e0404/pyRadMC/main/docs/assets/dij_truncation_demo.png)
 
-Truncating each column below 1e-3 of its maximum keeps the matrix sparse, and how the
-tail is dropped matters (`examples/dij_truncation_demo.py`). The default hard cut removes
-a dose that grows with the histories per beamlet (left: 1.9 % of a 400-beamlet plan at
-5k, 6.3 % at 80k). The opt-in `truncation_mode="stochastic"` plays Russian roulette on the
-tail instead, so every plan dose of non-negative scores is unbiased, at the price of a
-per-voxel noise that does not fall with the histories and dominates the low-dose region
-(right).
+Truncating each column below a fraction of its maximum keeps the matrix sparse, and the
+fraction and how the tail is dropped matter (`examples/dij_truncation_demo.py`). A hard
+cut removes a dose that grows with the histories per beamlet (left: at 1e-3, 1.9 % of a
+400-beamlet plan at 5k and 6.3 % at 80k). The default is the hard cut at 1e-4, for
+photon and electron beamlets alike: on a TG-119 plan at realistic statistics it moves
+the target and the core by at most 0.24 % of the prescription, where 1e-3 removed 3 to
+8 % of the target dose, at about 9 times the entries
+([decision record](docs/decisions.md)). The opt-in `truncation_mode="stochastic"` plays
+Russian roulette on the tail instead, so every plan dose of non-negative scores is
+unbiased, at the price of a per-voxel noise that does not fall with the histories and
+dominates the low-dose region (right, at 1e-3).
 
 ## Install
 

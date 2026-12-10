@@ -181,10 +181,18 @@ plan_dose = matrix @ weights # the loop an optimizer runs thousands of times
 ### Truncation: hard or stochastic
 
 Each column keeps the entries at or above `truncation * column_max`. `truncation`
-defaults to `DIJ_TRUNCATION_RELATIVE` = 1e-3 for photon beamlets and to
-`DIJ_TRUNCATION_RELATIVE_CHARGED` = 1e-4 when the beamlets start electrons or
-positrons; the result's `truncation` records the value used. What happens to the rest is
-`truncation_mode`, the same argument on both engines and on `run_dij_device`:
+defaults to `DIJ_TRUNCATION_RELATIVE` = 1e-4 for photon beamlets and to
+`DIJ_TRUNCATION_RELATIVE_CHARGED`, also 1e-4, when the beamlets start electrons or
+positrons; the result's `truncation` records the value used. The photon default was
+1e-3 until 2026-12-10. On a TG-119 plan (6 MV, 5 mm bixels, 3 mm voxels) at realistic
+statistics, 1e5 to 5e5 histories per beamlet, 1e-3 removed 3 to 8 % of the target
+dose, and a plan optimized on it delivered 5 to 6 % more than it showed. At 1e-4 the
+target and the core move by at most 0.24 % of the prescription; the low-dose bands
+still read a few percent low. The matrix holds about 9 times the entries of 1e-3 at 4e5
+histories: 6.8 GB for nine fields, 27 GB for a 36-beam arc
+([decision record](decisions.md#photon-dij-truncation-on-a-clinical-plan-2026-12-09)).
+What happens to the rest is `truncation_mode`, the same argument on both engines and
+on `run_dij_device`:
 
 ```python
 dij = engine.run_dij(source, n_histories_per_beamlet=80_000, n_batches=10,
@@ -194,9 +202,10 @@ dij.truncation_mode          # recorded on the result: "hard" or "stochastic"
 
 - `"hard"` (the default) drops them. The dose this removes **grows with the histories
   per beamlet**: at low statistics a lone hit in a tail voxel clears the threshold, at
-  high statistics the converged tail sits below it and is dropped whole. On a 400-beamlet
-  field the plan keeps 0.981 of its dose at 5k histories per beamlet and 0.937 at 80k
-  (0.995 and 0.983 above half the maximum); on a TG-119 arc the body keeps 0.894 at 160k.
+  high statistics the converged tail sits below it and is dropped whole. At 1e-3 a
+  400-beamlet field keeps 0.981 of its dose at 5k histories per beamlet and 0.937 at 80k
+  (0.995 and 0.983 above half the maximum); at the 1e-4 default it keeps 0.9996 and
+  0.991 (0.9999 and 0.9994 above half the maximum).
 - `"stochastic"` plays Russian roulette on them (Thieke et al., Med. Phys. 29 (2002)
   676): an entry of mean `m` below the threshold `t` is kept with probability `m / t` and
   stored as `t`, with sigma `sqrt(s^2 t / m + t (t - m))`. Every column sum and plan dose
@@ -210,7 +219,8 @@ dij.truncation_mode          # recorded on the result: "hard" or "stochastic"
   unbiased. The matrix keeps more entries than the hard rule (1.5 to 3 times on that
   field).
 
-Neither is free; the default stays `"hard"`, and AGENTS.md section 8 records both sides.
+Neither is free; the default mode is `"hard"`, and AGENTS.md section 8 records both
+sides.
 The stochastic draw is a pure function of `(seed, beamlet, voxel)`, so the result is
 bit-reproducible for a seed and inert to grouping, chunking, batch lanes and device
 sharding, like the hard mode. The beamlet index is the one within the call: two
@@ -220,8 +230,9 @@ agree statistically, never bitwise.
 
 ![Kept plan dose against histories per beamlet, and per-voxel noise against dose level](assets/dij_truncation_demo.png)
 
-`examples/dij_truncation_demo.py`: left, the plan dose kept by each mode against the
-histories per beamlet (same seed, so only the truncation shows); right, at 80k histories
+`examples/dij_truncation_demo.py`: left, the plan dose kept by each mode at 1e-3 and by
+the hard default at 1e-4 against the histories per beamlet (same seed, so only the
+truncation shows); right, at 80k histories
 per beamlet, the median per-voxel sigma relative to the local dose, Monte Carlo against
 the roulette's, by dose level.
 
@@ -418,7 +429,7 @@ described above.
 
 A VHEE spot's column runs through the whole patient and is several centimetres wide,
 so a VHEE matrix is large. These figures were measured in 2.5 mm voxels with 3 mm
-spots under 70 cm of air, 1e5 histories per spot. Truncated at 1e-3 (the photon default) a
+spots under 70 cm of air, 1e5 histories per spot. Truncated at 1e-3 (not the default) a
 column holds 1.1 to 2.1e5 entries in water (1.2 to 3.9e5 with lung and bone), which is
 2.7 to 9 MB at 24 bytes per entry. That is 3 to 15 times a 5 mm 6 MV beamlet. A
 10 x 10 cm field at 5 mm spot spacing (400 spots) is 1.1 to 3.7 GB per beam, and 2 mm
@@ -437,14 +448,14 @@ running out of memory part-way. Plan on at most about two thirds of the memory
 that is free beside the transport state (at 200 MeV 4 to 5 GB of tables and queues).
 Multi-beam VHEE plans exceed an 8 GB card on that route.
 
-Electron and positron beamlets are truncated at 1e-4 by default, not at the photon
-1e-3. At 1e-3 the hard cut removes a fixed share of a VHEE plan's dose once a spot has
+Electron and positron beamlets are truncated at 1e-4 by default, as photon beamlets
+are. At 1e-3 the hard cut removes a fixed share of a VHEE plan's dose once a spot has
 more than about 3e4 histories: 1 to 2 % of the target dose at 100 to 250 MeV, 3 to 5 %
 of the integral dose, and a quarter to a third of the dose in regions at 1 to 10 % of
 the prescription, so a forward recalculation of the optimized plan would come out
 higher than the matrix predicts. At 1e-4 the target moves by under 0.1 %, at 2.1 to 3.3
 times the entries; the sizes above are for 1e-3, so multiply them accordingly. Where
-that memory is not available, `truncation_mode="stochastic"` at the photon 1e-3 is
+that memory is not available, `truncation_mode="stochastic"` at 1e-3 is
 unbiased at 1.5 to 1.8 times the 1e-3 entries, with low-dose noise above the Monte
 Carlo sigma from 100 MeV up. The trade-offs are measured in
 [the decision record](decisions.md#dij-size-and-truncation-at-vhee-energies-2026-12-04).
