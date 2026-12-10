@@ -27,13 +27,25 @@ import warp as wp
 
 from pyradmc.backends.warp.kernels import _batch_dose
 
-__all__ = ["REGION_CHUNK", "region_partial_sums", "region_reduce_chunks"]
+__all__ = ["region_chunk_length", "region_partial_sums", "region_reduce_chunks"]
 
 wp.set_module_options({"enable_backward": False})
 
-REGION_CHUNK = wp.constant(1024)
-"""Region voxels one thread sums per batch. Scheduling only: the result does not
-depend on it beyond float64 summation order, which it fixes."""
+_CHUNK_MIN = 32
+_CHUNK_MAX = 1024
+_CHUNKS_TARGET = 256
+
+
+def region_chunk_length(region_size: int) -> int:
+    """Region voxels one thread sums per batch: about 256 chunks, 32 to 1024 voxels each.
+
+    A pure function of the region's size, so the float64 summation order (and with
+    it the tally, bit for bit) does not depend on the device, the group size or
+    anything else about the run. Small regions get short chunks: with 1024-voxel
+    chunks a 3375-voxel target ran 4 threads per column, latency-bound, and cost
+    more per batch than a whole-grid region.
+    """
+    return min(_CHUNK_MAX, max(_CHUNK_MIN, -(-region_size // _CHUNKS_TARGET)))
 
 
 @wp.kernel
@@ -43,6 +55,7 @@ def region_partial_sums(
     n_voxels: int,
     region: wp.array(dtype=wp.int32),
     region_size: int,
+    chunk_length: int,
     n_chunks: int,
     nhist: wp.float64,
     quantum: wp.float64,
@@ -52,8 +65,8 @@ def region_partial_sums(
     tid = wp.tid()
     local = tid // n_chunks
     c = tid - local * n_chunks
-    start = c * REGION_CHUNK
-    stop = wp.min(start + REGION_CHUNK, region_size)
+    start = c * chunk_length
+    stop = wp.min(start + chunk_length, region_size)
     base = local * n_voxels
     acc = wp.float64(0.0)
     for k in range(start, stop):

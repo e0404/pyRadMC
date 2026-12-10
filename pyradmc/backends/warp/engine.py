@@ -748,6 +748,7 @@ class _RegionTallyDevice:
     names: list[str]
     voxels: list  # wp.array(int32) per region
     sizes: list[int]
+    lengths: list[int]
     chunks: list[int]
     capacity: int
     n_batches: int
@@ -762,25 +763,37 @@ class _RegionTallyDevice:
 
         names = list(regions)
         sizes = [int(regions[n].size) for n in names]
-        chunks = [-(-size // int(region_tally.REGION_CHUNK)) for size in sizes]
+        lengths = [region_tally.region_chunk_length(size) for size in sizes]
+        chunks = [-(-size // length) for size, length in zip(sizes, lengths, strict=True)]
         voxels = [
             wp.array(regions[n].astype(np.int32), dtype=wp.int32, device=device) for n in names
         ]
         partial = wp.zeros(capacity * max(chunks), dtype=wp.float64, device=device)
         tally = wp.zeros(len(names) * capacity * n_batches, dtype=wp.float64, device=device)
-        return cls(names, voxels, sizes, chunks, capacity, n_batches, partial, tally)
+        return cls(names, voxels, sizes, lengths, chunks, capacity, n_batches, partial, tally)
 
     def launch(self, edep, voxel_mass, n_voxels, group, batch, nhist, quantum, device, stream):
         """Tally one batch of a group from its quanta map, before the fold consumes it."""
         from pyradmc.backends.warp import region_tally
 
-        for r, (voxels, size, n_chunks) in enumerate(
-            zip(self.voxels, self.sizes, self.chunks, strict=True)
+        for r, (voxels, size, length, n_chunks) in enumerate(
+            zip(self.voxels, self.sizes, self.lengths, self.chunks, strict=True)
         ):
             _launch(
                 region_tally.region_partial_sums,
                 group * n_chunks,
-                [edep, voxel_mass, n_voxels, voxels, size, n_chunks, nhist, quantum, self.partial],
+                [
+                    edep,
+                    voxel_mass,
+                    n_voxels,
+                    voxels,
+                    size,
+                    length,
+                    n_chunks,
+                    nhist,
+                    quantum,
+                    self.partial,
+                ],
                 device,
                 stream,
             )
