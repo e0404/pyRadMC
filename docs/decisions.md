@@ -3477,6 +3477,80 @@ stochastic truncation (both off here). Whether a seed per field should be the
 adapter's default (it removes the cross-field coupling and the cross-field share of
 the optimizer's benefit together).
 
+## Region tallies: an exact plan sigma for a region, 2026-12-10
+
+Maintainer decision (2026-12-10), following the record above: the engines tally, on
+request, every column's per-batch dose summed over named regions, and the result turns
+that into a plan's region mean or sum with a sigma from the batches. API:
+`run_dij(..., region_masks={name: boolean mask on the scoring grid})` on the reference
+engine and on Warp (`run_dij` and `run_dij_device`); `DijResult.region_tallies` holds a
+`RegionTally` per region, `batch_sums` of shape `(n_beamlets, n_batches)` in the Dij's
+units (MeV/g per history of the batch, summed over the region's voxels);
+`DijResult.region_dose(region, weights, statistic="mean" | "sum", unit=...)` returns
+`(estimate, sigma)`. The other proposals of that record (a seed per call, a forward-run
+plan sigma, a change of default) were not approved.
+
+**Why it is exact.** Batch `b` of every column draws the stream keys `r` in `[b *
+per_batch, (b + 1) * per_batch)` (correlated) or `j * n_per + r` (independent), so no key
+is in two batches (pinned on the reference engine, both modes). The batches are
+therefore independent realizations of the whole matrix, and the spread of `sum_j w_j
+batch_sums[j, b]` over `b` carries the cross-column and the voxel covariance. The sigma
+has `n_batches - 1` degrees of freedom. It is for linear aggregates only (a mean, a sum,
+an integral over voxels); a DVH point is not linear in the columns.
+
+**Semantics: untruncated, by choice.** Truncation is decided on the finished column (its
+maximum, its mean), so a per-batch truncated tally is not defined. The tally is taken
+from the batch dose before it: on the reference engine from the scorer's batch dose, on
+Warp from each batch's quanta map before the fold consumes it, with the fold's own
+arithmetic. Its batch mean is the region sum of the untruncated matrix (pinned at
+rel 1e-12 against a `truncation=0` run of the same seed, hard and stochastic). The
+stored matrix's region sum differs from it by the truncation: -0.009 % for the target
+mean in `examples/dij_region_sigma_demo.py` at the shipped hard 1e-4. The sigma does not
+contain that bias, nor the stochastic mode's roulette noise.
+
+**Measured.**
+
+- *The sigma is honest.* Over 1000 disjoint 12-seed sets on the reference engine (4 x 4
+  beamlets of 0.5 cm, a weighted plan's target mean, 4 batches): seed variance over the
+  mean helper variance 1.02 (correlated) and 1.03 (independent) on average; 200 sets on
+  CUDA, 1.06 and 1.07. The helper's variance is 11 to 15 times a sigma that drops the
+  cross-column covariance for correlated columns, 0.4 to 1.8 times for independent ones.
+- *Plan scale* (the demo: 256 beamlets of 5 mm, 8e6 histories per Dij, 16 seeds), sigma
+  of the target mean in % of it, truth / `region_dose` / quadrature with independent
+  voxels: independent Dij 0.17 / 0.20 / 0.10, correlated 1.50 / 1.64 / 0.10.
+- *Ref against Warp*: per-batch plan means over three depth slabs, Hotelling with
+  unequal covariances, false alarms 4 of 300 seeds on CUDA and 2 of 150 on the cpu at
+  alpha 0.01.
+- *Cost, default path (no masks).* Nothing is allocated or launched; the region kernels
+  are a module of their own (`pyradmc/backends/warp/region_tally.py`), `kernels` and
+  `Tables` are unchanged. On the perf-tier workload (64^3 water, 100 beamlets of 2 cm,
+  4e5 histories each, 8 batches, groups of 50; RTX A6000, no other compute process),
+  four interleaved rounds of one process per version, three runs each: base (bb2b99f)
+  0.648 / 0.694 / 0.685 / 0.681 s, this branch 0.633 / 0.679 / 0.717 / 0.675 s; paired
+  ratios 0.98 / 0.98 / 1.05 / 0.99, median 0.985. No slowdown is resolved; the round to
+  round drift is 5 %. The Dij perf tier, base saved then the branch compared: CUDA mean
+  650 ms against 690 ms, cpu 1712 ms against 1677 ms (one process each).
+- *Cost with masks*, same workload, median of the four process medians over the base's
+  0.683 s: one region (the whole grid, 262k voxels) 0.691 s, +1.2 %; two (plus a
+  6 cm target) 0.697 s, +2.0 %; three (plus a 4 cm OAR) 0.697 s, +2.1 %; five (plus
+  two slabs, 349k voxels in all) 0.705 s, +3.2 %. Per batch and region the tally is one
+  indexed pass over `group * region voxels` quanta and two launches, so its share falls
+  with the histories per batch. A first version with fixed 1024-voxel chunks ran small
+  regions latency-bound (three regions +9 %); the chunk is now about a 256th of the
+  region, 32 to 1024 voxels.
+- *Memory.* Host: `n_regions * n_beamlets * n_batches` float64. TG-119 with nine fields
+  of 5 mm bixels (2865 beamlets), five regions, 8 batches: 0.92 MB. Device, per shard:
+  the voxel lists (int32, 1.9 MB for TG-119's 468613-voxel body), a tally of
+  `n_regions * group * n_batches` float64 (0.33 MB at a group of 1024) and a partial-sum
+  scratch of `group * max chunks` float64 (3.8 MB). That is under 0.1 % of the group's
+  dense maps (24 bytes a voxel and column, 12.6 GB at 1024 columns of 512616 voxels).
+  The device-resident Dij's memory plan does not book these few MB.
+
+**Open.** DVH points have no exact route: a jackknife over per-batch plan doses would
+need batch-resolved columns (proposal 2 of the record above, not approved). Mass-weighted
+integrals (energy) would need a mass-weighted tally. The cpu cost was not measured under
+controlled conditions (AGENTS.md section 8).
+
 ## Analytic data for the low-Z media, 2026-12-03
 
 Maintainer decision: the analytic source covers air and the ICRP tissues as well as

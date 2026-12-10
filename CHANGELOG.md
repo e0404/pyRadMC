@@ -20,6 +20,21 @@ result bit-wise, statistically unchanged.
 
 ### Added
 
+- **Region tallies: an exact sigma for a plan's region mean or integral, in either
+  sampling mode.** `run_dij(..., region_masks={name: mask})` (reference engine, Warp
+  `run_dij` and `run_dij_device`) keeps every column's per-batch dose summed over each
+  boolean region on the scoring grid (`DijResult.region_tallies`, a `RegionTally` of
+  `(n_beamlets, n_batches)` per region, in the Dij's units), and
+  `DijResult.region_dose(region, weights)` returns the plan's region mean (or sum) and
+  its sigma from the batch spread, the cross-column covariance of a correlated Dij
+  included. Batches draw disjoint streams, so they are independent realizations (pinned).
+  The tally is the untruncated dose; the stored matrix differs from it by the
+  truncation. Linear aggregates only, not DVH points. Without masks nothing extra runs
+  and no dose moves (CUDA default path 0.99 of before, interleaved); with one to five
+  regions a run costs 1 to 3 % more. Pinned in `tests/dij/test_dij_region_tally.py` and
+  `test_dij_region_tally_warp.py` (the sigma against the seed spread in both modes,
+  ref against Warp); demonstrated in `examples/dij_region_sigma_demo.py`; recorded in
+  docs/decisions.md ("Region tallies").
 - **The plan-uncertainty caveat of a correlated Dij now covers region aggregates
   (documentation and a test; no dose moves).** The documented shortfall of the
   `variance_csc() @ w**2` quadrature (1.02 / 1.07 / 1.4 in variance at 2 / 1 / 0.5 cm
@@ -600,6 +615,12 @@ result bit-wise, statistically unchanged.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **The correlated-Dij warning of `variance_csc` names region aggregates.** It now says
+  the quadrature under-reports by up to about 1.5x in variance per voxel and by one to
+  two orders of magnitude for a mean dose, an integral or a DVH point, and points to
+  `region_masks` / `DijResult.region_dose`. Still a `UserWarning` containing
+  "statistically dependent".
 
 - **Photon beamlets are truncated at 1e-4 by default, as charged ones are (maintainer
   decision 2026-12-10).** `DIJ_TRUNCATION_RELATIVE` goes from 1e-3 to 1e-4; every photon

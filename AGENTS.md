@@ -401,10 +401,19 @@ These outlive the work that produced them. Each is a live constraint, not histor
   trades on: their variance falls to 0.05 to 0.1 of independent. A plan difference
   after a weight change is not quieter (measured, not pinned). The beamlet comparison,
   the per-voxel shortfall and the aggregate effect are pinned on the reference engine in
-  `tests/dij/test_dij_correlated.py`. The library therefore does not combine columns
-  itself. Choosing between an independent Dij, a direct forward run of the plan, or
-  per-batch scoring (which `DijResult` does not carry) is the adapter's decision, made
-  knowing this.
+  `tests/dij/test_dij_correlated.py`. The library does not combine columns or voxels
+  itself. **The exact route for a linear aggregate is the region tallies**
+  (maintainer decision 2026-12-10): `run_dij(..., region_masks={name: mask})` keeps
+  every column's per-batch dose summed over each region, and `DijResult.region_dose`
+  returns a plan's region mean or sum with a sigma from the batches, every
+  covariance included, in either mode. Batches draw disjoint streams (pinned), so
+  they are independent realizations of the whole matrix. The tally is scored from
+  the untruncated batch dose, so it estimates the physics; the stored matrix differs
+  from it by the truncation. It does not cover DVH points, which are not linear in
+  the columns. With masks the run costs 1 to 3 % on CUDA (one to five regions,
+  docs/decisions.md, "Region tallies"); without masks nothing extra runs, and the
+  default path must stay that way (the region kernels live in `pyradmc/backends/warp/region_tally.py`,
+  outside `kernels` and `Tables`).
 - **The 2 %/2 mm PDD gate is blocked on the benchmark, not on the data layer.** The
   validation tier gates at 5 %/3 mm against the EGSnrc curves. 2 %/2 mm was measured and is
   not reachable against this file: the limiter is the benchmark's missing geometry and

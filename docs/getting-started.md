@@ -179,7 +179,22 @@ plan_dose = matrix @ weights # the loop an optimizer runs thousands of times
     exactly this. Per voxel the quadrature is low by a factor of up to about 1.5 in
     variance. For a mean dose, an integral dose or a DVH point it is low by one to two
     orders of magnitude, because the noise the columns share does not average out over
-    voxels. A per-batch plan-dose sigma is a known gap.
+    voxels.
+
+    For a region's mean or integral dose, ask the engine for **region tallies**: it
+    keeps each column's per-batch dose summed over the region, and the batches give
+    an exact sigma in either sampling mode.
+
+    ```python
+    dij = engine.run_dij(source, n_histories_per_beamlet=200_000, n_batches=10,
+                         seed=20260726, region_masks={"target": target_mask})
+    mean, sigma = dij.region_dose("target", weights)  # mean dose and its 1-sigma
+    ```
+
+    The masks are boolean arrays on the scoring grid. The tally is taken before
+    truncation, so it is the untruncated dose. DVH points (D98, D2) are not linear
+    in the columns and have no exact route yet. `examples/dij_region_sigma_demo.py`
+    shows the three sigmas side by side.
 
 ### Truncation: hard or stochastic
 
@@ -517,7 +532,9 @@ range), `bremsstrahlung_model_demo.py` (what the bremsstrahlung model changes in
 dose), `warp_backend_demo.py` (one physics source compiled three ways),
 `dij_demo.py` (a beamlet column, the fluence-sum identity, a wedge plan as
 `Dij @ weights`), `device_dij_demo.py` (the Dij kept on the GPU and a plan dose formed
-there, against the host route), `dij_plan_sigma_demo.py` (plan-dose sigma from the column variances:
+there, against the host route), `dij_region_sigma_demo.py` (a region's mean dose and its sigma from the region tallies,
+against the seed-to-seed spread and the column quadrature, in both sampling modes),
+`dij_plan_sigma_demo.py` (plan-dose sigma from the column variances:
 exact for independent columns, a lower bound for correlated ones, against a direct
 forward run), `dij_truncation_demo.py` (hard against stochastic truncation: the hard
 rule's bias growing with the histories, the roulette's noise by dose level),
