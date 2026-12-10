@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyradmc.scoring.dij import DijResult, TruncationMode
+from pyradmc.scoring.dij import DijResult, RegionTally, TruncationMode
 
 if TYPE_CHECKING:
     import warp as wp
@@ -68,6 +68,9 @@ class DeviceDijResult:
     provenance: RunProvenance | None = None
     truncation_mode: TruncationMode = "hard"
     """As :attr:`pyradmc.scoring.dij.DijResult.truncation_mode`."""
+    region_tallies: dict[str, RegionTally] | None = None
+    """As :attr:`pyradmc.scoring.dij.DijResult.region_tallies`: host arrays (they are
+    ``n_beamlets * n_batches`` floats a region, read back per group)."""
 
     @property
     def n_voxels(self) -> int:
@@ -105,4 +108,5 @@ class DeviceDijResult:
             scoring_mode=self.scoring_mode,
             provenance=self.provenance,
             truncation_mode=self.truncation_mode,
+            region_tallies=self.region_tallies,
         )

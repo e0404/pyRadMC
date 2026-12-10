@@ -26,8 +26,9 @@ of the scorer, as in the dose module.
 
 from __future__ import annotations
 
+import math
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
@@ -52,8 +53,10 @@ __all__ = [
     "BeamletDoseBlock",
     "DijAssembler",
     "DijResult",
+    "RegionTally",
     "TruncationMode",
     "check_truncation",
+    "region_voxel_indices",
     "resolve_truncation",
 ]
 
@@ -97,6 +100,58 @@ def resolve_truncation(truncation: float | None, primary_kinds: Collection[str])
     if truncation < 0.0:
         raise ValueError(f"negative truncation {truncation}")
     return float(truncation)
+
+
+def region_voxel_indices(
+    region_masks: Mapping[str, npt.ArrayLike] | None, shape: tuple[int, int, int]
+) -> dict[str, npt.NDArray[np.int64]] | None:
+    """Validate ``run_dij``'s ``region_masks`` and return each region's voxel indices.
+
+    Each mask is a boolean array of the scoring grid's ``shape``; the indices are
+    the flat C-order voxel indices the Dij's rows use, ascending. ``None`` (or an
+    empty mapping) means no region tallies, and the engines then do no extra work.
+    Engines call this before transport, so a bad mask fails before the run.
+    """
+    if not region_masks:
+        return None
+    out: dict[str, npt.NDArray[np.int64]] = {}
+    for name, mask in region_masks.items():
+        if not isinstance(name, str):
+            raise TypeError(f"region names must be str, got {name!r}")
+        m = np.asarray(mask)
+        if m.dtype != np.bool_:
+            raise TypeError(f"region {name!r}: mask must be boolean, got {m.dtype}")
+        if m.shape != tuple(shape):
+            raise ValueError(f"region {name!r}: mask shape {m.shape} != scoring grid {shape}")
+        idx = np.flatnonzero(m.ravel()).astype(np.int64)
+        if idx.size == 0:
+            raise ValueError(f"region {name!r} has no voxels")
+        out[name] = idx
+    return out
+
+
+@dataclass(frozen=True)
+class RegionTally:
+    """Every column's per-batch dose summed over one region (``run_dij(region_masks=...)``).
+
+    ``batch_sums[j, b]`` is the sum over the region's voxels of column ``j``'s dose in
+    batch ``b``: MeV/g per emitted history of that beamlet *in that batch*, the Dij's
+    own units and scaling, so the mean over batches is the region sum of the column.
+    It is scored from the **untruncated** per-batch dose, before the hard or
+    stochastic truncation the stored matrix went through: the tally estimates the
+    physics, and ``dose_for_weights`` summed over the region differs from it by the
+    truncation's bias (hard) or by the roulette's noise (stochastic, unbiased).
+
+    Batches draw disjoint random streams in either sampling mode (test-pinned), so
+    they are independent realizations of the whole matrix, and the spread of any
+    weighted sum of columns over the batches carries every covariance, the one
+    between correlated columns included. See :meth:`DijResult.region_dose`.
+    """
+
+    n_voxels: int
+    """Voxels in the region (for a mean dose)."""
+    batch_sums: np.ndarray
+    """``(n_beamlets, n_batches)`` float64, MeV/g per history."""
 
 
 DIJ_ROULETTE_SALT = 0x44494A52
@@ -173,12 +228,16 @@ class BeamletDoseBlock:
     energy_unscored
         Total energy deposited inside the transport grid but outside the scoring
         grid, MeV. Exactly zero when the scoring grid covers the transport grid.
+    region_tallies
+        Per-batch region sums of the group's columns (:class:`RegionTally`), or
+        ``None`` when no regions were requested.
     """
 
     dose: np.ndarray
     sigma: np.ndarray
     energy_deposited: float
     energy_unscored: float
+    region_tallies: dict[str, RegionTally] | None = None
 
 
 class BatchedBeamletScorer:
@@ -191,7 +250,13 @@ class BatchedBeamletScorer:
     column positions.
     """
 
-    def __init__(self, grid: VoxelGrid | ScoringGrid, n_batches: int, n_beamlets: int) -> None:
+    def __init__(
+        self,
+        grid: VoxelGrid | ScoringGrid,
+        n_batches: int,
+        n_beamlets: int,
+        regions: Mapping[str, npt.NDArray[np.int64]] | None = None,
+    ) -> None:
         if n_batches < 1:
             raise ValueError(f"need at least one batch, got {n_batches}")
         if n_beamlets < 1:
@@ -213,6 +278,14 @@ class BatchedBeamletScorer:
         self._batch_sum_sq = np.zeros((n_beamlets, n_voxels), dtype=np.float64)
         self._energy_deposited = 0.0
         self._energy_unscored = 0.0
+        # Region tallies (run_dij's region_masks): the flat voxel indices of each
+        # region and its (n_beamlets, n_batches) per-batch sums. None: no extra work.
+        self._regions = dict(regions) if regions else None
+        self._region_sums = (
+            {name: np.zeros((n_beamlets, n_batches)) for name in self._regions}
+            if self._regions
+            else None
+        )
 
     def deposit(
         self, beamlet: int, ix: int, iy: int, iz: int, energy: float, scored: float | None = None
@@ -279,6 +352,9 @@ class BatchedBeamletScorer:
         )
         self._batch_sum += batch_dose
         self._batch_sum_sq += batch_dose**2
+        if self._regions is not None and self._region_sums is not None:
+            for name, idx in self._regions.items():
+                self._region_sums[name][:, self._closed] = batch_dose[:, idx].sum(axis=1)
         self._current_energy[:] = 0.0
         self._closed += 1
 
@@ -294,11 +370,18 @@ class BatchedBeamletScorer:
             # Same clamped estimator as BatchedDoseScorer.finalize.
             variance = np.maximum(0.0, self._batch_sum_sq / n - mean**2) * n / (n - 1)
             sigma = np.sqrt(variance / n)
+        tallies = None
+        if self._regions is not None and self._region_sums is not None:
+            tallies = {
+                name: RegionTally(n_voxels=int(idx.size), batch_sums=self._region_sums[name])
+                for name, idx in self._regions.items()
+            }
         return BeamletDoseBlock(
             dose=mean,
             sigma=sigma,
             energy_deposited=self._energy_deposited,
             energy_unscored=self._energy_unscored,
+            region_tallies=tallies,
         )
 
 
@@ -359,6 +442,11 @@ class DijResult:
     and at ``truncation = 0``, negative entries are dropped: a signed column (a
     source with negative weights) loses its negative part whatever the
     statistics."""
+    region_tallies: dict[str, RegionTally] | None = None
+    """Per-batch region sums of every column, by region name, when ``run_dij`` was
+    given ``region_masks`` (:class:`RegionTally`); ``None`` otherwise. The exact
+    route to a plan's region uncertainty in either sampling mode:
+    :meth:`region_dose`."""
 
     @property
     def n_voxels(self) -> int:
@@ -391,6 +479,59 @@ class DijResult:
             lo, hi = int(self.indptr[j]), int(self.indptr[j + 1])
             np.add.at(out, self.indices[lo:hi], w[j] * self.dose[lo:hi])
         return out.reshape(self.grid_shape)
+
+    def region_dose(
+        self,
+        region: str,
+        weights: npt.ArrayLike,
+        statistic: Literal["sum", "mean"] = "mean",
+        unit: str = "mev_per_g",
+    ) -> tuple[float, float]:
+        """Return a plan's dose over one tallied region and its standard error.
+
+        For the plan ``sum_j w_j column_j``, each batch ``b`` gives the region's
+        ``x_b = sum_j w_j batch_sums[j, b]`` (divided by the region's voxel count for
+        ``statistic="mean"``, the mean dose of the region's voxels). The batches are
+        independent realizations of the whole matrix in **either** sampling mode, so
+        the estimate is ``mean_b x_b`` and its sigma ``std_b(x_b, ddof=1) /
+        sqrt(n_batches)``: the cross-column covariance of a correlated Dij and the
+        covariance between voxels are both in it. This is the honest uncertainty that
+        the quadrature of :meth:`variance_csc` cannot give for an aggregate
+        (AGENTS.md section 8). Measured against the seed-to-seed spread of the same
+        quantity, correlated and independent, in ``tests/dij/test_dij_region_tally.py``.
+
+        Linear aggregates only: a region sum or mean dose, an integral over the
+        region, or any fixed weighting of the columns. A DVH point (D98, D2) is not a
+        linear function of the columns and is not covered. Mass-weighted integrals
+        would need a mass-weighted tally, which this does not keep.
+
+        The estimate is of the **untruncated** dose (see :class:`RegionTally`); the
+        stored matrix's region sum differs from it by the truncation's bias (hard
+        mode) or roulette noise (stochastic mode), neither of which this sigma
+        contains. The sigma itself is estimated from ``n_batches - 1`` degrees of
+        freedom (about +-25 % at 8 batches); a single batch gives sigma 0.
+
+        ``unit="gy"`` applies :data:`pyradmc.GY_PER_MEV_PER_G`, as in
+        :meth:`dose_csc`.
+        """
+        if self.region_tallies is None:
+            raise ValueError("this Dij has no region tallies; pass region_masks to run_dij")
+        if region not in self.region_tallies:
+            raise KeyError(f"no region {region!r}; tallied: {sorted(self.region_tallies)}")
+        if statistic not in ("sum", "mean"):
+            raise ValueError(f"unknown statistic {statistic!r}; expected 'sum' or 'mean'")
+        w = np.asarray(weights, dtype=np.float64)
+        if w.shape != (self.n_beamlets,):
+            raise ValueError(f"weights shape {w.shape} != ({self.n_beamlets},)")
+        tally = self.region_tallies[region]
+        per_batch = w @ tally.batch_sums
+        if statistic == "mean":
+            per_batch = per_batch / tally.n_voxels
+        per_batch = per_batch * self._unit_factor(unit)
+        n = per_batch.size
+        estimate = float(per_batch.mean())
+        sigma = float(per_batch.std(ddof=1) / math.sqrt(n)) if n > 1 else 0.0
+        return estimate, sigma
 
     def dose_csc(self, unit: str = "mev_per_g") -> csc_array:
         """Export the dose matrix as a ``scipy.sparse.csc_array``, (n_voxels, n_beamlets).
@@ -439,6 +580,8 @@ class DijResult:
           the target mean's sigma 5 / 10 / 22 times (docs/decisions.md,
           "Correlated sampling and region aggregates"; AGENTS.md section 8).
           Separate ``run_dij`` calls with one seed are coupled the same way.
+          The exact route for a region's mean or integral, in either mode, is
+          ``run_dij(..., region_masks=...)`` and :meth:`region_dose`.
 
         That known downstream use is why this export carries a
         :func:`warnings.warn` result caveat when ``correlated`` is True. From an
@@ -535,6 +678,9 @@ class DijAssembler:
     seed: int | None = None
     """Seed of the stochastic mode's roulette stream; the engines set the run seed.
     Required for ``"stochastic"``, ignored by ``"hard"``."""
+    region_tallies: dict[str, RegionTally] | None = None
+    """Passed straight through to the assembled :class:`DijResult`: tallies are
+    scored before truncation, so the assembler never touches them."""
     _next_beamlet: int = 0
     _indices: list[np.ndarray] = field(default_factory=list)
     _dose: list[np.ndarray] = field(default_factory=list)
@@ -657,4 +803,5 @@ class DijAssembler:
             scoring_mode=self.scoring_mode,
             provenance=self.provenance,
             truncation_mode=self.truncation_mode,
+            region_tallies=self.region_tallies,
         )
