@@ -38,6 +38,8 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.scoring.dij.DijResult
 
+::: pyradmc.scoring.dij.RegionTally
+
 ::: pyradmc.backends.warp.dij.DeviceDijResult
 
 ## Geometry and scoring

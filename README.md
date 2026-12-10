@@ -24,7 +24,11 @@ planning: sparse CSC columns with a per-entry statistical uncertainty, computed 
 from a single physics source by tagging every history's whole secondary family with its beamlet
 of origin. Scheduling — grouping, chunking, batch merging, which GPU gets which column — cannot
 change the matrix by one bit (test-pinned). The Warp engine can also hand the matrix over as
-device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. Measured end to
+device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. With
+`region_masks` it also keeps each column's per-batch dose over named regions, from which
+`DijResult.region_dose` gives a plan's region mean with an exact sigma; under the default
+correlated sampling the per-entry sigmas cannot give that (`examples/dij_region_sigma_demo.py`).
+Measured end to
 end on a laptop RTX 4070 at
 planning statistics: **~1.1e7 histories/s**, i.e. a 100-beamlet 6 MeV field at 2–3 %
 per-beamlet sigma in single-digit seconds.

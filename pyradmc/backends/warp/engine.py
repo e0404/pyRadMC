@@ -42,7 +42,9 @@ import numpy as np
 import warp as wp
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+    import numpy.typing as npt
 
 from pyradmc import (
     ECUT_MEV,
@@ -93,8 +95,10 @@ from pyradmc.scoring.dij import (
     DIJ_ROULETTE_SALT,
     DijAssembler,
     DijResult,
+    RegionTally,
     TruncationMode,
     check_truncation,
+    region_voxel_indices,
     resolve_truncation,
 )
 from pyradmc.scoring.dose import ScoringGeometry
@@ -701,6 +705,8 @@ class _DijShard:
     """
 
     blocks: dict[int, tuple[np.ndarray, object, object, object]] = field(default_factory=dict)
+    region_sums: dict[int, np.ndarray] = field(default_factory=dict)
+    """Per group start, ``(n_regions, group, n_batches)`` region tallies (if requested)."""
     deposited_quanta: int = 0
     escaped_quanta: int = 0
     unscored_quanta: int = 0
@@ -726,6 +732,83 @@ class _DijRun:
     energy_deposited: float
     energy_escaped: float
     energy_unscored: float
+    region_tallies: dict[str, RegionTally] | None = None
+
+
+@dataclass
+class _RegionTallyDevice:
+    """A shard's device state for ``region_masks``: voxel lists, scratch and tally.
+
+    ``tally`` is ``(region, local column, batch)`` with ``capacity`` columns per region
+    (the shard's widest group; later groups only shrink). Every slot a group uses is
+    written once per batch by :func:`region_tally.region_reduce_chunks`, so nothing
+    is cleared between groups. Allocated only when regions were requested.
+    """
+
+    names: list[str]
+    voxels: list  # wp.array(int32) per region
+    sizes: list[int]
+    lengths: list[int]
+    chunks: list[int]
+    capacity: int
+    n_batches: int
+    partial: object  # wp.array(float64), capacity * max(chunks)
+    tally: object  # wp.array(float64), n_regions * capacity * n_batches
+
+    @classmethod
+    def allocate(
+        cls, regions: dict[str, np.ndarray], capacity: int, n_batches: int, device: str
+    ) -> _RegionTallyDevice:
+        from pyradmc.backends.warp import region_tally
+
+        names = list(regions)
+        sizes = [int(regions[n].size) for n in names]
+        lengths = [region_tally.region_chunk_length(size) for size in sizes]
+        chunks = [-(-size // length) for size, length in zip(sizes, lengths, strict=True)]
+        voxels = [
+            wp.array(regions[n].astype(np.int32), dtype=wp.int32, device=device) for n in names
+        ]
+        partial = wp.zeros(capacity * max(chunks), dtype=wp.float64, device=device)
+        tally = wp.zeros(len(names) * capacity * n_batches, dtype=wp.float64, device=device)
+        return cls(names, voxels, sizes, lengths, chunks, capacity, n_batches, partial, tally)
+
+    def launch(self, edep, voxel_mass, n_voxels, group, batch, nhist, quantum, device, stream):
+        """Tally one batch of a group from its quanta map, before the fold consumes it."""
+        from pyradmc.backends.warp import region_tally
+
+        for r, (voxels, size, length, n_chunks) in enumerate(
+            zip(self.voxels, self.sizes, self.lengths, self.chunks, strict=True)
+        ):
+            _launch(
+                region_tally.region_partial_sums,
+                group * n_chunks,
+                [
+                    edep,
+                    voxel_mass,
+                    n_voxels,
+                    voxels,
+                    size,
+                    length,
+                    n_chunks,
+                    nhist,
+                    quantum,
+                    self.partial,
+                ],
+                device,
+                stream,
+            )
+            _launch(
+                region_tally.region_reduce_chunks,
+                group,
+                [self.partial, n_chunks, r, self.capacity, self.n_batches, batch, self.tally],
+                device,
+                stream,
+            )
+
+    def read(self, group: int) -> np.ndarray:
+        """Copy the group's ``(n_regions, group, n_batches)`` tallies to the host."""
+        host = self.tally.numpy().reshape(len(self.names), self.capacity, self.n_batches)
+        return host[:, :group, :].copy()
 
 
 @dataclass
@@ -2224,6 +2307,7 @@ class WarpEngine:
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
     ) -> DijResult:
         """Compute the Dij over the lattice; same contract as the reference engine.
 
@@ -2354,6 +2438,15 @@ class WarpEngine:
             calls with the same seed share their roulette draws as they share their
             transport streams. Unbiased for non-negative scores; negative entries
             are dropped in both modes. Recorded in ``DijResult.truncation_mode``.
+        region_masks
+            Optional ``{name: boolean mask}`` on the scoring grid, as in the reference
+            engine: the result's ``region_tallies`` keeps every column's per-batch dose
+            summed over each region, scored on the device from each batch's untruncated
+            quanta map before it is folded (:mod:`pyradmc.backends.warp.region_tally`;
+            deterministic, bit-inert to grouping, lanes and sharding), and
+            :meth:`~pyradmc.scoring.dij.DijResult.region_dose` turns it into a plan's
+            region mean or sum with its exact batch sigma. ``None`` (default) launches
+            nothing extra.
 
         See Also
         --------
@@ -2383,6 +2476,7 @@ class WarpEngine:
             physics=physics,
             device_blocks=False,
             truncation_mode=truncation_mode,
+            region_masks=region_masks,
         )
         assembler = DijAssembler(
             grid_shape=run.grid_shape,
@@ -2395,6 +2489,7 @@ class WarpEngine:
             provenance=run.provenance,
             truncation_mode=truncation_mode,
             seed=seed,
+            region_tallies=run.region_tallies,
         )
         # The assembler takes blocks in ascending, gap-free beamlet order; shards
         # finish in whatever order the devices happen to, so feed it from the merged
@@ -2431,6 +2526,7 @@ class WarpEngine:
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
     ) -> DeviceDijResult:
         """Compute the Dij exactly as :meth:`run_dij` does, and leave it on the device.
 
@@ -2526,6 +2622,7 @@ class WarpEngine:
             physics=physics,
             device_blocks=True,
             truncation_mode=truncation_mode,
+            region_masks=region_masks,
         )
         device = run.devices[0]
         n_beamlets = source.n_beamlets
@@ -2569,6 +2666,7 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             provenance=run.provenance,
             truncation_mode=truncation_mode,
+            region_tallies=run.region_tallies,
         )
 
     def _compute_dij(
@@ -2595,6 +2693,7 @@ class WarpEngine:
         physics: PhysicsOptions | str,
         device_blocks: bool,
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
     ) -> _DijRun:
         """Validate, schedule and run every beamlet group; merge shards and books.
 
@@ -2664,6 +2763,7 @@ class WarpEngine:
                 physics=physics,
                 device_blocks=device_blocks,
                 truncation_mode=truncation_mode,
+                region_masks=region_masks,
             )
         if kinds != frozenset({"photon"}) and source.warp_beamlet_sampler is not None:
             # The in-kernel sampler's signature returns no kind; it would start
@@ -2677,6 +2777,7 @@ class WarpEngine:
         scoring = self._scoring_geometry(scoring_grid)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
+        regions = region_voxel_indices(region_masks, scoring.shape)
 
         device_list = [self.device] if devices is None else list(dict.fromkeys(devices))
         if not device_list:
@@ -2797,6 +2898,7 @@ class WarpEngine:
             device_blocks=device_blocks,
             truncation_mode=truncation_mode,
             group_size_auto=group_size_auto,
+            regions=regions,
         )
         # Kernel modules are loaded up front whenever any host thread beyond this
         # one will launch (device workers or batch lanes): warp's module loading is
@@ -2815,6 +2917,10 @@ class WarpEngine:
                 wp.load_module(kernels, device=d)
                 if truncation_mode == "stochastic":
                     wp.load_module(sparsify, device=d)
+                if regions is not None:
+                    from pyradmc.backends.warp import region_tally
+
+                    wp.load_module(region_tally, device=d)
                 for model_kernel in model_kernels:
                     wp.load_module(model_kernel.module, device=d)
             if type(source) is SegmentedFanSource:
@@ -2851,6 +2957,16 @@ class WarpEngine:
         elif emitted_quanta:
             emitted_energy = float(emitted_quanta) * ENERGY_QUANTUM_MEV
         blocks = {gs: block for r in shard_results for gs, block in r.blocks.items()}
+        region_tallies = None
+        if regions is not None:
+            sums = np.zeros((len(regions), n_beamlets, n_batches))
+            for r in shard_results:
+                for gs, block in r.region_sums.items():
+                    sums[:, gs : gs + block.shape[1], :] = block
+            region_tallies = {
+                name: RegionTally(n_voxels=int(idx.size), batch_sums=sums[i].copy())
+                for i, (name, idx) in enumerate(regions.items())
+            }
         return _DijRun(
             blocks=blocks,
             group_starts=sorted(blocks),
@@ -2861,6 +2977,7 @@ class WarpEngine:
             energy_deposited=deposited_quanta * ENERGY_QUANTUM_MEV,
             energy_escaped=escaped_quanta * ENERGY_QUANTUM_MEV,
             energy_unscored=unscored_quanta * ENERGY_QUANTUM_MEV,
+            region_tallies=region_tallies,
         )
 
     def _run_dij_shard(
@@ -2891,6 +3008,7 @@ class WarpEngine:
         device_blocks: bool = False,
         truncation_mode: TruncationMode = "hard",
         group_size_auto: bool = False,
+        regions: dict[str, np.ndarray] | None = None,
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -3029,6 +3147,14 @@ class WarpEngine:
             dose_to_water=dose_to_water,
             device=device,
         )
+        # Region tallies (region_masks): sized at the widest group, which later groups
+        # only shrink from. None on the default path, where the fold launches nothing
+        # extra.
+        region_dev = (
+            _RegionTallyDevice.allocate(regions, max_group, n_batches, device)
+            if regions is not None
+            else None
+        )
         fold_args = dict(
             voxel_mass=voxel_mass,
             n_voxels=n_voxels,
@@ -3037,6 +3163,7 @@ class WarpEngine:
             s2=s2,
             total_q=total_q,
             device=device,
+            regions=region_dev,
         )
 
         # A device-resident Dij books its output against the memory left once the
@@ -3115,7 +3242,7 @@ class WarpEngine:
                         presampled_plan=plan,
                         **route_args,
                     )
-                    self._fold_dij_batch(res.edep, group, None, **fold_args)
+                    self._fold_dij_batch(res.edep, group, None, batch=batch, **fold_args)
             else:
                 self._run_dij_group_lanes(
                     lane_resources,
@@ -3149,6 +3276,10 @@ class WarpEngine:
                 device=device,
             )
             mean_dev, sigma_dev = s1, s2
+            if region_dev is not None:
+                # Every tally launch precedes this on the default stream, or on the
+                # fold stream the lanes path synchronized above.
+                shard.region_sums[group_start] = region_dev.read(group)
             # One readback for the group's books (per group, so no int64 sum spans
             # more than it did); it synchronizes the default stream.
             books = counters.read_books()
@@ -3575,8 +3706,26 @@ class WarpEngine:
         s2,
         total_q,
         device,
+        batch: int = 0,
+        regions: _RegionTallyDevice | None = None,
     ) -> None:
-        """Fold one batch's quanta map into the running sums (accumulate_dij_batch)."""
+        """Fold one batch's quanta map into the running sums (accumulate_dij_batch).
+
+        With ``regions``, the batch's region tallies are taken first, on the same
+        stream: the fold resets every entry it consumes.
+        """
+        if regions is not None:
+            regions.launch(
+                edep,
+                voxel_mass,
+                n_voxels,
+                group,
+                batch,
+                float(per_batch),
+                float(ENERGY_QUANTUM_MEV),
+                device,
+                stream,
+            )
         _launch(
             kernels.accumulate_dij_batch,
             group * n_voxels,
@@ -3663,7 +3812,7 @@ class WarpEngine:
                             cond.wait()
                         if state["failed"]:
                             return
-                        self._fold_dij_batch(res.edep, group, fold_stream, **fold_args)
+                        self._fold_dij_batch(res.edep, group, fold_stream, batch=b, **fold_args)
                         wp.synchronize_stream(fold_stream)
                         state["next_fold"] = b + 1
                         cond.notify_all()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -55,6 +56,7 @@ from pyradmc.scoring.dij import (
     DijAssembler,
     DijResult,
     TruncationMode,
+    region_voxel_indices,
     resolve_truncation,
 )
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
@@ -453,6 +455,7 @@ class ReferenceEngine:
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
     ) -> DijResult:
         """Compute the beamlet-resolved dose influence matrix over the lattice.
 
@@ -552,6 +555,14 @@ class ReferenceEngine:
             (:attr:`~pyradmc.geometry.source.BeamletSource.particle_kinds`; an
             undeclared source starts photons). Each primary is transported as
             the kind it carries.
+        region_masks
+            Optional ``{name: boolean mask}`` on the scoring grid. For each region the
+            result's ``region_tallies`` keeps every column's per-batch dose summed
+            over the region (:class:`~pyradmc.scoring.dij.RegionTally`), scored
+            from the untruncated batch doses, from which
+            :meth:`~pyradmc.scoring.dij.DijResult.region_dose` gives a plan's region
+            mean or sum with its exact batch sigma in either sampling mode. ``None``
+            (default) tallies nothing and costs nothing.
         """
         check_launch_domain(self.cross_sections, source.max_energy)
         truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
@@ -596,12 +607,14 @@ class ReferenceEngine:
                 progress=progress,
                 physics=physics,
                 truncation_mode=truncation_mode,
+                region_masks=region_masks,
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
-        scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets)
+        regions = region_voxel_indices(region_masks, scoring.shape)
+        scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets, regions)
         # Built before transport so a bad truncation argument fails before the run.
         assembler = DijAssembler(
             grid_shape=scoring.shape,
@@ -663,6 +676,7 @@ class ReferenceEngine:
             emitter.tick(n_beamlets * per_batch)
 
         block = scorer.finalize()
+        assembler.region_tallies = block.region_tallies
         assembler.add_block(0, block.dose, block.sigma)
         return assembler.finalize(
             energy_emitted=energy_emitted,

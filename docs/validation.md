@@ -78,9 +78,13 @@ are coupled the same way (docs/decisions.md, "Correlated sampling and region
 aggregates"; pinned in `TestRegionAggregateVariance`).
 
 This is a correctness trap rather than an inaccuracy: the individual numbers are right,
-and the numerically identical quadrature means something different in each mode. A
-plan-dose sigma from batch-resolved scoring, which `DijResult` does not carry, would be
-exact in either; the choice among the routes belongs to the planning adapter.
+and the numerically identical quadrature means something different in each mode. For a
+region mean or integral the exact route is the region tallies: `run_dij(...,
+region_masks={...})` and `DijResult.region_dose(region, weights)`, a sigma from the
+batch spread with every covariance in it, in either mode (pinned against the
+seed-to-seed spread on both engines in `tests/dij/test_dij_region_tally.py` and
+`test_dij_region_tally_warp.py`). DVH points are not linear in the columns and are not
+covered.
 
 ### The truncation gates hold for one plan at one history count
 

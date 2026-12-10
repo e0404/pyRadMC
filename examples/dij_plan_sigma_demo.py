@@ -62,7 +62,10 @@ seed spread was 0.48 / 0.95 / 2.10 % correlated against 0.19 to 0.21 % independe
 2 / 1 / 0.5 cm. That is 6 / 24 / 100 times the variance, against per-voxel factors of
 1.02 / 1.09 / 1.6. The body integral's variance was 13 / 48 / 230 times
 (docs/decisions.md, "Correlated sampling and region aggregates"). This script measures
-the per-voxel ratio only; its six seeds would not resolve an aggregate's spread.
+the per-voxel ratio only; its six seeds would not resolve an aggregate's spread. For a
+region's mean or integral there is an exact route in either mode, the region tallies
+(``run_dij(..., region_masks=...)`` and ``DijResult.region_dose``), demonstrated in
+``examples/dij_region_sigma_demo.py``.
 
 Run it from the repository root (requires the ``examples`` and ``warp`` extras)::
 
