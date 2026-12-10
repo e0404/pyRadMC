@@ -595,10 +595,13 @@ class DijResult:
             warnings.warn(
                 "this Dij was sampled with correlated columns: per-entry variances "
                 "are valid within a column, but the columns are statistically "
-                "dependent, so combining them across columns (e.g. a quadrature "
-                "plan-dose variance) omits their positive covariance and "
-                "under-reports the plan's noise, increasingly at fine beamlet pitch "
-                "(see examples/dij_plan_sigma_demo.py)",
+                "dependent, so combining them across columns (a quadrature "
+                "plan-dose variance) omits their positive covariance. Per voxel it "
+                "under-reports the plan's variance by up to about 1.5x at 5 mm "
+                "beamlets; for a region aggregate (a mean dose, an integral dose, "
+                "a DVH point) by one to two orders of magnitude. For a mean or an "
+                "integral use region_masks in run_dij and DijResult.region_dose "
+                "(AGENTS.md section 8)",
                 UserWarning,
                 stacklevel=2,
             )
