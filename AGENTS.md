@@ -151,8 +151,8 @@ This is test-pinned in `tests/unit/test_interface_contracts.py::test_product_int
 ### 2.8 Cutoffs and thresholds are accuracy-defining
 
 `ECUT` (electron production/transport cutoff, default 200 keV kinetic), `PCUT` (photon cutoff,
-default 50 keV), and the **Dij truncation threshold** (default 1e-3 relative to the beamlet
-column maximum) are not tuning knobs.
+default 50 keV), and the **Dij truncation threshold** (default 1e-4 relative to the beamlet
+column maximum, since 2026-12-10; it was 1e-3 for photons) are not tuning knobs.
 
 Never change a default silently. A change requires a test demonstrating its dosimetric effect.
 
@@ -476,17 +476,18 @@ These outlive the work that produced them. Each is a live constraint, not histor
   check the energy domain against. Any future process that can do the same (it would have
   to add rest mass) belongs in that function, not in a table margin.
 - **The Dij has two truncation modes; neither is free, and the default stays `"hard"`,
-  at 1e-3 for photon beamlets and 1e-4 for electron and positron beamlets.** With
+  at 1e-4 for photon, electron and positron beamlets alike.** With
   `t = truncation * column_max` (default resolved per call from the source's primary
-  kinds by `pyradmc.scoring.dij.resolve_truncation`: `DIJ_TRUNCATION_RELATIVE` = 1e-3,
-  or `DIJ_TRUNCATION_RELATIVE_CHARGED` = 1e-4 as soon as a primary is charged),
+  kinds by `pyradmc.scoring.dij.resolve_truncation`: `DIJ_TRUNCATION_RELATIVE` = 1e-4,
+  or `DIJ_TRUNCATION_RELATIVE_CHARGED` = 1e-4 as soon as a primary is charged; two
+  constants so the modalities can differ again by a measured decision),
   an entry with `m >= t` is kept unchanged in both modes; the modes differ below `t`.
   Changing the default mode or threshold is a maintainer decision (section 2.8). Both
   sides, measured:
   - **`"hard"` drops every entry below `t`, and the dose it removes grows with the
     histories per beamlet.** At low statistics a lone hit in a tail voxel clears `t`
     and survives; at high statistics the tail converges below `t` and is dropped
-    whole. On a TG-119 arc, truncated over untruncated at 20k / 40k / 80k / 160k
+    whole. At 1e-3, on a TG-119 arc, truncated over untruncated at 20k / 40k / 80k / 160k
     histories per beamlet: body 0.992 / 0.979 / 0.947 / 0.894, target 0.997 / 0.992 /
     0.980 / 0.962, while the untruncated matrix is independent of the histories within
     0.03 %. A 400-beamlet 10 x 10 cm field in water keeps 0.953 of the plan dose at 20k
@@ -529,15 +530,24 @@ These outlive the work that produced them. Each is a live constraint, not histor
     above 1e-3; above about 3e4 histories the cut is a fixed offset: a 400-spot plan
     loses 1.1 to 2.1 % of the prescription in the target at 100 to 250 MeV and 3 to 5 %
     of the integral dose at 1e-3, and under 0.1 % / about 0.4 % at 1e-4, for 2.1 to 3.3
-    times the entries. The same study found 5 mm 6 MV beamlets at 1e6 histories losing
-    8 to 12 % of the target dose at 1e-3, far beyond the TG-119 numbers above.
-    Re-measured on a clinical photon plan (docs/decisions.md, "Photon Dij truncation on
-    a clinical plan", 2026-12-09): both are one curve read at different histories. At realistic
-    statistics, 1e5 to 5e5 histories per 5 mm beamlet on a 3 mm grid, hard 1e-3 removes
-    3 to 8 % of the TG-119 target dose, rising to a plateau near 9 % above 1e6. A plan
-    optimized on it delivers 5 to 6 % more to the target than it shows. The photon
-    default is unchanged pending the maintainer's decision on that record (open, not a
-    decision).
+    times the entries.
+  - **Photon beamlets default to 1e-4 too** (maintainer decision 2026-12-10,
+    docs/decisions.md "Photon Dij truncation on a clinical plan"). A 5 mm 6 MV column
+    carries a broad scatter tail, so at 1e-3 the hard bias saturates late and high: on
+    TG-119 (nine fields, 3 mm voxels) it removed 3 to 8 % of the target dose at
+    realistic statistics, 1e5 to 5e5 histories per beamlet (1 % plan sigma in the target
+    at 4e5), rising to a plateau near 9.4 % above 1e6, and a plan optimized on it
+    delivered 5 to 6 % more to the target than it showed. The VHEE study's 8 to 12 % at
+    1e6 is the same curve read at more histories and a deeper target. At 1e-4 the
+    target and core move by at most 0.24 % of the prescription (about 0.5 % at the
+    plateau). The lung repeat (a 7-field plan in the perf tier's thorax, lung density
+    0.25) moved them by at most 0.05 %, so the heterogeneous plan was not less forgiving
+    there. The low-dose bands still read low and grow with the histories (1-10 % of Rx:
+    2.6 / 6.6 / 15 % at 2e5 / 4e5 / 8e5 on TG-119), and the matrix holds about 9 times
+    the 1e-3 entries at 4e5 (6.8 GB for nine fields, 27 GB for a 36-beam arc).
+    Stochastic 3e-4 was measured as the unbiased alternative at about the same size
+    (noise below the Monte Carlo sigma up to 8e5) and not chosen. The DVH effect is
+    pinned in `tests/dij/test_dij_truncation_dvh.py`.
 
   Neither mode is recommended here: the choice trades a measured bias against a
   measured noise, and is the planner's and the maintainer's. These details bind the
