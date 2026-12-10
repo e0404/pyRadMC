@@ -81,11 +81,13 @@ def resolve_truncation(truncation: float | None, primary_kinds: Collection[str])
     """Return the relative truncation threshold a ``run_dij`` call uses.
 
     ``None`` is the default for the beamlets' primaries:
-    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-3) for photons,
-    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) as soon as any primary
-    is an electron or a positron (the smaller one for a mixed source). An explicit
-    value is used as given. Accuracy-defining (AGENTS.md 2.8): both values are
-    measured defaults, recorded on the result's ``truncation``.
+    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` for photons,
+    :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` as soon as any primary is an
+    electron or a positron (the smaller one for a mixed source). Both are 1e-4 since
+    2026-12-10; they stay two constants so the modalities can differ again by a
+    measured decision. An explicit value is used as given. Accuracy-defining
+    (AGENTS.md 2.8): both values are measured defaults, recorded on the result's
+    ``truncation``.
     """
     from pyradmc import DIJ_TRUNCATION_RELATIVE, DIJ_TRUNCATION_RELATIVE_CHARGED
 

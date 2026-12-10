@@ -490,9 +490,9 @@ class ReferenceEngine:
             Per-column relative truncation threshold. Accuracy-defining
             (AGENTS.md 2.8): the default ``None`` resolves from the source's
             primary kinds (:func:`~pyradmc.scoring.dij.resolve_truncation`):
-            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-3) for photon beamlets,
-            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) when they start
-            electrons or positrons. A value in a call is a visible, greppable
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-4) for photon beamlets,
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (also 1e-4) when they
+            start electrons or positrons. A value in a call is a visible, greppable
             decision; the result records the one used.
         truncation_mode
             What happens to the entries below the threshold (see

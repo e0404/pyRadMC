@@ -14,13 +14,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource, ParallelBeamSource
 from pyradmc.rng.host import HostRNG
 from tests.conftest import SEED, assert_chi2_consistent_batched
+
+FORMER_DEFAULT = 1.0e-3  # the photon Dij default until 2026-12-10
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -302,7 +303,7 @@ class TestTruncationAgainstDVH:
         """Dose received by at least ``volume_percent`` of the ROI volume."""
         return float(np.percentile(dose_in_roi, 100.0 - volume_percent))
 
-    def test_default_truncation_moves_dvh_endpoints_less_than_half_a_percent(
+    def test_hard_truncation_moves_dvh_endpoints_less_than_half_a_percent(
         self, device: str
     ) -> None:
         grid = VoxelGrid.uniform_water(shape=(16, 16, 24), spacing=(1.0, 1.0, 0.5))
@@ -315,8 +316,11 @@ class TestTruncationAgainstDVH:
         # needs enough histories for truncation to have real work to do.
         kwargs = dict(n_histories_per_beamlet=24_000, n_batches=4, seed=SEED)
         full = engine.run_dij(source, truncation=0.0, **kwargs)
-        cut = engine.run_dij(source, **kwargs)  # default DIJ_TRUNCATION_RELATIVE
-        assert cut.truncation == DIJ_TRUNCATION_RELATIVE
+        # 1e-3, the photon default until 2026-12-10, at which this gate was set; the
+        # 1e-4 default removes too little here for the non-vacuity guard, and its DVH
+        # effect is pinned in test_dij_truncation_dvh.py.
+        cut = engine.run_dij(source, truncation=FORMER_DEFAULT, **kwargs)
+        assert cut.truncation == FORMER_DEFAULT
 
         # Non-vacuity: the threshold must actually remove entries, or this test
         # certifies nothing about it.
@@ -333,7 +337,7 @@ class TestTruncationAgainstDVH:
             d_cut = self._dvh_d(dose_cut[roi], volume_percent)
             assert abs(d_cut - d_full) <= 5.0e-3 * d_full, (
                 f"D{volume_percent:g} moved by {abs(d_cut - d_full) / d_full:.2e} "
-                "relative under default truncation"
+                "relative under hard truncation at 1e-3"
             )
         # The tail bias is one-sided: truncation only removes dose.
         assert np.all(dose_cut <= dose_full + 1e-30)

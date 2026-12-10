@@ -27,7 +27,6 @@ from typing import ClassVar
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
@@ -49,6 +48,9 @@ DEVICES = [
     pytest.param("cuda:0", marks=pytest.mark.gpu),
 ]
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 N = 2_000
 # Two-sided normal false-alarm probability of 6.3e-5 per z-score assertion.
 K_SIGMA = 4.0
@@ -90,6 +92,7 @@ def _beamlet(n_x: int = 1, n_y: int = 1) -> BeamletGridSource:
 
 
 def _run(engine, n: int, source: BeamletGridSource | None = None, **kwargs) -> DijResult:
+    kwargs.setdefault("truncation", THRESHOLD)
     return engine.run_dij(
         _beamlet() if source is None else source,
         n_histories_per_beamlet=n,
@@ -102,7 +105,7 @@ def _run(engine, n: int, source: BeamletGridSource | None = None, **kwargs) -> D
 
 def _roulette_variance(full: DijResult, j: int) -> tuple[float, int]:
     m = full.column_dense(j).ravel()
-    t = DIJ_TRUNCATION_RELATIVE * m.max()
+    t = THRESHOLD * m.max()
     tail = m[(m > 0.0) & (m < t)]
     return float(np.sum(tail * (t - tail))), int(tail.size)
 
@@ -184,7 +187,7 @@ class TestColumnSum:
         mean = full.column_dense(0).reshape(1, -1)
         sigma = full.sigma_dense(0).reshape(1, -1)
         counts, idx, val, sig = _sweep(
-            device, mean, sigma, DIJ_TRUNCATION_RELATIVE, roulette_seed=SEED ^ DIJ_ROULETTE_SALT
+            device, mean, sigma, THRESHOLD, roulette_seed=SEED ^ DIJ_ROULETTE_SALT
         )
         assert np.array_equal(sto.indptr, [0, counts[0]])
         assert np.array_equal(sto.indices, idx)
@@ -196,7 +199,11 @@ class TestDeterminism:
     """Within one device, the stochastic matrix is as scheduling-inert as the hard one."""
 
     KW: ClassVar[dict[str, object]] = dict(
-        n_histories_per_beamlet=800, n_batches=4, seed=SEED, truncation_mode="stochastic"
+        n_histories_per_beamlet=800,
+        n_batches=4,
+        seed=SEED,
+        truncation_mode="stochastic",
+        truncation=THRESHOLD,
     )
 
     def _lattice_run(self, device: str, engine_kw=None, **kw) -> DijResult:
@@ -249,6 +256,7 @@ def test_concurrent_batches_are_inert(lanes: int) -> None:
         seed=SEED,
         beamlet_group_size=2,
         truncation_mode="stochastic",
+        truncation=THRESHOLD,
     )
     want = _warp("cuda:0").run_dij(_beamlet(2, 2), **kw)
     _assert_bitwise(_warp("cuda:0").run_dij(_beamlet(2, 2), concurrent_batches=lanes, **kw), want)
@@ -265,6 +273,7 @@ def test_sharded_columns_are_bit_identical_to_their_own_device() -> None:
         seed=SEED,
         beamlet_group_size=1,
         truncation_mode="stochastic",
+        truncation=THRESHOLD,
     )
     source = _beamlet(2, 2)
     sharded = _warp("cuda:0").run_dij(source, devices=["cuda:0", "cpu"], **kw)
@@ -285,7 +294,13 @@ def test_device_output_equals_the_host_returning_path(device: str, kind: str) ->
     """Both paths run the same kernels: ``to_host()`` equals ``run_dij`` field for field."""
     grid, source, kwargs = _case(kind)
     engine = _output_engine(grid, device)
-    common = dict(seed=SEED, beamlet_group_size=2, truncation_mode="stochastic", **kwargs)
+    common = dict(
+        seed=SEED,
+        beamlet_group_size=2,
+        truncation_mode="stochastic",
+        truncation=THRESHOLD,
+        **kwargs,
+    )
     want = engine.run_dij(source, **common)
     got = engine.run_dij_device(source, **common)
     assert got.truncation_mode == "stochastic"
@@ -304,14 +319,14 @@ def plan(device: str):
     )
     kwargs = dict(n_histories_per_beamlet=24_000, n_batches=4, seed=SEED)
     full = engine.run_dij(source, truncation=0.0, **kwargs)
-    sto = engine.run_dij(source, truncation_mode="stochastic", **kwargs)
-    hard = engine.run_dij(source, **kwargs)
+    sto = engine.run_dij(source, truncation_mode="stochastic", truncation=THRESHOLD, **kwargs)
+    hard = engine.run_dij(source, truncation=THRESHOLD, **kwargs)
     w = np.ones(source.n_beamlets)
     variance = np.zeros(full.n_voxels)
     reach = np.zeros(full.n_voxels)
     for j in range(source.n_beamlets):
         m = full.column_dense(j).ravel()
-        t = DIJ_TRUNCATION_RELATIVE * m.max()
+        t = THRESHOLD * m.max()
         tail = (m > 0.0) & (m < t)
         variance += np.where(tail, w[j] ** 2 * m * (t - m), 0.0)
         reach += np.where(tail, w[j] * np.maximum(m, t - m), 0.0)

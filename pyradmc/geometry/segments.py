@@ -74,7 +74,7 @@ history, no change to any normalization — and only its variance moves. That ho
 for the estimate itself; a Dij *truncated* at a threshold (``run_dij``'s default)
 is not unbiased under either sampler, and since the threshold acts on the noise,
 which this option changes, the truncated low-dose tail moves too (measured about
-1 % below 2 % of the maximum at the default 1e-3, sign depending on the region;
+1 % below 2 % of the maximum at 1e-3, the default then, sign depending on the region;
 ``docs/decisions.md``). Compare the two samplers, or rely on the tail, at
 ``truncation=0``. No
 approximation: any ``A_s`` inside ``F`` is unbiased; a poor ``A_s`` only costs

@@ -1,13 +1,15 @@
 """The Dij truncation default follows the primary kinds a beamlet source starts.
 
-Photon beamlets keep :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-3). A source that
-starts electrons or positrons gets :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED`
-(1e-4): measured on VHEE spots, the hard cut at 1e-3 under-doses the target of a
-400-spot plan by a fixed 1.1-2.1 % of the prescription at 100-250 MeV, at 1e-4 by
-under 0.1 % (docs/decisions.md, "Dij size and truncation at VHEE energies";
-maintainer decision 2026-12-04). An explicit ``truncation`` is used as given; a
-mixed source takes the smaller threshold. The resolved value is the one recorded
-on the result.
+Photon beamlets get :data:`pyradmc.DIJ_TRUNCATION_RELATIVE`, a source that starts
+electrons or positrons :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED`. Both are
+1e-4: charged since the VHEE measurement (docs/decisions.md, "Dij size and
+truncation at VHEE energies"; maintainer decision 2026-12-04), photons since the
+TG-119 and lung measurement (docs/decisions.md, "Photon Dij truncation on a clinical
+plan"; maintainer decision 2026-12-10; its DVH effect is pinned in
+``test_dij_truncation_dvh.py``). They stay two constants resolved per call, so the
+modalities can differ again by a measured decision. An explicit ``truncation`` is
+used as given; a mixed source takes the smaller threshold. The resolved value is the
+one recorded on the result.
 """
 
 from __future__ import annotations
@@ -27,8 +29,8 @@ from pyradmc.scoring.dij import resolve_truncation
 from tests.conftest import SEED
 
 
-def test_the_charged_default_is_the_measured_one() -> None:
-    assert DIJ_TRUNCATION_RELATIVE == 1.0e-3
+def test_the_defaults_are_the_measured_ones() -> None:
+    assert DIJ_TRUNCATION_RELATIVE == 1.0e-4
     assert DIJ_TRUNCATION_RELATIVE_CHARGED == 1.0e-4
 
 

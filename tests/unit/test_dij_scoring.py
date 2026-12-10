@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE, GY_PER_MEV_PER_G
+from pyradmc import GY_PER_MEV_PER_G
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult
 
@@ -23,6 +23,9 @@ def _grid() -> VoxelGrid:
     return VoxelGrid.uniform_water(shape=(2, 2, 2), spacing=(1.0, 1.0, 1.0))
 
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 N_VOX = 8
 
 
@@ -134,7 +137,7 @@ class TestDijAssembler:
     def test_truncation_drops_below_relative_column_max(self) -> None:
         dose = np.zeros((1, N_VOX))
         dose[0, :4] = [10.0, 10.0e-3, 9.0e-3, 0.0]  # threshold at 1e-3 * 10 = 1e-2
-        dij = self._assemble(dose, np.zeros_like(dose), DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, np.zeros_like(dose), THRESHOLD)
         kept = dij.column_dense(0).ravel()
         assert kept[0] == pytest.approx(10.0)
         assert kept[1] == pytest.approx(10.0e-3)  # exactly at threshold: kept
@@ -146,7 +149,7 @@ class TestDijAssembler:
         dose[0, 0] = 100.0
         dose[1, 0] = 1.0
         dose[1, 1] = 5.0e-3  # above 1e-3 of *its own* column max, kept
-        dij = self._assemble(dose, np.zeros_like(dose), DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, np.zeros_like(dose), THRESHOLD)
         assert dij.column_dense(1).ravel()[1] == pytest.approx(5.0e-3)
 
     def test_zero_truncation_keeps_every_nonzero_entry(self) -> None:
@@ -160,7 +163,7 @@ class TestDijAssembler:
         sigma = np.zeros((1, N_VOX))
         dose[0, :3] = [1.0, 0.5, 1.0e-5]
         sigma[0, :3] = [0.1, 0.05, 0.9]
-        dij = self._assemble(dose, sigma, DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, sigma, THRESHOLD)
         np.testing.assert_allclose(dij.sigma_dense(0).ravel()[:2], [0.1, 0.05])
         assert dij.sigma_dense(0).ravel()[2] == 0.0
 
@@ -231,7 +234,7 @@ class TestDijConsumerHooks:
             n_beamlets=2,
             n_histories_per_beamlet=4,
             n_batches=2,
-            truncation=DIJ_TRUNCATION_RELATIVE,
+            truncation=THRESHOLD,
             indptr=np.array([0, 2, 3]),
             indices=np.array([0, 5, 7]),
             dose=np.array([1.0, 2.0, 3.0]),

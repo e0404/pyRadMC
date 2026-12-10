@@ -2977,7 +2977,7 @@ and float32 rounds the stored sigma, so neither is bit-inert; neither was done.
 `run_dij_device` budgeting its own output in the auto group size would remove the
 out-of-memory failure above; it is scheduling only, but it is not done here.
 
-## Photon Dij truncation on a clinical plan, 2026-12-09 (awaiting the maintainer's decision)
+## Photon Dij truncation on a clinical plan, 2026-12-09
 
 The VHEE record above left the photon default (`DIJ_TRUNCATION_RELATIVE` = 1e-3, hard)
 open until it was measured on a clinical photon plan at realistic histories per beamlet.
@@ -3293,8 +3293,8 @@ heterogeneous geometry (below).
 **Not measured, open.**
 
 - A heterogeneous photon plan (lung). TG-119 is water with HU noise, and section 8 warns
-  that a homogeneous phantom has been measured about twice as forgiving. A wider scatter
-  tail in lung likely makes the hard bias larger; this is unmeasured.
+  that a homogeneous phantom has been measured about twice as forgiving. Measured on
+  2026-12-10, below.
 - MLC-collimated beamlets (leaf penumbra and transmission), other bixel sizes on TG-119
   (1 cm only in water), and 10 to 18 MV.
 - Stochastic 3e-4 was optimized at 4e5 only; at the other counts its entries and noise
@@ -3308,6 +3308,66 @@ heterogeneous geometry (below).
   shapes the plan, not the truncated-against-untruncated comparison of the same weights.
 - Why the 2026-11-25 arc's target bias is about 0.77 times this rebuild's (its body
   matches): its setup is not recorded.
+
+**Lung repeat, 2026-12-10.** The precondition the maintainer set for the decision: hard
+1e-4 within about 0.5 % of Rx in target and OAR on a heterogeneous plan. matRad's
+phantoms in pyRadPlan have no lung case (BOXPHANTOM, HEAD_AND_NECK, LIVER, PROSTATE,
+TG119), so the phantom is the perf tier's synthetic thorax
+(`tests/perf/test_ct_throughput.py::thorax_hu`; 128 x 64 x 80 voxels of 3 mm: adipose
+shell, water interior, two lungs at -750 HU, which the default calibration makes lung
+of density 0.25, spine and sternum at 700 HU). Added for the plan: a water-density
+spherical tumour of 2 cm radius in the right lung (the target, 1208 voxels), the
+ipsilateral lung minus the target as the OAR, and a spinal canal of 0.75 cm radius at
+the spine's centre, made water ("cord"). Seven coplanar fields at 0, 51, ..., 306
+degrees about the cranio-caudal axis, 6 MV, 5 mm open bixels (808 beamlets), two seed
+replicas at 2e5 and 4e5, otherwise as above. The optimized objective: target squared
+deviation from 50 Gy (1000), ipsilateral lung overdose above 20 Gy (300), cord above
+30 Gy (300), body above 30 Gy (100). Its untruncated optimum: target D98 47.7 Gy,
+ipsilateral lung mean 4.2 Gy, cord D2 about 1 Gy. Column sigma 3.1 / 2.2 %, the
+optimized plan's target sigma 1.3 / 0.9 % at 2e5 / 4e5. Mean of the two replicas;
+their half difference is at most 0.03 % of Rx for target and OARs:
+
+| histories | rule | uniform: target mean / D98 / lung mean / lung D10 / cord D2 / body / NT 1-10 % | optimized, planned − delivered: same columns |
+|---|---|---|---|
+| 2e5 | hard 1e-3 | −1.95 / −1.73 / −0.55 / −1.00 / −0.69 / −6.2 / −16.3 | −1.16 / −1.04 / −0.34 / −0.62 / −0.47 / −6.5 / −21.3 |
+| 2e5 | hard 3e-4 | −0.25 / −0.22 / −0.06 / −0.09 / −0.15 / −1.2 / −3.6 | −0.14 / −0.11 / −0.04 / −0.06 / −0.10 / −1.2 / −4.7 |
+| 2e5 | hard 1e-4 | −0.03 / −0.03 / −0.01 / −0.01 / −0.02 / −0.2 / −0.6 | −0.02 / −0.01 / −0.00 / −0.01 / −0.02 / −0.2 / −0.7 |
+| 4e5 | hard 1e-3 | −2.57 / −2.39 / −0.98 / −1.59 / −0.86 / −8.5 / −19.6 | −1.56 / −1.41 / −0.62 / −0.98 / −0.52 / −8.9 / −26.3 |
+| 4e5 | hard 3e-4 | −0.43 / −0.38 / −0.15 / −0.19 / −0.32 / −2.6 / −7.6 | −0.21 / −0.21 / −0.09 / −0.12 / −0.20 / −2.8 / −10.2 |
+| 4e5 | hard 1e-4 | −0.05 / −0.04 / −0.02 / −0.02 / −0.06 / −0.5 / −1.3 | −0.02 / −0.02 / −0.01 / −0.02 / −0.03 / −0.5 / −1.8 |
+
+The stochastic rule at 1e-3 was unbiased throughout (every mean within 0.01). The
+0.1-1 % band reads −3.6 / −9.7 % at 1e-4 and −83 / −94 % at 1e-3. Entries at 4e5:
+untruncated 88M, hard 1e-3 15M, hard 1e-4 69M (4.6 times), stochastic 1e-3 36M.
+
+**The precondition holds: hard 1e-4 moves target, ipsilateral lung and cord by at most
+0.06 % of Rx, uniform and optimized.** This lung plan is *more* forgiving than TG-119
+at the same counts (1e-3: −2.6 % against −7.6 % in the target at 4e5, uniform). The
+case differs in more than the density: its target is a 4 cm sphere, so few distant
+beamlets add scatter to it, and the beams cross 0.25 g/cm³ lung, where the scatter
+tail is longer but thinner per voxel. So it does not show that heterogeneity is
+harmless in general. It shows that this lung geometry does not break the 1e-4 bound
+TG-119 set. In relative terms the planner's ipsilateral-lung mean at 1e-3 was 7 to 8 %
+low (4.0 Gy shown, 4.3 Gy delivered at 4e5); at 1e-4, 0.2 %.
+
+**Decided 2026-12-10:** the maintainer made the hard rule at 1e-4 the photon default,
+the same rule and threshold as for charged primaries (`DIJ_TRUNCATION_RELATIVE` = 1e-4;
+`DIJ_TRUNCATION_RELATIVE_CHARGED` stays, also 1e-4, and `resolve_truncation` keeps
+resolving per call, so the modalities can differ again). Stochastic 3e-4, recommended
+above, was not chosen; the deterministic rule keeps the target and OARs within 0.24 %
+of Rx at realistic statistics and adds no noise. Its cost, recorded with the decision:
+about 9 times the entries of 1e-3 at 4e5 histories per beamlet, and low-dose bands
+that still read low and more so with more histories (1-10 % of Rx: 2.6 / 6.6 / 15 % at
+2e5 / 4e5 / 8e5 on TG-119). The effect on DVH endpoints is pinned in
+`tests/dij/test_dij_truncation_dvh.py`. On a 10 x 10 cm field of 1 cm beamlets in 1 cm
+voxels at 16000 histories (KERMA, the tail converged), 1e-3 removes 1.7 % of the
+target mean and 1.9 % of its D98 and 44 % of an out-of-field OAR's mean; 1e-4 removes
+0.08 %, 0.06 % and 2.8 %. Over 20 seeds the ranges were 1.65 to 2.09 % / 1.26 to 2.29 % /
+42 to 52 % against 0.06 to 0.10 % / 0.04 to 0.12 % / 2.2 to 3.8 %, so the bounds hold with
+margin. Tests that pinned 1e-3 for their own design (tail counts sized for it, the
+nine-beamlet DVH gate, the assembler's rule) now pass 1e-3 explicitly. In
+`examples/dij_truncation_demo.py` the 400-beamlet field keeps 0.9909 of its plan dose
+at 80k under the new default, against 0.937 at 1e-3.
 
 ## Correlated sampling and region aggregates, 2026-12-10
 
