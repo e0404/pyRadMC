@@ -66,6 +66,16 @@ every pitch and matches the batch sigma of a direct forward run. `variance_csc()
 per-column variance and warns on a correlated Dij; the reference engine pins both
 statements in `tests/dij/test_dij_correlated.py`.
 
+Those factors are **per voxel**. Do not apply them to a region aggregate (a mean dose,
+an integral dose, a DVH point). Summing over voxels cancels each voxel's independent
+noise but not the noise every correlated column shares, so the aggregate keeps roughly
+the noise of one beamlet's histories. At equal total histories, a target mean's
+variance was 6 / 24 / 100 times that from an independent Dij at 2 / 1 / 0.5 cm, and the
+body integral's 13 / 48 / 230 times. The photon TG-119 plan showed the same tenfold
+spread in the target mean. Fields computed in separate `run_dij` calls with one seed
+are coupled the same way (docs/decisions.md, "Correlated sampling and region
+aggregates"; pinned in `TestRegionAggregateVariance`).
+
 This is a correctness trap rather than an inaccuracy: the individual numbers are right,
 and the numerically identical quadrature means something different in each mode. A
 plan-dose sigma from batch-resolved scoring, which `DijResult` does not carry, would be

@@ -176,7 +176,10 @@ plan_dose = matrix @ weights # the loop an optimizer runs thousands of times
     are therefore statistically **dependent**. Per-column sigmas remain valid on their
     own — per-beamlet QA is unaffected — but summing across columns to get a plan-dose
     sigma is invalid. `dij.variance_csc()` exports per-column variance and warns about
-    exactly this. A per-batch plan-dose sigma is a known gap.
+    exactly this. Per voxel the quadrature is low by a factor of up to about 1.5 in
+    variance. For a mean dose, an integral dose or a DVH point it is low by one to two
+    orders of magnitude, because the noise the columns share does not average out over
+    voxels. A per-batch plan-dose sigma is a known gap.
 
 ### Truncation: hard or stochastic
 

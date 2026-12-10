@@ -8,9 +8,9 @@ pitches (2, 1 and 0.5 cm), for an open field at uniform weights:
 1. a Dij with **independent** columns (``correlated=False``): plan dose and quadrature
    sigma as a matrix-vector product;
 2. the same Dij with **correlated** columns (``correlated=True``, the shipped default,
-   which shares random streams across beamlets to make plan *differences* nearly
-   noise-free): again plan dose and quadrature sigma — note the result caveat
-   ``variance_csc`` raises;
+   which shares random streams across beamlets so that comparisons *between* beamlets,
+   which an optimizer trades on, are nearly noise-free): again plan dose and quadrature
+   sigma. Note the result caveat ``variance_csc`` raises;
 3. a **direct forward simulation** of the open field with the same number of
    independent histories: dose and batch sigma from the transport itself.
 
@@ -26,7 +26,8 @@ Renders one figure (``dij_plan_sigma_demo.png``, saved beside this script):
   *smoother*, not noisier: every beamlet replays the same histories, so its noise is
   spatially coherent rather than smaller — that coherence is the covariance the
   middle panel measures.
-- **Middle**: the variance ratios versus beamlet pitch. *Empirical / quadrature* is 1
+- **Middle**: the per-voxel variance ratios versus beamlet pitch (seed spread over
+  quadrature, each summed over the voxels of the field core). *Empirical / quadrature* is 1
   for independent columns at every pitch: the column sigmas of an independent Dij
   combine in quadrature into an exact plan sigma. For correlated columns it rises above
   1 as the beamlets get finer: shared streams make corresponding histories of
@@ -47,9 +48,21 @@ Measured on the shipped physics (6 MeV, water, 0.4 cm voxels; CUDA, 1.6e7 histor
 per Dij, 6 seeds): correlated empirical/quadrature = 1.02 at 2 cm pitch, 1.07 at 1 cm,
 1.4 at 0.5 cm (1.46 in an 8-seed rerun), against 1.00 for independent columns at every
 pitch; quadrature/direct is 1.00 in both modes. The take-away for a
-planning adapter: ``variance_csc`` from an *independent* Dij is a valid plan-variance
-source; from a *correlated* Dij it is a lower bound whose shortfall grows with beamlet
-resolution, and the caveat it warns with is not decorative.
+planning adapter: ``variance_csc`` from an *independent* Dij is a valid per-voxel
+plan-variance source; from a *correlated* Dij it is a lower bound whose shortfall grows
+with beamlet resolution, and the caveat it warns with is not decorative.
+
+**These are per-voxel factors. Do not apply them to a region aggregate.** A mean dose,
+an integral dose or a DVH point sums many voxels. That cancels the independent noise
+of each voxel but not the noise every correlated column shares, so the aggregate keeps
+roughly the noise of one beamlet's histories. Measured on a smaller version of this
+setup (a 20 cm water cube, the same 0.4 cm voxels and 6 MeV beamlets, an 8 x 8 cm field,
+a 4 cm target at 6-10 cm depth, 8e6 histories per Dij, 40 seeds), the target mean's
+seed spread was 0.48 / 0.95 / 2.10 % correlated against 0.19 to 0.21 % independent at
+2 / 1 / 0.5 cm. That is 6 / 24 / 100 times the variance, against per-voxel factors of
+1.02 / 1.09 / 1.6. The body integral's variance was 13 / 48 / 230 times
+(docs/decisions.md, "Correlated sampling and region aggregates"). This script measures
+the per-voxel ratio only; its six seeds would not resolve an aggregate's spread.
 
 Run it from the repository root (requires the ``examples`` and ``warp`` extras)::
 
@@ -275,7 +288,7 @@ def ratio_panel(ax: Axes, summaries: list[tuple[float, dict]]) -> None:
     ax.set_xticklabels([f"{p:g}" for p in pitches])
     ax.invert_xaxis()
     ax.set_xlabel("beamlet pitch (cm)", fontsize=9, color=INK)
-    ax.set_ylabel("plan-variance ratio (field core)", fontsize=9, color=INK)
+    ax.set_ylabel("per-voxel plan-variance ratio (field core)", fontsize=9, color=INK)
     ax.set_title(
         "quadrature is exact for independent columns\nand a lower bound for correlated ones",
         fontsize=10,

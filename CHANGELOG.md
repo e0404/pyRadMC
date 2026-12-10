@@ -18,6 +18,21 @@ RNG fix below changes every Warp result bit-wise, statistically unchanged.
 
 ### Added
 
+- **The plan-uncertainty caveat of a correlated Dij now covers region aggregates
+  (documentation and a test; no dose moves).** The documented shortfall of the
+  `variance_csc() @ w**2` quadrature (1.02 / 1.07 / 1.4 in variance at 2 / 1 / 0.5 cm
+  beamlets) is per voxel. A mean dose, an integral dose or a DVH point from a correlated
+  Dij is far noisier, because every column replays the same histories and the shared
+  noise does not average out over voxels. 6 MeV in water, at equal total histories:
+  the target mean's variance was 6 / 24 / 100 times that from an independent Dij, the
+  body integral's 13 / 48 / 230 times. Propagated with independent voxels, the
+  quadrature under-reports the target mean's sigma 5 / 10 / 22 times. Four 6 MV fields
+  computed with one seed are coupled the same way. The correlation's benefit is in
+  comparisons between beamlets, whose variance falls to 0.05 to 0.1 of independent; a
+  plan difference after a weight change is not quieter. Recorded in docs/decisions.md
+  ("Correlated sampling and region aggregates") and AGENTS.md section 8, stated in the
+  `DijResult` and `variance_csc` docstrings and in `examples/dij_plan_sigma_demo.py`.
+  Pinned in `tests/dij/test_dij_correlated.py::TestRegionAggregateVariance`.
 - **Pre-declared retries for calibrated statistical tests, and a block Hotelling
   oracle (tests only; no dose moves).** `tests/conftest.py` gains `calibrated_retry`,
   `run_calibrated` and `RetryPlan`: a test whose per-run false-alarm rate was measured

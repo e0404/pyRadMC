@@ -319,9 +319,12 @@ class DijResult:
     stochastic-mode caveat above), but their
     quadrature across columns (``variance @ weights**2``) omits the positive
     cross-column covariance, which is not carried here, and so under-reports a
-    plan's noise — increasingly at fine beamlet pitch (measured in
-    ``examples/dij_plan_sigma_demo.py``). From an independent Dij the same
-    quadrature is exact.
+    plan's noise. Per voxel the shortfall is modest and grows at fine beamlet
+    pitch (``examples/dij_plan_sigma_demo.py``). For a region aggregate (a mean
+    dose, an integral dose, a DVH point) it is one to two orders of magnitude in
+    variance, because the shared noise does not average out over voxels; see
+    :meth:`variance_csc`. From an independent Dij the same quadrature is exact per
+    voxel.
     """
 
     grid_shape: tuple[int, int, int]
@@ -419,13 +422,29 @@ class DijResult:
         error bar. When the Dij was computed under **correlated sampling** (the
         shipped default) the columns are statistically *dependent* with positive
         covariance, so the cross-column quadrature ``variance @ weights**2`` is a
-        *lower bound* on a plan's variance, not an estimate of it: the shortfall
-        is a measured factor of 1.02 / 1.07 / 1.4 at 2 / 1 / 0.5 cm beamlet pitch
-        (AGENTS.md section 8, ``examples/dij_plan_sigma_demo.py``). That known
-        downstream use is why this export carries a :func:`warnings.warn` result
-        caveat when ``correlated`` is True. From an independent-columns Dij
-        (``correlated=False``) the same quadrature is exact; a direct forward run
-        of the plan is exact in either mode.
+        *lower bound* on a plan's variance, not an estimate of it:
+
+        - **Per voxel**, the plan's variance exceeds the quadrature by a measured
+          1.02 / 1.07 / 1.4 to 1.6 at 2 / 1 / 0.5 cm beamlet pitch (6 MeV, water;
+          ``examples/dij_plan_sigma_demo.py``).
+        - **For a region aggregate** (a mean dose, an integral dose, a DVH point)
+          the per-voxel factor does not apply. Every beamlet replays the same
+          histories, so the columns' contributions to a region fluctuate together
+          and the shared noise does not average out over the voxels. At equal total
+          histories, a target mean's variance was 6 / 24 / 100 times that from an
+          independent Dij at those pitches, and the body integral's 13 / 48 / 230
+          times. Propagated with independent voxels, this export under-reports
+          the target mean's sigma 5 / 10 / 22 times (docs/decisions.md,
+          "Correlated sampling and region aggregates"; AGENTS.md section 8).
+          Separate ``run_dij`` calls with one seed are coupled the same way.
+
+        That known downstream use is why this export carries a
+        :func:`warnings.warn` result caveat when ``correlated`` is True. From an
+        independent-columns Dij (``correlated=False``, a distinct seed per call) the
+        same quadrature is exact per voxel; a direct forward run of the plan is
+        exact per voxel in either mode. Neither gives a region aggregate's sigma
+        directly: voxels share histories, so independent-voxel propagation is low
+        by about 2 in sigma for a mean even then.
         """
         if self.correlated:
             warnings.warn(
