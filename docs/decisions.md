@@ -29,6 +29,9 @@ direct forward run's batch variance. The quadrature is numerically the *same* nu
 both modes (marginal column variances are mode-invariant); only its meaning changes. The
 library exports the column variances with a warning and leaves the plan-sigma route to
 the adapter: an independent Dij, a direct forward run, or batch-resolved scoring.
+Those factors are per voxel. A region aggregate (a mean dose, an integral, a DVH
+point) is hit far harder: at 5 mm beamlets its variance is about 100 times an
+independent Dij's ("Correlated sampling and region aggregates", 2026-12-10).
 
 **Compton splitting ships off** (`PHOTON_SPLIT_N = 1`). Built, unbiased, test-pinned at
 N = 2 — and dormant. Efficiency `1/(σ²·time)` came out below 1 on the analytic-water Dij,
@@ -3305,6 +3308,114 @@ heterogeneous geometry (below).
   shapes the plan, not the truncated-against-untruncated comparison of the same weights.
 - Why the 2026-11-25 arc's target bias is about 0.77 times this rebuild's (its body
   matches): its setup is not recorded.
+
+## Correlated sampling and region aggregates, 2026-12-10
+
+The question: the photon TG-119 study above found the uniform plan's target mean ten
+times noisier, seed to seed, from a correlated Dij than from `correlated=False` at the
+same histories, while the per-voxel sigma agreed. The documented quadrature shortfall
+(1.02 / 1.07 / 1.4 at 2 / 1 / 0.5 cm) is a per-voxel number:
+`examples/dij_plan_sigma_demo.py` sums per-voxel variances over the field core. How far
+off is a reported plan uncertainty for a region aggregate, and what does the correlation
+buy?
+
+**Findings**
+
+- **The per-voxel factor holds, but it does not carry over to aggregates.** The empirical
+  over quadrature variance, summed over voxels, is 1.02 / 1.09 / 1.60 in the target
+  (1.00 / 1.04 / 1.46 above half the maximum) at 2 / 1 / 0.5 cm. That reproduces the
+  record. A region aggregate of the same plans is off by far more. The target mean's
+  spread is 0.48 / 0.95 / 2.10 % correlated against 0.19 / 0.19 / 0.21 % independent:
+  6 / 24 / 102 times the variance. The body integral's is 13 / 48 / 227 times.
+- **A correlated aggregate carries the noise of one beamlet's histories.** Corresponding
+  histories of every beamlet replay one random sequence, so the columns' contributions
+  to a region fluctuate together. The independent noise of each voxel cancels in a sum
+  over voxels, but this shared part does not. At equal total histories the independent
+  spread does not depend on the pitch. The correlated spread scales as
+  `1/sqrt(n_per)` (2.0 and 2.2 from one pitch to the next, at four times `n_per`)
+  and with the histories (0.5 cm: 2.10 % at 8e6, 0.96 % at 3.2e7). The cross-column
+  factor `A = Var(sum_j r_j) / sum_j Var(r_j)` of the columns' target means `r_j` is
+  4.5 / 18 / 75 for 16 / 64 / 256 beamlets correlated, and 1.0 to 1.1 independent.
+- **What a user would report.** The library returns only per-voxel variances.
+  Propagated to an aggregate with independent voxels, they under-report a correlated
+  plan's target mean 5 / 10 / 22 times in sigma, its body integral 9 / 16 / 35 times,
+  and its D98 1.8 / 3.5 / 7.6 times. For an independent Dij the same propagation is
+  off about 2 times for means (histories span voxels; this is not correlated sampling)
+  and right within 20 % for D98 and D2. The bound with all voxels moving together still
+  covers a correlated plan's means (0.04 to 0.73 of it). It barely covers or misses
+  D98 at 5 mm: 0.95 for one field, 1.09 ± 0.12 for four.
+- **Fields computed with one seed are coupled too.** Separate `run_dij` calls with
+  one seed share their streams (the `DIJ_ROULETTE_SALT` note). Four fields with one
+  seed, 5 mm bixels: target mean 2.80 % correlated, 1.71 % correlated with a seed per
+  field, and 0.19 % independent with a seed per field. `correlated=False` with one
+  seed for every field is not independent either: 0.35 %, `A` = 4.1 for four fields.
+  Its columns of one index share a key in every field. The TG-119 "independent" 0.09 %
+  above used one seed for nine fields, so it overstates an independent Dij's spread.
+- **Normalizing does not remove it.** The noise is not a common scale. A replayed
+  history that interacts deep moves every column's depth dose the same way. At 5 mm
+  the spread of D98 / target mean is 1.48 % correlated against 0.35 %, and of the
+  downstream OAR mean over the target mean 2.32 % against 0.27 %.
+- **The benefit is in comparisons between beamlets, not in plan differences.** A
+  beamlet's target dose relative to the field's mean scatters 0.12 / 0.27 / 0.33 %
+  correlated against 0.36 / 0.92 / 1.77 % independent. Its OAR-to-target ratio,
+  relative to the field's, scatters 0.15 / 0.38 / 0.52 % against 0.51 / 1.35 / 2.74 %.
+  The difference of two beamlets' target doses has 0.05 to 0.10 of the independent
+  variance. This is what an optimizer trades, and why the noise/bias study's
+  renormalized error is lower. Rerun on today's code (`--full`, 32 realizations, six
+  levels), correlated over independent RMS error was 0.54 to 0.85 for the renormalized
+  OAR D2 and 0.70 to 0.97 for D98. A plan difference after a weight change is *not*
+  quieter. For a zero-sum wedge across the field, the target-mean change scatters
+  0.090 % correlated against 0.031 % at 5 mm. For a zero-sum random 10 % change it
+  is 0.034 % against 0.018 %. Four fields with one seed: wedge 0.171 % against 0.037 %,
+  random 0.007 % against 0.019 %. In the study, the predicted change of OAR D2 between
+  two optimized plans was 1.02 to 1.52 times worse correlated.
+
+**Setup.** 20 cm water cube, 0.4 cm voxels (the demo's), Warp on CUDA, analytic
+cross-sections, `truncation=0` (no truncation bias mixed in), 8 batches, 40 seeds per
+mode. Single field: parallel 6 MeV photons, 8 x 8 cm, `BeamletGridSource` at 2 / 1 / 0.5
+cm (16 / 64 / 256 beamlets), 8e6 histories per Dij at every pitch. The target is a
+4 cm cube at 6-10 cm depth on the axis, and the OAR is a 4 x 4 x 4 cm box at 12-16 cm,
+in field. Four fields: 6 MV (Ali-Rogers Varian), SAD 100 cm, gantry 0 / 90 / 180 / 270,
+with 5 mm and 1 cm bixels covering the 4 cm central target grown by 5 mm (576 / 144
+bixels). Each field is one `run_dij` call, 8e6 histories per plan. The OAR is a
+2 x 2 x 4 cm box out of field. Plans have uniform weights. Spreads are the SD over
+seeds in % of the metric's mean (± 11 % relative for 40 seeds). "Reported" is the
+`variance_csc() @ w**2` quadrature propagated to the metric: with independent voxels
+(`sqrt(sum q)/n` for a mean, Gaussian resampling for a DVH point), or with all voxels
+moving together (`sum sqrt(q)/n`, one common draw). A direct run of the open field at
+the same histories (40 seeds) behaves as the independent Dij: target mean 0.20 %,
+per-voxel ratio 1.01.
+
+Single field, 8e6 histories. Spread correlated / independent (% of the metric), then
+true over reported for the correlated Dij (independent voxels; all voxels together):
+
+| metric | 2 cm | 1 cm | 0.5 cm | corr. true / reported, 0.5 cm |
+|---|---|---|---|---|
+| voxel, target (variance ratio to quadrature) | 1.02 / 0.99 | 1.09 / 0.99 | 1.60 / 1.00 | — |
+| target mean | 0.48 / 0.19 | 0.95 / 0.19 | 2.10 / 0.21 | 21.8 ; 0.69 |
+| D98 (target) | 0.75 / 0.39 | 1.39 / 0.36 | 2.98 / 0.40 | 7.6 ; 0.95 |
+| D2 (target) | 0.94 / 0.36 | 1.34 / 0.32 | 2.02 / 0.38 | 5.6 ; 0.70 |
+| OAR mean | 0.45 / 0.23 | 0.83 / 0.26 | 1.37 / 0.19 | 13.2 ; 0.42 |
+| body integral | 0.19 / 0.052 | 0.36 / 0.052 | 0.78 / 0.052 | 35.3 ; 0.18 |
+
+Four fields, 6 MV: target mean / D98 / D2 / OAR mean / body integral, spread in %:
+
+| bixels | correlated, one seed | correlated, seed per field | independent, seed per field | per-voxel variance ratio, the same three |
+|---|---|---|---|---|
+| 5 mm | 2.80 / 4.23 / 2.86 / 3.66 / 1.04 | 1.71 / 2.11 / 2.28 / 2.87 / 0.57 | 0.19 / 0.45 / 0.33 / 0.97 / 0.057 | 1.47 / 1.30 / 1.00 |
+| 1 cm | 1.64 / 2.12 / 1.78 / 1.59 / 0.64 | 0.86 / 0.98 / 1.02 / 2.09 / 0.33 | 0.19 / 0.40 / 0.28 / 0.76 / 0.057 | 1.21 / 1.02 / 0.99 |
+
+**Pinned** on the reference engine (`tests/dij/test_dij_correlated.py`,
+`TestRegionAggregateVariance`), on a 4 x 4 lattice of 0.5 cm beamlets, 12 seeds. `A` is
+8.6 to 15.5 correlated (of 16), 0.17 to 3.0 independent. It is 5.9 to 17 times the
+per-voxel ratio on the same plans, over 1000 disjoint seed sets. Warp on CUDA gives the
+same medians over 200 sets.
+
+**Not measured.** TG-119 itself with 20 or more seeds per mode, and with a seed per
+field. Heterogeneous geometry. Electron and VHEE beamlets. Interaction with hard or
+stochastic truncation (both off here). Whether a seed per field should be the
+adapter's default (it removes the cross-field coupling and the cross-field share of
+the optimizer's benefit together).
 
 ## Analytic data for the low-Z media, 2026-12-03
 
