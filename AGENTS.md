@@ -373,17 +373,38 @@ current defaults — are in `docs/decisions.md`.
 These outlive the work that produced them. Each is a live constraint, not history.
 
 - **A quadrature plan-dose sigma from a correlated Dij is a lower bound, not an
-  estimate.** Under correlated sampling — the shipped default — columns are statistically
-  *dependent*, with positive covariance at the beamlet pitch. Per-column sigmas stay valid
-  (per-beamlet QA is unaffected) and `variance_csc()` exports them with a warning, but
-  `variance @ w**2` for a plan omits that covariance and under-reports the plan's noise by
-  a factor that grows with beamlet resolution: measured 1.02 (2 cm beamlets), 1.07 (1 cm)
-  and 1.4 (0.5 cm) in variance, 6 MeV in water (`examples/dij_plan_sigma_demo.py`; pinned
-  on the reference engine in `tests/dij/test_dij_correlated.py`). The same quadrature
-  from an *independent* Dij (`correlated=False`) is exact, and equals the batch sigma of
-  a direct forward run. The library therefore does not combine columns itself: choosing
-  between an independent Dij, a direct forward run of the plan, or per-batch scoring
-  (which `DijResult` does not carry) is the adapter's decision, made knowing this.
+  estimate, and for a region aggregate it is far too low.** Under correlated sampling,
+  the shipped default, columns are statistically *dependent*: corresponding histories
+  of every beamlet replay one random sequence. Per-column sigmas stay valid (per-beamlet
+  QA is unaffected) and `variance_csc()` exports them with a warning. But `variance @
+  w**2` for a plan omits the covariance and under-reports its noise.
+  - *Per voxel* the shortfall is modest and grows with beamlet resolution: 1.02 (2 cm
+    beamlets), 1.07 (1 cm) and 1.4 to 1.6 (0.5 cm) in variance, 6 MeV in water
+    (`examples/dij_plan_sigma_demo.py`).
+  - *For a region aggregate*, such as a mean dose, an integral dose or a DVH point, the
+    covariance is shared by every column and does not average out. The aggregate keeps
+    roughly the noise of one beamlet's histories instead of all of them. At equal
+    total histories, a target mean's variance is 6 / 24 / 100 times an independent
+    Dij's at 2 / 1 / 0.5 cm, the body integral's 13 / 48 / 230 times. Separate
+    `run_dij` calls with one seed couple their fields the same way (docs/decisions.md,
+    "Correlated sampling and region aggregates", 2026-12-10; TG-119 showed the same
+    tenfold spread).
+  - Never apply the per-voxel factor to an aggregate. Propagated with independent
+    voxels, the per-voxel variances under-report a correlated plan's target mean 5 to
+    22 times in sigma. Only the bound with every voxel moving together stays above
+    the means. At 5 mm it no longer reliably covers D98: the true spread was 0.95 and
+    1.09 times that bound.
+
+  The same quadrature from an *independent* Dij (`correlated=False`, a different seed
+  per call) is exact per voxel, and equals the batch sigma of a direct forward run. The
+  correlation is what makes comparisons *between beamlets* precise, which the optimizer
+  trades on: their variance falls to 0.05 to 0.1 of independent. A plan difference
+  after a weight change is not quieter (measured, not pinned). The beamlet comparison,
+  the per-voxel shortfall and the aggregate effect are pinned on the reference engine in
+  `tests/dij/test_dij_correlated.py`. The library therefore does not combine columns
+  itself. Choosing between an independent Dij, a direct forward run of the plan, or
+  per-batch scoring (which `DijResult` does not carry) is the adapter's decision, made
+  knowing this.
 - **The 2 %/2 mm PDD gate is blocked on the benchmark, not on the data layer.** The
   validation tier gates at 5 %/3 mm against the EGSnrc curves. 2 %/2 mm was measured and is
   not reachable against this file: the limiter is the benchmark's missing geometry and
