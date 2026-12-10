@@ -143,16 +143,17 @@ The reference sampler requests its four interpolation rows together, extending a
 saving once per bracket. Both builders use the same column workers when an extension
 adds at least 256 nodes; smaller extensions stay serial.
 
-The cache changes startup cost only: node construction, transport seeds, cutoffs and
-dose values are unchanged. The construction version, build constants and NumPy feature
-version identify the file, including the inverse-CDF grid resolution and the planar
-construction's constants. Version 2 (2026-12-07) rebuilt the nodes at VHEE screening
-and added each node's widest-bin parameter to its row; version-1 files are not read,
-so the first run after the upgrade rebuilds the grid once (about 80 s with 16 workers
-for the 61 x 162 node window of a typical development machine; a planar node takes
-7 ms, a legacy one about 0.1 s). Geometry and source changes extend its
-window. Builds made
-through `build_gs_grid` with explicit grid-constant overrides remain in memory. A
+The cache itself changes startup cost only. Its construction version, build
+constants and NumPy feature version identify the file, including the inverse-CDF
+resolution, planar constants and clinical angular boundary. Version 3 (2026-12-10)
+adopts bounded planar clinical composition and fits the widest-bin tail on
+remaining legacy nodes; this construction change moves clinical dose, as recorded
+in the [measurement and integration decision](decisions.md#clinical-screening-gs-integration-2026-12-10).
+Neither version-1 nor version-2 files are reused. The first run builds fresh
+tables: the measured 51 x 153 node clinical window took about 55 s with 16 workers
+and occupied 32 MB. Geometry and source changes then extend its window.
+Builds made through build_gs_grid with explicit grid-constant overrides remain
+in memory. A
 cache write failure in either backend logs a warning and retains the tables in memory.
 
 **Nothing evicts a superseded identity.** A changed construction version, build

@@ -86,6 +86,15 @@ Both backends reuse deterministic Goudsmit-Saunderson tables from
 `~/.cache/pyradmc/gs-grid`. The reference sampler loads existing nodes and grows
 the stored window on demand, so fresh processes reuse previous table builds.
 
+The default GS tables use bounded planar construction for clinical small-angle
+composition and a continuous widest-bin tail. This accuracy change moves the
+measured default-step electron PDD by up to about 0.4% of its maximum and a
+6 MV photon PDD by about 0.05%; it does not certify electron beams or justify
+reducing the step fraction. Cache version 3 triggers a fresh table build.
+This integration candidate is held because two magnetic build-up validation
+checks fail at their prescribed seed, while the unchanged base passes.
+See the [measurement and integration record](docs/decisions.md#clinical-screening-gs-integration-2026-12-10).
+
 ## Quick start
 
 ```python

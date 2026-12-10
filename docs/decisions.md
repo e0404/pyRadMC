@@ -3888,6 +3888,11 @@ in `tests/unit/test_dij_device_output_plan.py`. `run_dij` is unchanged.
 
 ## Clinical-screening GS nodes, 2026-12-10 (awaiting the maintainer's decision)
 
+**Follow-up:** the maintainer approved bounded A+B after reviewing this study.
+The measurement below describes the pre-adoption state; the implementation
+and validation outcome are recorded under "Clinical-screening GS integration,
+2026-12-10" below.
+
 **Measurement only. Shipped physics, defaults, tolerances and GS cache version 2
 are unchanged.** This study starts at `c2d83d1` on `vhee-clinical-gs`.
 Experimental constructors and raw results are in the ignored
@@ -4350,3 +4355,184 @@ Only this record, its figure and the open AGENTS decision link are committed.
 No shipped Python file, physics default, table, tolerance or cache version
 changed. The full fast tier and full validation suite were not run; the
 specified six validation modules were run for A+B.
+
+## Clinical-screening GS integration, 2026-12-10
+
+**Integration candidate; merge is blocked by two validation failures.**
+The fixed-seed 1.5 T build-up gate passes on the unchanged integration base
+but fails with A+B. The implementation and evidence are retained on the task
+branch for review; no merge or push has been made and no tolerance is changed.
+
+The maintainer approved the measured bounded A+B variant after reviewing the
+clinical-screening study above. It is now the shared table construction:
+original VHEE planar nodes are retained, and clinical composition nodes qualify
+when Lambda < 300 and theta2 <= 0.03. Remaining legacy nodes retain their
+normalized body bins and fit the existing widest-bin law using their own
+raw lower edge and mean. Their backscatter cap is expressed in the exact
+transport anchor's units. A zero lower edge retains the atom; a single-bin
+table has no positive lower edge and is handled explicitly.
+
+The construction identity is version 3 and includes the clinical angular
+boundary. Version-2 caches are never reused; old cache files are left in place.
+No physics option, runtime branch, table field, row-format change, cutoff or
+step-fraction change was introduced. The reference loop, Warp loops and sampler
+arithmetic are unchanged. The sampler docstring now describes fitted tails on
+legacy nodes as well as planar nodes.
+
+**The implementation reproduces the experiment.** Independent fresh processes
+built the actual 30 MeV all-material window using the study's private A+B
+constructor and the production constructor. All 51 x 153 x 513 values were
+bit-identical (7803 nodes; maximum absolute difference zero). The float64
+value-array SHA-256 was
+74f35631f22a87d84718773334ad5ad6a5f823c990b1dfd54499b28ffce5b6f3.
+This is a same-target construction check, not a CPU/CUDA dose equality claim.
+
+**Regression tests start red.** Nine new tests failed on the shipped construction
+and passed after the change: the 20 MeV/Lambda-100 angular moment defect, both
+construction boundaries, preservation of remaining legacy body bins with a
+positive tail fit, step composition at 6/20 MeV in water/bone, and rejection of
+version-2 cache files. The deterministic step test integrates the actual
+bilinearly blended row and propagates its Legendre moments over 1/4/10/100
+steps, against independent closed-form spherical moments. Its predeclared
+P2/P10 deficit bound is 1%, based on the study's 0.87/0.53% maxima.
+The continuous construction at theta2 0.03 is also checked against the
+converged spherical CDF at 0.2/1/6/20 MeV in water and bone, with the study's
+0.5% quantile bound. A separately failing single-bin test motivated its guard.
+
+The previous blanket clinical bit-identity test is superseded by the explicitly
+approved construction boundary; unchanged legacy body bins remain pinned.
+The floor-row tests now require the planar construction's finite unit-mean row,
+which carries its tiny mean in the widest bin. The old empty-Monte-Carlo-build
+guard remains separately tested by injecting an empty legacy sample.
+
+**A failed mean test exposed an invalid statistical approximation.** With the
+continuous tail, a finite sample often misses the rare events that carry the
+mean and also determine its estimated variance. A fixed scan of 100 seeds
+(SEED + 104729*k, starting at 20260711) measured the existing four-SEM
+first-moment check as follows:
+
+| theta2 | Draws | Rejections / 100 |
+|---|---:|---:|
+| 1e-6 | 50000 | 23 |
+| 1e-6 | 100000 | 24 |
+| 1e-4 | 50000 | 6 |
+| 1e-4 | 100000 | 4 |
+| 0.01 | 50000 / 100000 | 0 / 0 |
+| 0.1 | 50000 / 100000 | 0 / 0 |
+
+The RMS reported sigma tracked the across-seed spread to roughly 5-15%, but
+the self-normalized statistic was not normally distributed. Its failure at
+the suite's fixed seed was therefore not evidence of a wrong first moment.
+No retry, new seed, increased history count or loosened tolerance was used.
+
+The repaired tests integrate the actual public GS sampler: each body atom and
+128-point Gaussian quadrature in the widest bin's logarithmic coordinate.
+The anchor test retains the existing 1e-3 deterministic allowance and removes
+the unreliable four-SEM contribution. The GS/Gaussian comparison retains
+50000 Gaussian draws, the original seed and four-SEM bound, now against the
+Gaussian's analytic mean sqrt(theta2)*Dawson(sqrt(theta2)/2). Its difference
+from the GS anchor is bounded separately by theta2**2/24; the two models agree
+only to leading order, not exactly. The Gaussian sigma was checked over
+100 fixed seeds at each of four step strengths: no four-SEM rejections,
+empirical sigma/RMS reported sigma 0.923. This makes the first-moment check
+stronger and faster while existing distribution and device/host tests still
+test sampling.
+
+The new validation test repeats the study's 12 MeV water/bone/lung geometry
+with sixteen fixed paired seeds, 2e6 histories per seed and ten scored batches.
+Its historical construction is a test instrument with separate disk and
+in-memory caches, never a public option. It checks the observed pre-bone
+dose change against a -0.55 to -0.25% D_max band, encompassing the measured
+-0.407 +/- 0.009%; reverting to the old construction gives zero and fails.
+Uncertainty is the paired seed SEM, preserving spatial covariance.
+
+**Production replay and fast gates.** All 224 CUDA profiles from the study
+(seven fields, both step fractions, sixteen seeds) were replayed with the
+production constructor and matched the stored A+B PDD and lateral profiles
+exactly on the same target. Six reference profiles also matched exactly:
+the first fixed seed in 6 MeV water, 12 MeV slabs and 6 MV water, at both step
+fractions. The reference replay used the study's 1000 histories per run;
+it is an implementation-identity check, not new high-precision dosimetry.
+Full three-dimensional dose arrays were not stored by the original study
+and were not compared in this replay.
+
+The full fast tier passed: 3832 passed, one expected thin-target
+bremsstrahlung skip, 183 deselected, in 2460.75 s. The final analytic-Gaussian
+mean test refinement was checked separately (22 passed, one validation test
+deselected); it preserves the original seed, draw count and four-SEM bound.
+Ruff and formatting passed; mypy checked all 93 source files.
+
+**Full validation is not green.** The complete validation tier finished with
+144 passed and two failed (3871 deselected), in 4275.81 s. All requested
+clinical GS, Fano and air-gap modules passed, as did the VHEE step-invariance
+and backend checks, the model matrix, range and penumbra checks, and all
+analytic/tabulated EGSnrc PDD gates. The new clinical dose regression measured
+-0.4066 +/- 0.0094% of D_max in the pre-bone layer.
+
+Both failures are in
+test_ere_field_strength::test_build_up_depth_shrinks_as_in_raaijmakers_2008,
+for the current and default exterior-air paths. A+B places the smoothed
+1.5 T build-up maximum at 14.25 mm, against 12 mm in the paper. Its 2.25 mm
+difference exceeds the unchanged strict 2 mm limit. The exit ERE excess and
+lateral-shift gates pass.
+
+The two unchanged tests were then run against the clean study worktree at
+4d8a541, whose executable source is identical to c2d83d1, with a separate
+version-2 cache and the same seeds and counts: both passed in 63.28 s.
+The diagnostic reproduces a 13.25 mm baseline peak at the prescribed seed.
+Thus A+B introduces a fixed-seed gate failure; it is not a pre-existing
+failing gate. The original failures are retained, not retried into passes.
+
+**Predeclared diagnostic of the magnetic build-up gate.** After the failure,
+100 paired seeds, 20260711 + 104729*k for k=0..99, were run at 1.5 T.
+Each used the existing 4e7 histories, ten batches, geometry, spectrum, central
+1 cm scoring region and five-bin smoothing. This scans the absolute-depth
+criterion with exterior_air=None; it does not scan the zero-field ordering
+criterion or the default exterior-air path. The source and cache version
+were asserted in separate baseline and candidate processes.
+
+| Quantity | Baseline | A+B |
+|---|---:|---:|
+| Prescribed-seed peak, mm | 13.25 | 14.25 |
+| Single-run peak standard deviation, mm | 3.699 | 3.547 |
+| Peak 5th / median / 95th percentiles, mm | 8.75 / 13.25 / 20.75 | 8.75 / 13.25 / 20.275 |
+| Absolute 2 mm gate violations / 100 | 51 | 54 |
+| Peak of the mean profile, mm | 12.25 | 12.25 |
+| Bootstrap 95% interval for that mean-profile peak, mm | 11.25-13.25 | 10.75-13.25 |
+
+The violation counts are measured crossings of the literature threshold,
+not calibrated false-alarm probabilities under an independently known null.
+The single-run peak is a noisy argmax of a flat, smoothed profile; its spread
+exceeds the physical gate width. The paired mean change in that single-run
+peak is -0.290 +/- 0.221 mm (SEM), with a whole-seed bootstrap interval
+[-0.730, +0.140] mm. The prescribed-seed +1 mm jump therefore does not
+establish a systematic shift toward a deeper maximum.
+
+For the predeclared 1-2 cm depth region, the paired dose change is
++0.0015 +/- 0.0145% of the baseline D_max, unresolved; the bootstrap
+95% interval is [-0.0265, +0.0297]%. Over all depths below 4 cm, the
+largest observed mean difference is +0.2695% at 3.225 cm. A centered
+whole-seed bootstrap gives an approximate simultaneous 95% radius of
+0.2393% over that profile. This is evidence for a small depth-dose change,
+not for a resolved deterioration of the build-up position. All bootstrap
+summaries use 5000 resamples with fixed RNG seed 20261210, preserving the
+paired spatial covariance. No test statistic or tolerance was changed,
+and the diagnostic averages do not replace the original failing runs.
+
+**Recommendation after integration testing.** Keep bounded A+B as the
+implementation candidate, but hold the merge. Its angular improvements and
+clinical dose measurements remain reproduced, and the specified GS/Fano/
+air-gap gates pass. The newly exposed magnetic gate needs a separately
+agreed, statistically calibrated peak-position measurement or a better
+specified benchmark before this branch can be called green. Do not choose
+a passing seed, add uncalibrated retries, increase the test's histories to
+make it pass, or widen the 2 mm physical bound. The diagnostic scan is
+evidence for investigating the oracle, not permission to waive it.
+
+The candidate changes no transport loop, sampling arithmetic, cutoff, step
+fraction or test tolerance. No external electron benchmark, nonuniform-field
+dose study or clinical plan/DVH study was added. CUDA cost is still the
+earlier interleaved study's measurement (unresolved at roughly 1-2%);
+the diagnostic timings are not a new performance comparison. The same-target
+constructor and profile replays establish reproduction of the measured
+candidate. No push or merge has been made.
