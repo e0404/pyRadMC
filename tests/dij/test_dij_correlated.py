@@ -351,3 +351,102 @@ class TestPlanVarianceQuadrature:
     def test_quadrature_under_reports_correlated_plan_noise(self) -> None:
         ratio = self._ratio(correlated=True)
         assert ratio > 1.08, f"empirical/quadrature plan variance {ratio:.3f}: no covariance seen"
+
+
+REGION_N_SEEDS = 12
+REGION_N_SIDE = 4  # 4 x 4 beamlets of 0.5 cm: one voxel column each
+
+
+@pytest.fixture(scope="module")
+def region_statistics() -> dict[bool, tuple[float, float]]:
+    """``(A, V)`` of :class:`TestRegionAggregateVariance` for each sampling mode."""
+    grid = VoxelGrid.uniform_water(shape=(16, 16, 12), spacing=(0.5, 0.5, 0.5))
+    xs = AnalyticCrossSections(geometry_densities=grid.max_density_by_material())
+    engine = ReferenceEngine(grid=grid, cross_sections=xs, rng=HostRNG())
+    edge = (3.0, 3.0 + 0.5 * REGION_N_SIDE)
+    lattice = BeamletGridSource(
+        energy=ENERGY, z=Z0, x_range=edge, y_range=edge, n_x=REGION_N_SIDE, n_y=REGION_N_SIDE
+    )
+    n_beamlets = lattice.n_beamlets
+    weights = np.ones(n_beamlets)
+    # The field's footprint (x, y 3..5 cm -> 6..9 on the 0.5 cm voxels), below the surface.
+    region = np.zeros(grid.shape, dtype=bool)
+    region[6 : 6 + REGION_N_SIDE, 6 : 6 + REGION_N_SIDE, 1:] = True
+    in_region = region.ravel()
+    out = {}
+    for correlated, offset in ((True, 0), (False, 500)):
+        column_means, plans, quads = [], [], []
+        for s in range(REGION_N_SEEDS):
+            dij = engine.run_dij(
+                lattice,
+                n_histories_per_beamlet=16,
+                n_batches=4,
+                seed=SEED + offset + s,
+                truncation=0.0,
+                correlated=correlated,
+            )
+            matrix = dij.dose_csc()
+            column_means.append(np.asarray(matrix[in_region].mean(axis=0)).ravel())
+            plans.append(np.asarray(matrix @ weights)[in_region])
+            if correlated:
+                with pytest.warns(UserWarning, match="statistically dependent"):
+                    variance = dij.variance_csc()
+            else:
+                variance = dij.variance_csc()
+            quads.append(np.asarray(variance @ weights**2)[in_region])
+        r, p, q = np.array(column_means), np.array(plans), np.array(quads)
+        a = float(r.sum(axis=1).var(ddof=1) / r.var(axis=0, ddof=1).sum())
+        scored = q.mean(axis=0) > 0.0
+        v = float(p[:, scored].var(axis=0, ddof=1).sum() / q[:, scored].mean(axis=0).sum())
+        out[correlated] = (a, v)
+    return out
+
+
+class TestRegionAggregateVariance:
+    """A region aggregate of a correlated plan, where the per-voxel factor fails.
+
+    The shortfall :class:`TestPlanVarianceQuadrature` pins (1.02 to 1.4 in variance)
+    is a *per-voxel* statement. A region aggregate (a mean dose, an integral dose, a
+    DVH point) sums many voxels. That cancels the noise independent histories leave
+    in each voxel, but not the noise the columns share: under correlated sampling
+    corresponding histories of every beamlet replay one random sequence, so the
+    columns' contributions to a region fluctuate together, and the aggregate keeps
+    the noise of roughly the histories of *one* beamlet rather than of all of them.
+
+    The statistic isolates that cross-column part. With ``r_j`` the region mean of
+    column ``j`` in one realization, ``A = Var(sum_j r_j) / sum_j Var(r_j)`` over
+    seeds: independent columns give 1 (their variances add), fully coherent columns
+    of equal size give the number of beamlets (16 here). ``V`` is the per-voxel
+    ratio of :class:`TestPlanVarianceQuadrature` on the same plans: the seed spread
+    over the ``variance_csc`` quadrature, summed over the region.
+
+    Measured over 1000 disjoint 12-seed sets of this configuration (seeds
+    ``SEED + 104729 i + s``, the independent mode at ``+ 500``): ``A`` correlated
+    8.6 to 15.5 (1 % quantile 11.6, median 14.2); ``A`` independent 0.17 to 3.0
+    (median 0.93); ``V`` correlated 0.81 to 2.5 (median 1.41); ``A / V``
+    correlated 5.9 to 17 (median 9.9). The Warp engine on CUDA gives the same
+    medians over 200 sets (14.2, 1.00, 1.40). Every window below held in all 1000
+    sets; seeds are fixed, so each assertion is deterministic. At plan scale the
+    effect is larger: in a 6 MeV field of 5 mm beamlets ``A`` is 75 for a 4 cm
+    target and the target mean's spread is 10 times an independent Dij's
+    (docs/decisions.md, "Correlated sampling and region aggregates").
+    """
+
+    def test_independent_columns_add_in_quadrature_over_a_region(
+        self, region_statistics: dict[bool, tuple[float, float]]
+    ) -> None:
+        a, _ = region_statistics[False]
+        assert 0.15 < a < 3.5, f"independent columns: region-mean variance ratio {a:.2f} != 1"
+
+    def test_correlated_columns_add_coherently_over_a_region(
+        self, region_statistics: dict[bool, tuple[float, float]]
+    ) -> None:
+        a, _ = region_statistics[True]
+        assert a > 5.0, f"correlated columns: region-mean variance ratio {a:.2f}, no coherence"
+
+    def test_per_voxel_factor_understates_the_region_aggregate(
+        self, region_statistics: dict[bool, tuple[float, float]]
+    ) -> None:
+        """The per-voxel factor must not be applied to an aggregate: it is far smaller."""
+        a, v = region_statistics[True]
+        assert a > 3.0 * v, f"region ratio {a:.2f} not far above the per-voxel ratio {v:.2f}"
