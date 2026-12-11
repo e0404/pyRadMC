@@ -4358,10 +4358,12 @@ specified six validation modules were run for A+B.
 
 ## Clinical-screening GS integration, 2026-12-10
 
-**Integration candidate; merge is blocked by two validation failures.**
-The fixed-seed 1.5 T build-up gate passes on the unchanged integration base
-but fails with A+B. The implementation and evidence are retained on the task
-branch for review; no merge or push has been made and no tolerance is changed.
+**Status at this measurement: integration blocked by two validation failures.**
+The fixed-seed 1.5 T build-up gate passed on the unchanged integration base
+but failed with A+B. The original results below are retained. The separately
+authorized [2026-12-11 calibration](#magnetic-build-up-gate-calibration-2026-12-11)
+resolves this blocker without changing its physical 2 mm limit.
+No merge or push has been made.
 
 The maintainer approved the measured bounded A+B variant after reviewing the
 clinical-screening study above. It is now the shared table construction:
@@ -4536,3 +4538,202 @@ earlier interleaved study's measurement (unresolved at roughly 1-2%);
 the diagnostic timings are not a new performance comparison. The same-target
 constructor and profile replays establish reproduction of the measured
 candidate. No push or merge has been made.
+
+## Magnetic build-up gate calibration, 2026-12-11
+
+The maintainer authorized calibration of the two build-up failures that held
+the clinical GS candidate. The revised gate passes at the prescribed seed on
+both exterior-air paths, for A+B and for unchanged baseline physics, without
+using its retry. The physical bounds remain 12 +/- 2 mm. No transport,
+scattering-table construction, cutoff, step fraction or production default
+changed in this calibration.
+
+The replacement measures the slope at the two depth bounds instead of using
+a noisy absolute argmax. On the locally unimodal curve of this water
+benchmark, rising dose at 10 mm and falling dose at 14 mm bracket the maximum.
+The original five-bin smoothed-argmax ordering, field-on peak shallower than
+field-free peak, is retained. The measurement uses the central 6 x 6 cm
+region, with a 2 cm margin to the beam edge, and 40 million histories per
+field and attempt, as before. Uncertainty is reported but is not added to
+either physical bound.
+
+**What was rejected.** The previous central-1-cm argmax had a 3.70/3.55 mm
+single-run spread and crossed the absolute gate in 51/54 of 100 baseline/A+B
+runs. A cubic peak fit on a fixed 5-20 mm window looked stable on development
+data, but an independent 100-seed check exposed a serious power defect: it
+accepted all 100 profiles with their known peak shifted to 16 mm. The fit
+pulled the answer back toward its fixed window. That candidate was rejected,
+not committed or retried. Translation-following fits were also examined;
+the derivative bracket avoids relying on their noisy nonlinear root.
+
+The local derivatives are Gaussian-weighted cubic regressions with bandwidth
+2 mm. A larger 2.5 mm bandwidth was rejected by independently known
+asymmetric rise/fall profiles: it could hide a peak just outside the bound.
+Tests use D(z) = (1-exp(-z/a))*exp(-z/b), whose exact maximum is
+a*log(1+b/a), with rise lengths 2-5 mm and peaks at 9.5, 12 and 14.5 mm.
+Other unit oracles check exact cubic derivatives, perfectly correlated depth
+noise, paired peak-bootstrap covariance and disjoint retry streams.
+These are test statistics in tests/buildup.py, not a new physics model or a
+general-purpose multi-peak detector.
+
+**Setups and independent measurements.** The original phantom and source are
+retained: 20 x 20 x 8 cm water over 6 cm of air, 2.5 mm lateral and 0.5 mm depth
+voxels, a 10 x 10 cm Ali-Rogers Varian 6 MV field from the existing 1000 cm
+focal distance, EPICS compiled to 8 MeV, at zero and 1.5 T.
+Each 40-million-history field is split into ten independent 4-million-history
+batches, without pooling it with the exit-dose/lateral-shift fixtures.
+
+Ten development replicates used seeds
+20260711 + 104729*(1000 + 10*k + j). The rejected fixed-window candidate had
+a fresh 100-replicate cohort starting at 2000. The final wider-region check
+used another 100 replicates starting at 3000, with 1, 4 and 6 cm profiles
+scored from the same histories. Each cohort uses j=0..9; its k spans all
+declared replicates. The default exterior-air path repeated the final
+magnetic fields at the same seeds; its identical field-free control was
+reused. Every declared replicate is included.
+
+Derivatives are linear functions of each batch profile, so their sample
+covariance divided by ten includes correlations between depths. Relative
+peak ordering uses 2048 paired whole-batch bootstrap draws. The measured
+uncertainty check, before any use of Student p-values, is:
+
+| Current-path quantity | Across-seed SD | RMS reported sigma | Ratio |
+|---|---:|---:|---:|
+| Slope at 10 mm, % D_max/mm | 0.08474 | 0.08557 | 0.990 |
+| Slope at 14 mm, % D_max/mm | 0.09168 | 0.08820 | 1.039 |
+| Field-free minus field-on peak, mm | 1.609 | 1.585 | 1.015 |
+
+The default path gives slope ratios 0.990/1.038. Student intervals about the
+empirical slope means cover 98/95 of 100 runs; this is a diagnostic about
+measured means, not exact coverage against independently known physics.
+Three of the original 100 final groups fail the joint gate on each path;
+none fails the ordering component alone.
+
+**The wider region changes dose level slightly, without a resolved change
+in the tested peak slopes.** A final audit compared the original central
+1 cm with the chosen 6 cm, using the same paired 100 replicates. Over
+1-2 cm depth, the raw mean-dose difference, on a common 6 cm D_max scale,
+is -0.4519 +/- 0.0789% at zero field and -0.3707 +/- 0.0764% at 1.5 T.
+Those dose-level differences are resolved; widening the region is not
+dose-invariant. At 1.5 T the 6 cm minus 1 cm boundary slopes differ by
+-0.0117 +/- 0.0476 and +0.0183 +/- 0.0498% D_max/mm (paired SEM);
+neither slope difference is resolved. Their mean-profile smoothed peaks
+are 11.75/12.25 mm for 1/6 cm.
+
+The development 4 cm region is closer to 6 cm. Their raw mean-dose
+difference is -0.1271 +/- 0.0146% at zero field and
+-0.1105 +/- 0.0165% at 1.5 T. After normalizing each region by its own
+ensemble maximum, the 1-2 cm shape difference is -0.0141 +/- 0.0265%
+at zero field and +0.0038 +/- 0.0331% at 1.5 T, both unresolved.
+These dose uncertainties use 5000 whole-seed bootstrap draws that
+recompute the maxima; fixing the estimated normalizers would understate
+the shape uncertainty. At 1.5 T the 4/6 cm mean-profile smoothed peaks
+are both 12.25 mm; at zero field they are 14.75/15.25 mm.
+This supports the wider peak measurement in this specific broad water
+field, not interchangeable absolute doses or transfer to arbitrary fields,
+interfaces or nonuniform magnets. The audit changed no gate or stream.
+
+**Retry calibration and its cost in power.** The attempt seeds remain
+SEED + 104729*k. Within an attempt the ten batch seeds are
+attempt_seed + 100*104729*j, so two adjacent attempts share no batch stream.
+The 1000 measured independent batches were regrouped in this layout before
+assessing it; both paths then have 2/100 joint rejections. This uses all the
+batches, not a selection of passing seeds.
+
+Ten thousand whole-batch resamples preserve depth, field and path
+correlations. They give a joint rejection rate of 2.35% for the measured
+unchanged profile, and 7.33% for the fixed development waveform translated
+to peak at 12 mm. The registered per-attempt rate is conservatively rounded
+to 0.08. Two attempts were declared before the prescribed-seed gate was run,
+using the existing calibrated_retry mechanism: only a failure triggers the
+second attempt, and every retry is reported. The estimated effective rate
+for that calibration is 0.08 squared, or 0.64%; it is not a confidence bound
+on an unknown true rate.
+
+Power was measured by translating the fixed development waveform to nominal
+peak positions and adding measured whole-batch residuals. The target refers
+to translating its original five-bin-smoothed maximum at 11.25 mm; after
+interpolation onto the 0.5 mm grid, the sampled noiseless argmax is 0.25 mm
+shallower than every listed target (for example 11.75 mm for target 12 mm,
+12.75 mm for target 13 mm). Thus the injection labels specify translations,
+not sub-voxel peak measurements. Current/default results are nearly identical;
+representative current-path rates are:
+
+| Nominal injected peak, mm | Offset from 12 mm | One-attempt rejection | Two-attempt rejection |
+|---|---:|---:|---:|
+| 7 | -5 | 99.65% | 99.30% |
+| 8 | -4 | 97.52% | 95.10% |
+| 9 | -3 | 80.74% | 65.19% |
+| 9.5 | -2.5 | 59.04% | 34.86% |
+| 12 | 0 | 7.29% | 0.53% |
+| 13 | +1, still inside tolerance | 30.58% | 9.35% |
+| 14.5 | +2.5 | 95.35% | 90.92% |
+| 15 | +3 | 99.81% | 99.62% |
+| 16 | +4 | 100% | 100% |
+| 17 | +5 | 100% | 100% |
+
+These numbers are conditional on the specified waveforms and geometry.
+They do not give a uniform false-alarm guarantee throughout the allowed
+interval: the 13 mm row makes that limitation explicit. The test has high
+power for nominal 4-5 mm shifts, but it does not demonstrate reliable 2 mm
+resolution. Negative shifts just beyond the physical bound are particularly
+hard to detect, and retries further reduce that power. A changed mean curve,
+geometry, spectrum, scoring region or history count needs recalibration;
+a reproducible bias must not be hidden with more retries.
+
+![Measured region agreement and the calibrated rejection curve](assets/ere_buildup_calibration_20261211.png)
+
+**Prescribed-seed results and gates.** The existing exit-excess and lateral
+shift tests keep their original fixtures, seeds and thresholds. The new
+build-up measurement uses separate independent batches, retaining the original
+base seed and the same histories per field and attempt. Ten separately seeded
+runs change the stream partition: this is a new prescribed realization,
+not a reevaluation of the old failed dose array. The stream layout and retry
+plan were frozen before these results were seen. All six tests in
+test_ere_field_strength.py pass on A+B in 86.08 s, with no retry. Both
+build-up tests also pass on baseline c2d83d1 executable source (the clean
+study worktree at 4d8a541), with no retry, in 55.89 s.
+
+Slopes below are normalized by the magnetic profile's own D_max; uncertainties
+are one standard error from the independent batches.
+
+| Construction / path | Slope at 10 mm, % D_max/mm | Slope at 14 mm, % D_max/mm |
+|---|---:|---:|
+| A+B / current | +0.3315 +/- 0.0868 | -0.3517 +/- 0.0577 |
+| A+B / default | +0.3321 +/- 0.0868 | -0.3522 +/- 0.0578 |
+| Baseline / current | +0.3064 +/- 0.0885 | -0.3359 +/- 0.0592 |
+| Baseline / default | +0.3063 +/- 0.0885 | -0.3359 +/- 0.0593 |
+
+The A+B ordering check is 14.25 -> 11.75 mm, with paired bootstrap SD of
+the difference 0.647 mm; baseline gives 14.25 -> 12.75 mm, SD 0.685 mm.
+These raw peaks are ordering diagnostics, not the absolute-bound statistic.
+The old 14.25 mm prescribed-seed failures remain in the previous record;
+they have not been erased or rerun into passes.
+
+The complete fast tier passed: 3853 passed, 1 expected thin-target
+bremsstrahlung skip, 184 deselected, in 2821.96 s. This includes the
+21 new deterministic calibration-oracle tests. Ruff and formatting passed;
+mypy checked all 93 source files, and the strict documentation build passed.
+
+No production Python file changed in this calibration. The previous full
+validation run's other 144 passes are retained; the entire validation tier
+was not repeated after this test-only change. The affected six-test module
+was rerun in full. An ordinary attempt now adds two separately measured
+fields per path alongside the four exit-test fields; a retry adds two more.
+Thus first-attempt module histories increase by 50%, while each build-up
+measurement still uses the original 40 million per field. The extra histories
+are not pooled to reduce that measurement's noise. The quoted wall times
+are observations, not an interleaved timing study.
+
+**Recommendation.** The calibrated gate resolves the specific blocker on
+the bounded A+B implementation. Keep the 2 mm bounds and the recorded
+power limitations together, and remeasure rather than assuming this
+calibration transfers to a changed mean profile. The branch is ready for
+the maintainer's integration review with its required checks passing; no
+push or merge is made here. Electron beams remain externally uncertified, and no new
+clinical-plan, nonuniform-field or external electron benchmark was run.
+
+The ignored local_gs_calibration directory retains the development and
+independent batch profiles, rejected-candidate results, frozen plans,
+resampling summaries, gate logs and figure script. Transient GS caches are
+removed after the checks; no calibration artifact is used by runtime code.

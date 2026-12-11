@@ -20,7 +20,7 @@ than the passes.
 | Backend vs backend, field on (water slabs, electron beam, tabulated spectral thorax at 1.5 T) | reference oracle | chi-squared detection oracle | passes |
 | Fano test in a field, density ratios 0.1 / 0.01 / 0.001 (0.2 and 2 cm gaps), 0.5 and 1 MeV, 0.35 and 1.5 T | Fano theorem (Bouchard et al. 2015) | the field moves the gap-to-wall dose per mass by < 1 % | 2026-10-20, GS fraction 0.20: moved by <= 0.25 % at a tenth and a hundredth, <= 0.7 % in a 2 cm air gap; in a 0.2 cm air gap the field shrinks the field-free residual (0.971 / 0.979 -> 0.995), held to that residual's 3 % gate |
 | Fano test without a field, same phantoms, shipped GS substep fraction 0.20 | Fano theorem | gap-to-wall within 1 % at a tenth of the wall density, within 3 % down to air density | 2026-10-20, chunk-invariant source: 2 cm gaps 0.997-1.000 at every contrast; 0.2 cm air gap 0.9706 / 0.9785 (0.5 / 1 MeV) |
-| Exit-side ERE vs field strength, 10 x 10 cm2 6 MV on 20 x 20 x 8 cm3 water (Raaijmakers et al. 2008, Geant4 + film-verified setup) | literature: excess 40 / 52 / 42 / 25 % of dmax at 0.2 / 0.75 / 1.5 / 3 T, 20 % shift 17.5 / 9.5 / 4 mm, build-up 15 / 12 / 7 mm | excess within 30 % at 0.75-3 T with the 0.75 > 1.5 > 3 T ordering; shift within 4 mm; 1.5 T build-up within 2 mm | excess 0.42 / 0.63 / 0.50 / 0.29 (ratios 0.79 and 0.58 vs 0.81 and 0.60); shift 15 / 7.5 / 2.5 mm; historical build-up 14.8 / 12.2 / 12.2 mm; 2026-12-10 candidate: 1.5 T build-up 14.25 mm fails, baseline 13.25 mm passes |
+| Exit-side ERE vs field strength, 10 x 10 cm2 6 MV on 20 x 20 x 8 cm3 water (Raaijmakers et al. 2008, Geant4 + film-verified setup) | literature: excess 40 / 52 / 42 / 25 % of dmax at 0.2 / 0.75 / 1.5 / 3 T, 20 % shift 17.5 / 9.5 / 4 mm, build-up 15 / 12 / 7 mm | excess within 30 % at 0.75-3 T with the 0.75 > 1.5 > 3 T ordering; shift within 4 mm; 1.5 T build-up within 2 mm | excess 0.42 / 0.63 / 0.50 / 0.29 (ratios 0.79 and 0.58 vs 0.81 and 0.60); shift 15 / 7.5 / 2.5 mm; historical build-up 14.8 / 12.2 / 12.2 mm; calibrated 1.5 T depth bracket passes on A+B and baseline, both exterior-air paths, without retries (2026-12-11; limitations below) |
 | Fano test, 0.2 cm air gap, substep fraction 0.02, 0 and 1.5 T | Fano theorem | gap-to-wall within 1.5 %, field moves it < 1.5 % | 0.998 / 0.994 at 0 T, 0.992 / 0.996 at 1.5 T (0.5 / 1 MeV, +- 0.3 %) |
 | Fano test at VHEE, field-free: 50 and 200 MeV electrons, 2 cm gap at a tenth / a thousandth of the wall density, `"auto"` physics, shipped ECUT | Fano theorem | photon-free (PCUT at the source energy, test instrument): gap-to-wall within 1.5 / 2 % at the shipped GS fraction 0.20 and within 0.75 % at 0.02; photons transported: gap over a full-density control within 1.5 / 2 %; mean of five seeds, seed-spread sigma | 2026-12-04: photon-free 0.992 / 0.988 (50 MeV) and 0.990 / 0.985 (200 MeV) at 0.20, 0.999 / 0.998 and 0.997 / 0.995 at 0.02; with photons 0.995 / 0.988 at both energies; +- 0.1 % or better |
 | Backend vs backend under `bethe-heitler` bremsstrahlung (15 MeV electron pencil, water/lung column; 40 MeV on water compiled to 250 MeV) | reference oracle | chi-squared detection oracle, null measured from 1000 same-backend pairs | 1.28 times the null mean (empirical p = 0.20); wiring mutants at 8.5 and 79; 40 MeV: 40 replicates a side, p = 0.085 |
@@ -149,18 +149,36 @@ narrower. In that historical measurement, the 3 T build-up depth (12 mm here,
 7 mm in the paper) was the only quantity outside the stated tolerance;
 3 T is outside the MR-linac range and it is not gated.
 
-**Current candidate, 2026-12-10:** the clinical GS A+B integration fails the
-1.5 T build-up gate at the prescribed seed on both exterior-air paths:
-14.25 mm against the paper's 12 mm exceeds the strict 2 mm limit. The
-unchanged integration base passes both tests, with 13.25 mm at that seed.
-Exit-dose excess and lateral shift still pass. This blocks integration;
-the historical passing build-up value above is not a current gate result.
-The [integration record](decisions.md#clinical-screening-gs-integration-2026-12-10)
-reports the diagnostic seed scan without waiving the original failures:
-100 paired seeds give peak SD 3.70 / 3.55 mm and 51 / 54 absolute-depth
-gate violations on baseline / A+B, while both mean profiles peak at 12.25 mm.
-The peak-region dose change is unresolved (+0.0015 +/- 0.0145% of D_max).
-A calibrated peak-position oracle is still needed; the 2 mm bound is unchanged.
+**Calibration, 2026-12-11:** both exterior-air paths pass the revised
+build-up gate on A+B and unchanged baseline physics, without using a retry.
+The gate checks a rising curve at 10 mm and a falling curve at 14 mm,
+preserving the paper's 12 +/- 2 mm bounds. It uses Gaussian-weighted local
+cubic derivatives with 2 mm bandwidth in the central 6 cm of this broad
+water field. Forty million histories per field and attempt are split into
+ten independent batches, retaining depth covariance. The five-bin smoothed
+raw peaks still check that the magnetic field makes build-up shallower.
+No uncertainty allowance widens the physical bounds. The wider region
+has a slightly lower absolute dose level (0.37 +/- 0.08% of D_max in the
+1.5 T peak region); it does not replace the exit-dose or lateral-shift
+scoring regions.
+
+The registered two-attempt calibration estimates a 0.64% effective
+false-alarm rate for its specified waveforms; this is not uniform throughout
+the allowed depth interval. An injected 13 mm peak rejects 9.35% after
+both attempts. Detection exceeds 95% for the measured nominal 4-5 mm shifts, but
+is weaker near the bounds, especially on the shallower side. A changed
+mean curve, geometry or scoring setup needs recalibration.
+The [calibration record](decisions.md#magnetic-build-up-gate-calibration-2026-12-11)
+gives the complete power curve, covariance checks and prescribed-seed results.
+
+The original 2026-12-10 failures remain in the
+[integration record](decisions.md#clinical-screening-gs-integration-2026-12-10):
+A+B's central-1-cm argmax was 14.25 mm, outside the strict 2 mm limit;
+baseline gave 13.25 mm and passed. A 100-seed diagnostic measured
+3.70/3.55 mm spread and 51/54 absolute-depth violations on baseline/A+B.
+Both mean profiles peak at 12.25 mm; the peak-region dose change is
+unresolved (+0.0015 +/- 0.0145% of D_max). Those observations motivated
+the separate calibration; they did not waive or erase the failed runs.
 
 Still missing: Raaijmakers' film phantoms (PMMA-air-PMMA, 0.6 and 1.3 T), the
 water-lung-water interface excursions of Ahmad et al. and Li et al. at 1.5 T, and

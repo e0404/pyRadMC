@@ -697,17 +697,27 @@ These outlive the work that produced them. Each is a live constraint, not histor
     and tests/unit/test_gs_clinical_table.py. The measured CUDA cost remains
     unresolved at approximately 1-2% precision; no sampler branch or Tables
     field was added.
-  - **Integration remains blocked on a magnetic literature gate.** The full
-    validation run has 144 passes and two fixed-seed build-up failures at
-    1.5 T (both exterior-air paths): 14.25 mm against the paper's 12 mm,
-    outside the unchanged strict 2 mm limit. The unchanged integration base
-    passes both checks (13.25 mm at the prescribed seed). The candidate is
-    retained for review; the failure is not waived by the diagnostic seed scan.
-    In 100 fixed paired seeds the absolute-depth gate is crossed 51/100 times
-    on the base and 54/100 with A+B; single-run peak SD is 3.70/3.55 mm.
-    Both mean profiles peak at 12.25 mm and the dose change around the peak
-    is unresolved. Investigate the noisy peak-position oracle separately;
-    these diagnostic averages do not replace the original failed gates.
+  - **The magnetic build-up gate is calibrated for its specific water field.**
+    The original central-1-cm argmax had a 3.70/3.55 mm baseline/A+B spread
+    and crossed the strict 2 mm gate in 51/54 of 100 runs. The replacement
+    checks positive/negative local slopes at the unchanged 10/14 mm bounds,
+    using a central 6 cm region and Gaussian-weighted cubic derivatives
+    with 2 mm bandwidth. Forty million histories per field and attempt are
+    split into ten independent batches; raw peak ordering is retained.
+    The wider region lowers peak-region dose by 0.37 +/- 0.08% of D_max
+    at 1.5 T, so it is only the peak gate's scoring region, not a replacement
+    for the unchanged exit-dose or lateral-shift measurements.
+    Two predeclared attempts use disjoint batch streams. The registered
+    per-attempt rate is 0.08 (measured 0.0235/0.0733 for the actual/centered
+    profiles), giving an estimated 0.0064 effective rate for that calibration.
+    This is not a uniform false-alarm guarantee over the allowed interval:
+    an injected 13 mm peak rejects 9.35% after both attempts. Power exceeds
+    95% for the measured nominal 4-5 mm shifts but is weaker near the bounds.
+    A+B and baseline pass both paths at the prescribed seed without retries.
+    A changed mean curve, geometry, spectrum, region or history count needs
+    recalibration; do not extend retries to hide a reproducible bias.
+    See [the calibration and power measurements](docs/decisions.md#magnetic-build-up-gate-calibration-2026-12-11);
+    the original failures remain in the integration record.
 
 - **A Warp stream steps a full-period generator; nothing iterates `wp.randf`.**
   `wp.randf` stores its permuted output as its next state, so a stream drawn with it is

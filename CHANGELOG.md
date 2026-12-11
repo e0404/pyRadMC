@@ -391,9 +391,20 @@ moves dose on both backends.
 
 ### Fixed
 
-- **Clinical GS composition and widest-bin tails (candidate, validation blocked).**
-  Two fixed-seed 1.5 T build-up checks fail on this candidate and pass on the
-  unchanged base; integration is held pending resolution. The default construction
+- **Magnetic build-up validation uses a calibrated depth bracket.** The old
+  central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
+  Local derivatives at the unchanged 10/14 mm bounds, measured in the central
+  6 cm of the broad water field, retain 40 million histories per field and
+  attempt with independent batch covariance. Two predeclared attempts use
+  the existing calibrated-retry mechanism. The estimated effective false-alarm
+  rate is 0.64% for the calibration waveforms, not uniformly throughout the
+  allowed interval; power is high for nominal 4-5 mm shifts and weaker near the bounds.
+  Both A+B and baseline pass both exterior-air paths without retries.
+  No production physics or tolerance changes. Separate build-up fields add
+  validation work; see docs/decisions.md, "Magnetic build-up gate calibration,
+  2026-12-11".
+
+- **Clinical GS composition and widest-bin tails.** The default construction
   adopts the measured A+B variant: planar construction for composition nodes
   with Lambda < 300 and theta2 <= 0.03, plus a mean-preserving truncated-Rutherford
   widest-bin law for remaining legacy nodes with a positive tail edge. Original
