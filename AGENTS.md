@@ -698,6 +698,7 @@ These outlive the work that produced them. Each is a live constraint, not histor
     unresolved at approximately 1-2% precision; no sampler branch or Tables
     field was added.
   - **The magnetic build-up gate is calibrated for its specific water field.**
+    Accepted with the limits below by the maintainer on 2026-12-12.
     The original central-1-cm argmax had a 3.70/3.55 mm baseline/A+B spread
     and crossed the strict 2 mm gate in 51/54 of 100 runs. The replacement
     checks positive/negative local slopes at the unchanged 10/14 mm bounds,

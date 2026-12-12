@@ -4737,3 +4737,11 @@ The ignored local_gs_calibration directory retains the development and
 independent batch profiles, rejected-candidate results, frozen plans,
 resampling summaries, gate logs and figure script. Transient GS caches are
 removed after the checks; no calibration artifact is used by runtime code.
+
+**Maintainer decision, 2026-12-12.** The maintainer accepted bounded A+B
+and the calibrated magnetic build-up gate with the recorded dose changes,
+conditional false-alarm rate and weaker detection near the depth bounds.
+The existing validation evidence is accepted for integration review; this
+does not claim that the full validation tier was rerun after calibration
+or certify electron beams. The standing no-merge/no-push instruction remains
+in effect; acceptance is recorded on the task branch.
