@@ -684,16 +684,25 @@ These outlive the work that produced them. Each is a live constraint, not histor
   - Adoption moves dose. In the 2026-12-10 paired study, at the shipped 0.20
     step fraction, electron PDD changes reached 0.413% of D_max in water and
     -0.407% in the bone/lung slab, and the 6 MV photon change reached 0.050%.
-    At fraction 0.02 the water electron change reached 0.796%. Angular step
-    invariance improves; dose step dependence does not improve uniformly.
-    The fraction stays 0.20 and electron output remains uncertified.
+    At fraction 0.02 the water electron change reached 0.796%. The tail fit
+    carries most of that change, on the converged-series nodes (Lambda >= 300)
+    that most clinical substeps key. There it is angularly verified: Lambda 3e4
+    in 3 to 30 steps composes within 0.5% of exact in 1-P_2 to 1-P_10, against
+    up to +7% for the former atom (2026-12-14). Open, for the substep-fraction
+    study: the 0.20-minus-0.02 dose difference grew with adoption (6 MeV water
+    -1.20 to -1.42%, 12 MeV -0.48 to -0.84%). The atom's extra wide-angle
+    scattering grew with the step count. This is most likely a spatial substep
+    error that the atom partly cancelled, not a table error. The fraction stays
+    0.20 and electron output remains uncertified until an external benchmark
+    shows whether the dose moved toward measurement.
   - Construction identity is version 3: version-2 files must never be reused.
     Any further construction, boundary or row-format change bumps the identity
     and needs the clinical spherical-oracle and dose-effect tests, the existing
     VHEE step-invariance tests and the device/host tail-sampling test. The former
     clinical byte-identity contract was explicitly superseded by this decision;
     the remaining legacy body bins and original planar nodes stay pinned.
-    See [the measurement and integration record](docs/decisions.md#clinical-screening-gs-integration-2026-12-10)
+    See [the measurement and integration record](docs/decisions.md#clinical-screening-gs-integration-2026-12-10),
+    [the series-node tail check](docs/decisions.md#series-node-tail-check-2026-12-14)
     and tests/unit/test_gs_clinical_table.py. The measured CUDA cost remains
     unresolved at approximately 1-2% precision; no sampler branch or Tables
     field was added.

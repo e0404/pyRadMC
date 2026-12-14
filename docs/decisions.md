@@ -4745,3 +4745,58 @@ The existing validation evidence is accepted for integration review; this
 does not claim that the full validation tier was rerun after calibration
 or certify electron beams. The standing no-merge/no-push instruction remains
 in effect; acceptance is recorded on the task branch.
+
+## Series-node tail check, 2026-12-14
+
+**Question.** The 2026-12-10 dose change comes mostly from the widest-bin
+tail fit (B), not from the planar clinical nodes (A). At clinical energies a
+millimetre substep keys a converged-series node (Lambda >= 300, reached at
+theta2 of 8.6e-4 at 20 MeV and 7.3e-3 at 6 MeV in water), where only B
+changed the rows. The earlier step-invariance check composed steps of
+Lambda 10, which is A's domain. With B, the 0.20-minus-0.02 dose difference
+also grew (6 MeV water -1.20 to -1.42%, 12 MeV -0.48 to -0.84%). Was B
+angularly right where it acts?
+
+**Method.** Deterministic, no transport. The actual bilinearly blended
+production rows, integrated over every bin and over the fitted tail, were
+compared with exact composition in Legendre space:
+1 - <P_l> = 1 - exp(-Lambda_total G_l), with G_l the closed-form
+screened-Rutherford moments. Water and cortical bone at 1-30 MeV; Lambda_total
+3e3, 3e4 and 3e5 split into 1-100 equal steps of Lambda >= 300; l = 2, 3, 5,
+10, 20, 50. "Atom" is the same rows with the tail parameter set to zero:
+on legacy nodes the body bins are bit-identical, so this is the version-2
+law. Single wide-angle steps (theta2 1-50) at 0.3, 1 and 6 MeV were checked
+the same way.
+
+**Result.** On series nodes the fitted tail composes correctly and the atom
+does not. Relative error of the composed 1 - <P_l>:
+
+| Case (water) | Atom, l = 2 / 3 / 5 | Fitted tail, l = 2 / 3 / 5 |
+|---|---|---|
+| 12 MeV, Lambda 3e4 in 30 steps | +2.73 / +2.35 / +0.10% | +0.17 / +0.03 / +0.02% |
+| 20 MeV, Lambda 3e4 in 30 steps | +4.08 / +5.18 / +3.28% | +0.33 / +0.13 / +0.06% |
+| 30 MeV, Lambda 3e4 in 30 steps | +4.78 / +7.00 / +7.11% | +0.47 / +0.26 / +0.15% |
+
+Over every composition with all four bracketing nodes legacy and three or
+more steps, the atom reaches +8.1% and the fitted tail about 2%. That 2%
+occurs only where the blend includes Monte Carlo composition nodes just past
+the theta2 0.03 boundary (2 MeV bone, Lambda 231-297); the atom shows the
+same error there. It is the known remainder of the composition defect, not
+the tail fit. At theta2 >= 1 the fitted t is 0.002-0.05 and the two laws agree
+within 0.05%. Neither law has more than 0.17% error there.
+
+**Interpretation.** The atom added wide-angle scattering that grew with the
+number of steps, so it was larger at fraction 0.02 than at 0.20. This matches
+A+B moving dose about twice as much at 0.02 as at 0.20. The widened
+0.20-minus-0.02 difference is therefore not a scattering-table error. The
+working hypothesis is a spatial substep error (hinge, energy loss or interface
+handling) of the opposite sign, previously partly cancelled by the atom; this
+check does not establish its cause. It belongs to the substep-fraction study.
+Whether the dose moved toward measurement still needs an external electron
+benchmark.
+
+**Pinned.** tests/unit/test_gs_clinical_table.py::
+test_series_node_steps_compose_to_the_spherical_law: 12 and 20 MeV, water and
+bone, Lambda 3e4 in 3/10/30 steps, every bracketing node asserted to be a
+series node, 1% bound (the existing composition test's bound). It fails in all
+four cases with the atom and passes with the fitted tail.
