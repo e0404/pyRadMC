@@ -1,10 +1,11 @@
 r"""Goudsmit-Saunderson multiple-scattering deflection: angular sampling.
 
-Pure scalar functions (AGENTS.md section 2.5). The distribution this samples is
-the exact multiple-scattering law for an *arbitrary* path length, in contrast to
-the small-angle Gaussian of :mod:`pyradmc.physics.msc`, whose validity is what
-forces :data:`~pyradmc.transport.electron.STEP_HINGE_THETA2_MAX` to cap the
-substep. The construction of the table lives in
+Pure scalar functions (AGENTS.md section 2.5). The target distribution is the
+Goudsmit-Saunderson law for arbitrary path lengths; its finite-bin tables and
+their planar or legacy construction carry the approximations named in the
+data module. Unlike the Gaussian instrument in :mod:`pyradmc.physics.msc`,
+it represents the single-scattering tail.
+The construction of the table lives in
 :mod:`pyradmc.data.goudsmit_saunderson`; the data that selects it is reached
 through :meth:`~pyradmc.data.interface.CrossSectionSource.sample_gs_cos_theta`,
 the same split the coherent form-factor sampler uses (AGENTS.md section 2.6).
@@ -82,9 +83,9 @@ def sample_gs_cos_theta_bilinear(
     has unit mean for every ``t``, so the anchoring above still holds exactly,
     and it reuses the bin's uniform, so the one-uniform contract holds too. The
     approximation it states is named at ``gs_widest_bin_tail``: the bin is the
-    single-scattering tail, which an atom cannot stand for at VHEE screening. A
-    legacy node has ``t = 0``, and a blend of legacy nodes takes the branch never,
-    leaving its arithmetic as it was.
+    single-scattering tail, which an atom cannot represent under repeated short
+    steps. Both planar and legacy nodes now fit that law where their tail edge
+    is positive; t = 0 retains the atom when no positive-edge fit is possible.
 
     Parameters
     ----------

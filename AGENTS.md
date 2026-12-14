@@ -664,38 +664,71 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
   converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on
   both loops.
-- **Goudsmit-Saunderson nodes have two constructions, switched per node by the series'
-  own convergence; keep the switch, the planar form and the widest-bin law together.**
-  A node whose 1024-order Legendre series is converged (last coefficient below
-  `_SERIES_CUTOFF`, tested at `max(Lambda, _SERIES_MIN_LAMBDA)`; every node with `eta`
-  above 2.46e-8, i.e. below 25 MeV in adipose to 33 MeV in cortical bone) keeps the
-  legacy construction bit for bit. Every other node is built in the planar form
-  (`pyradmc/data/goudsmit_saunderson.py`, `uses_planar_construction`,
-  `_planar_cumulative`), and the sampler draws its widest bin from a truncated
-  Rutherford law whose parameter is the last entry of each grid row
-  (`gs_widest_bin_tail`, `n_u + 1` entries per row; 0 for a legacy node, which leaves
-  the sampler's arithmetic and every clinical dose byte-identical on the reference,
-  Warp CPU and Warp CUDA). Measured: steps of 3 cm down to 0.01 cm composed over 3 cm of
-  water at 200 MeV give the single-scattering windowed lateral variance within about
-  1 %, where the legacy tables gave 9 % of it at 0.125 cm (docs/decisions.md,
-  "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07"). Constraints: the switch
-  is a function of the node, never of energy, so a change to `_MOMENT_L_MAX`,
-  `_SERIES_CUTOFF` or `_SERIES_MIN_LAMBDA` moves nodes across it on both sides; the
-  planar form is exact only to `O(<theta^2>)` and is used only where the criterion
-  holds it below 4e-4, so it may not be extended to wider deflections without the
-  converged-series comparison of `tests/unit/test_gs_vhee_table.py`; the widest-bin law
-  must keep unit mean for every parameter and consume no extra uniform. Any change to
-  either construction or to the row format bumps `_GS_GRID_CACHE_VERSION` and needs the
-  step-invariance tests (`tests/unit/test_gs_step_invariance.py`,
-  `tests/validation/test_gs_vhee_step_invariance.py`), the device-against-host tail test
-  (`tests/physics/test_warp_gs_sampler_vhee.py`) and the clinical bit-identity check of
-  that record. Open, a maintainer decision: the legacy composition nodes below
-  `Lambda` 300 lose the single-scattering tail at clinical screening as well (raw first
-  moment 0.69 to 1.12 of exact, node by node; median scaled deflection 10 % to 25 % off),
-  and every legacy node's widest bin is an atom (`1 - <P_2>` 5 % and `1 - <P_10>` 20 %
-  high); replacing either moves clinical doses. The widest-bin branch and the 513-entry
-  rows cost the default path nothing resolved on CUDA (after over before 0.997 to 1.000,
-  eight interleaved rounds, twice); padding the rows to 544 gained nothing reproducible.
+- **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
+  widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
+  planar construction if its 1024-order series is unconverged at
+  max(Lambda, 300), or if Lambda < 300 and theta2 <= 0.03. The original VHEE
+  planar nodes are unchanged. Other nodes retain legacy Monte Carlo composition
+  below Lambda 300 or the converged Legendre series above it, including their
+  original normalized bin means. Every node fits the widest bin to the existing
+  truncated-Rutherford law when its lower edge is positive; a zero edge leaves
+  an atom. The fit preserves the bin's probability and mean, consumes no extra
+  uniform, and occupies the existing final entry of the 513-entry row.
+  - The clinical boundary is accuracy-defining. The planar approximation's
+    leading raw first-moment curvature error is theta2/4, bounded by 0.75%;
+    measured normalized median/p90/p99 errors at the boundary are below 0.5%
+    against the converged spherical series. It is a node criterion, never an
+    energy or run option. Outside it, legacy errors remain: a node just beyond
+    theta2 0.03 still has a 12.5% core error. The remaining body-bin atoms and
+    rare-scattering relative moment errors are not repaired by the tail fit.
+  - Adoption moves dose. In the 2026-12-10 paired study, at the shipped 0.20
+    step fraction, electron PDD changes reached 0.413% of D_max in water and
+    -0.407% in the bone/lung slab, and the 6 MV photon change reached 0.050%.
+    At fraction 0.02 the water electron change reached 0.796%. The tail fit
+    carries most of that change, on the converged-series nodes (Lambda >= 300)
+    that most clinical substeps key. There it is angularly verified: Lambda 3e4
+    in 3 to 30 steps composes within 0.5% of exact in 1-P_2 to 1-P_10, against
+    up to +7% for the former atom (2026-12-14). Open, for the substep-fraction
+    study: the 0.20-minus-0.02 dose difference grew with adoption (6 MeV water
+    -1.20 to -1.42%, 12 MeV -0.48 to -0.84%). The atom's extra wide-angle
+    scattering grew with the step count. This is most likely a spatial substep
+    error that the atom partly cancelled, not a table error. The fraction stays
+    0.20 and electron output remains uncertified until an external benchmark
+    shows whether the dose moved toward measurement.
+  - Construction identity is version 3: version-2 files must never be reused.
+    Any further construction, boundary or row-format change bumps the identity
+    and needs the clinical spherical-oracle and dose-effect tests, the existing
+    VHEE step-invariance tests and the device/host tail-sampling test. The former
+    clinical byte-identity contract was explicitly superseded by this decision;
+    the remaining legacy body bins and original planar nodes stay pinned.
+    See [the measurement and integration record](docs/decisions.md#clinical-screening-gs-integration-2026-12-10),
+    [the series-node tail check](docs/decisions.md#series-node-tail-check-2026-12-14)
+    and tests/unit/test_gs_clinical_table.py. The measured CUDA cost remains
+    unresolved at approximately 1-2% precision; no sampler branch or Tables
+    field was added.
+  - **The magnetic build-up gate is calibrated for its specific water field.**
+    Accepted with the limits below by the maintainer on 2026-12-12.
+    The original central-1-cm argmax had a 3.70/3.55 mm baseline/A+B spread
+    and crossed the strict 2 mm gate in 51/54 of 100 runs. The replacement
+    checks positive/negative local slopes at the unchanged 10/14 mm bounds,
+    using a central 6 cm region and Gaussian-weighted cubic derivatives
+    with 2 mm bandwidth. Forty million histories per field and attempt are
+    split into ten independent batches; raw peak ordering is retained.
+    The wider region lowers peak-region dose by 0.37 +/- 0.08% of D_max
+    at 1.5 T, so it is only the peak gate's scoring region, not a replacement
+    for the unchanged exit-dose or lateral-shift measurements.
+    Two predeclared attempts use disjoint batch streams. The registered
+    per-attempt rate is 0.08 (measured 0.0235/0.0733 for the actual/centered
+    profiles), giving an estimated 0.0064 effective rate for that calibration.
+    This is not a uniform false-alarm guarantee over the allowed interval:
+    an injected 13 mm peak rejects 9.35% after both attempts. Power exceeds
+    95% for the measured nominal 4-5 mm shifts but is weaker near the bounds.
+    A+B and baseline pass both paths at the prescribed seed without retries.
+    A changed mean curve, geometry, spectrum, region or history count needs
+    recalibration; do not extend retries to hide a reproducible bias.
+    See [the calibration and power measurements](docs/decisions.md#magnetic-build-up-gate-calibration-2026-12-11);
+    the original failures remain in the integration record.
+
 - **A Warp stream steps a full-period generator; nothing iterates `wp.randf`.**
   `wp.randf` stores its permuted output as its next state, so a stream drawn with it is
   the orbit of its seed under one fixed permutation of the 2^32 states, and orbits can

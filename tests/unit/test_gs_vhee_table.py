@@ -133,13 +133,12 @@ class TestConstructionSwitch:
     """Which construction builds a node, and that the two meet."""
 
     @pytest.mark.parametrize("material", range(5))  # the tissue media and air
-    def test_clinical_nodes_keep_the_legacy_construction(self, material: int) -> None:
-        """Every node a clinical electron (up to 25 MeV) can key is built as before.
+    def test_clinical_nodes_use_the_measured_composition_boundary(self, material: int) -> None:
+        """Both bracketing screening nodes obey the angular and Lambda limits.
 
-        The bilinear lookup reads the nodes at ``floor(f)`` and ``floor(f) + 1`` in
-        ``log eta``; both must be legacy nodes, whatever the step, so photon and
-        clinical-electron results do not move. The tail parameter of a legacy node
-        is zero, which leaves the sampler's arithmetic unchanged.
+        The clinical A+B decision supersedes the earlier requirement for
+        byte-identical clinical rows; remaining legacy body bins are checked
+        independently in test_gs_clinical_table.py.
         """
         bins = 4.0
         for energy in (1.0, 6.0, 12.0, 20.0, 25.0):
@@ -147,12 +146,16 @@ class TestConstructionSwitch:
             ix = math.floor(math.log(eta) * bins)
             for node in (ix, ix + 1):
                 eta_node = math.exp(node / bins)
-                for iy in range(-111, 4, 3):  # the theta2 floor up to theta2 ~ 2.7
+                for iy in range(-111, 4, 3):
                     theta2 = math.exp(iy / bins)
-                    assert not gs.uses_planar_construction(eta_node, theta2), (
-                        f"{MATERIALS[material].name} at {energy} MeV: node ({node}, {iy})"
+                    lam = 0.5 * theta2 / first_transport_moment(eta_node)
+                    expected = lam < 300.0 and theta2 <= 0.03
+                    assert gs.uses_planar_construction(eta_node, theta2) == expected, (
+                        MATERIALS[material].name,
+                        energy,
+                        node,
+                        iy,
                     )
-                    assert gs_widest_bin_tail(eta_node, theta2) == 0.0
 
     def test_vhee_nodes_below_convergence_use_the_planar_construction(self) -> None:
         for energy in (50.0, 100.0, 200.0, 1000.0):

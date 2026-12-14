@@ -3885,3 +3885,918 @@ peak to the matrix itself, but it is exactly the copy this route exists to avoid
 pins the shrunk run against other groupings and chunk sizes, hard and stochastic, on CPU
 and CUDA (two batch lanes included), and the early raise; the plan's arithmetic is pinned
 in `tests/unit/test_dij_device_output_plan.py`. `run_dij` is unchanged.
+
+## Clinical-screening GS nodes, 2026-12-10 (awaiting the maintainer's decision)
+
+**Follow-up:** the maintainer approved bounded A+B after reviewing this study.
+The measurement below describes the pre-adoption state; the implementation
+and validation outcome are recorded under "Clinical-screening GS integration,
+2026-12-10" below.
+
+**Measurement only. Shipped physics, defaults, tolerances and GS cache version 2
+are unchanged.** This study starts at `c2d83d1` on `vhee-clinical-gs`.
+Experimental constructors and raw results are in the ignored
+`local_clinical_gs/` directory of its worktree. Every process pins `PYTHONPATH`
+to that worktree; each arm has its own GS cache. The reference transport loop,
+production sampler and Warp kernels are untouched.
+
+**Variants.** S is shipped. A uses the existing planar construction, including its
+widest-bin law, for previously legacy composition nodes with `Lambda < 300`
+and `theta2 <= 0.03` (the input strength `2 Lambda G1`). B keeps the legacy bin means exactly and fits the existing
+truncated-Rutherford widest-bin law to that construction's own normalized bin
+mean and lower edge, capped at 180 degrees. A+B applies A and then B to the
+remaining legacy nodes. Already-planar VHEE nodes are unchanged in every arm.
+A includes the tail law on the nodes it replaces: separating that law from the
+planar construction would reproduce the previously measured defect.
+A cache audit over 5184 shared nodes verifies B's body bins are bit-identical
+to S and A's rows outside its criterion are unchanged.
+Beyond A's angular boundary, composition remains the legacy Monte Carlo build
+below Lambda 300 and the legacy Legendre series above it.
+
+**Planar validity.** This is a conservative construction criterion, not an energy
+switch. The leading raw first-moment curvature error is `theta2 / 4`, at most
+0.75% at the chosen boundary. Against the converged spherical GS series with
+60-digit closed-form Legendre moments, at theta2 0.03 the largest normalized
+median / p90 / p99 errors are 0.377 / 0.119 / 0.474%; at 0.1 they are
+0.999 / 0.191 / 1.628%. The comparison scans water and cortical bone at
+0.2, 0.5, 1, 2, 6, 20 and 30 MeV and theta2 0.003, 0.01, 0.03, 0.1, 0.3 and 1.
+These bounds describe the continuous construction, before 512-bin discretization.
+The boundary was selected before the main dose measurements. All composition
+strengths below 300 qualify above approximately 2.55 MeV in water, 2.55 in lung,
+3.12 in cortical bone and 2.35 in adipose; at 1 MeV only Lambda below
+75.9 / 76.1 / 55.2 / 86.2 qualifies, respectively. Actual interpolation keys
+straddle these energy equivalents.
+
+**Table accuracy.** The scan covers all 3248 keys with
+`ix = -72..-44`, `iy = -111..0`, `eta = exp(ix/4)`,
+`theta2 = exp(iy/4)`: the bracketing screening columns for 1–30 MeV in water,
+lung, cortical bone and adipose, and strengths up to theta2 1. Of these, 1236 have
+Lambda at least 1. Their percentile oracle is explicit spherical composition
+below Lambda 300 (four fixed seeds, 12500 histories each), and a converged
+closed-form spherical series above it. A separate 120-case material/energy
+scan uses 1, 2, 6, 12, 20 and 30 MeV and Lambda 1, 10, 100, 299 and 520.
+The raw legacy first moment on the actually shipped legacy nodes is
+0.6733–1.1741 of exact. A's raw planar moment on selected nodes is
+1.000008–1.004435 of exact; normalization removes that mean error.
+Before normalization, the legacy P2/P10 deficit ratios span
+0.7171-1.2029 / 0.8719-1.2169; on the nodes A replaces, planar ratios span
+1.000007-1.003926 / 1.000007-1.001828. B inherits the legacy raw construction.
+The normalized higher moments below include the sampled widest-bin law.
+All four arms' numerically integrated sampler first moments on the Lambda-at-least-1 scan agree with
+the exact anchor within 6.1e-8 relative (numerical tail quadrature).
+
+Across each arm's entire Lambda-at-least-1 scan, the raw deficit-ratio ranges
+(including the nodes deliberately left legacy) are:
+
+| Arm | Raw P1 ratio | Raw P2 ratio | Raw P10 ratio |
+|---|---|---|---|
+| S / B | 0.67329-1.17405 | 0.71711-1.20294 | 0.87193-1.21687 |
+| A / A+B | 0.94067-1.12963 | 0.96812-1.07357 | 0.98217-1.01504 |
+
+S/B's low P1/P2/P10 key is (-69,-33); their high P1/P2 key is (-60,-27)
+and high P10 key is (-70,-53). A/A+B's low P1/P2/P10 keys are
+(-46,-9) / (-44,-7) / (-51,-13), and their high keys are
+(-52,-14) / (-52,-14) / (-51,-14). These A/A+B extremes remain legacy.
+
+Worst-node errors below are percentages; percentile errors carry the explicit
+oracle's seed SEM where applicable. These are maxima selected from a scan,
+not unbiased estimates of a typical error.
+
+| Arm | Median error | p90 error | p99 error | Worst error in 1−P2 | Worst error in 1−P10 |
+|---|---:|---:|---:|---:|---:|
+| S | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +8.90 | +34.46 |
+| A | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | +5.60 | +8.72 |
+| B | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +7.03 | +28.60 |
+| A+B | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | −4.81 | −8.59 |
+
+The S/B percentile worst keys are (-69,-33), (-67,-45), (-68,-29):
+eta 3.224e-8 / 5.316e-8 / 4.140e-8, Lambda 124.66 / 3.884 / 268.03.
+A/A+B's median and p90 worst key is (-52,-14), eta 2.260e-6,
+theta2 0.030197, Lambda 278.33, just beyond the conservative planar boundary;
+their p99 worst key is (-46,-14), Lambda 70.97. These remain legacy composition
+nodes. B cannot repair their normalized core: it preserves every body bin.
+The higher-moment worst keys for S are (-46,-31) / (-58,-42); for A,
+(-70,-30) for both; for B, (-56,-32) / (-67,-45); and for A+B,
+(-49,-14) / (-52,-14). The first-moment anchor alone never certified the shape.
+
+**Rare-scatter qualification.** In the remaining 2012 keys with Lambda below 1,
+relative percentile errors are undefined at the ballistic atom. S and B have
+472 zero-mean rows, whose largest omitted first moment is 4.87e-10 absolute.
+A and A+B remove those zero rows, with first-moment error at most 2.16e-12
+absolute, but do not make the fixed-bin representation exact: at key (-44,-111)
+their relative error in 1−P10 is +62.6%, an absolute 9.40e-12.
+When the widest bin's lower edge is zero, the existing fitted law returns
+`t = 0`; A+B is therefore not a uniform-percent-accuracy angular sampler at
+arbitrarily small Lambda. The node scan does not cover theta2 above 1; the dose
+runs and validation gates use their complete reachable grids.
+
+**Step-length invariance.** Constant energy, water and bone at 6 and 20 MeV,
+total Lambda 1000, divided into 1, 4, 10 or 100 steps; actual four-node
+bilinear rows and the production sampling formula, spherical rotations.
+Eight independent samples of 12500 histories per arm; the truth independently
+composes 1000 single scatters per history. For 100 steps the median / p90 / p99
+relative errors are:
+
+| Medium, energy | S | A | B | A+B |
+|---|---|---|---|---|
+| water, 6 MeV | +8.0 / +40.1 / −21.1% | −0.7 / +0.0 / −0.9% | −0.1 / +3.3 / +6.6% | same as A |
+| water, 20 MeV | +8.9 / +76.6 / −4.3% | −0.7 / −0.0 / −1.1% | −1.3 / −0.3 / +0.6% | same as A |
+| bone, 6 MeV | −1.3 / +41.5 / −19.8% | −0.7 / +0.1 / −0.9% | −8.4 / −2.9 / +8.9% | same as A |
+| bone, 20 MeV | +13.3 / +66.9 / −8.2% | −0.7 / −0.0 / −1.1% | +3.1 / +4.5 / +5.0% | same as A |
+
+Across the displayed step comparisons, one-standard-error uncertainties in
+the median / p90 / p99 errors range over 0.69–0.86 / 0.72–1.72 /
+2.25–4.56 percentage points, including both sampled arms.
+
+For the single long step, a deterministic comparison with the converged spherical
+CDF gives a p99 error of −5.21 to −5.51% in all four cases; adding a
+widest-bin tail does not move this body-bin quantile. The empirical p99
+averaged over the eight small batches instead read about +7%: an atom-boundary
+effect, not the distribution's exact quantile. A separate 100-seed scan at
+20 MeV water confirms that finite-batch quantile bias. The many-step
+quantiles above have continuous distributions after azimuthal composition.
+This test isolates angular composition, not the spatial hinge or interface
+handling. Exact Legendre moment propagation separately checks the composed law.
+Across all four cases and all 1/4/10/100-step choices, the largest absolute
+P2/P10 deficit errors are S 7.10/27.29%, A 4.34/1.40%, B 6.13/18.21%,
+and A+B 0.87/0.53%. For the single long step, B and A+B improve P2 to
+0.052-0.348% and P10 to -0.018 to +0.056%; their unchanged body-bin p99
+above shows why a few accurate moments are not a complete shape certificate.
+
+**Dose setup and statistics.** EPICS tabulated data compiled through 30 MeV,
+full auto physics, default ECUT/PCUT, no field or exterior air. Voxels are 2.5 mm
+in a 12×12×20 cm phantom. Electron beams are parallel, uniform 4×4 cm fields,
+at 6, 12 and 20 MeV. The slab replaces water by cortical bone at z=1–1.5 cm and
+lung at z=2–4 cm (density 0.26); the remainder is water. The photon case is the
+Ali–Rogers Varian 6 MV spectrum, 4×4 cm at the surface, point source 100 cm
+upstream, in water. Electron output remains uncertified research output.
+
+Each arm uses 16 fixed seeds `20261210 + 104729*k`, k=0..15, paired within a
+backend and across variants/fractions. CUDA uses 2e6 electron or 1e7 photon
+histories per seed; reference uses 1000 per seed. Every run scores ten batches.
+Uncertainties here come from the independent seed replicates, preserving all
+spatial and paired-arm covariance; voxel sigmas are never summed in quadrature.
+Zero displayed uncertainty, particularly in the sparse reference photon arm,
+can mean no changed history was observed; it is not evidence of exact agreement.
+Nonlinear endpoint errors use 4000 paired seed-bootstrap replicates, fixed
+bootstrap seed 20261211. There is no cross-target equality assertion, seed
+selection, statistical retry or tolerance change in this study.
+
+PDD averages the central 2×2 cm. R50 is a descending linear crossing; Rp is
+the steepest-gradient tangent's intersection with the mean distal background
+in the last 2 cm. The surface score is the first 2.5 mm layer, not a z=0 skin
+dose. Penumbra is the mean left/right 80–20% width, averaged over 5 mm of
+depth at 1.5 / 3 / 5 cm for 6 / 12 / 20 MeV electrons, and 5 cm for photons;
+the lateral profile averages the central 2 cm in y. Sub-voxel changes are
+changes of these interpolation estimators, not claims of sub-voxel spatial
+accuracy. The 0.02 arm is a finer-step comparison; this study does not establish
+that it is converged.
+
+![Paired clinical GS dose changes](assets/clinical_gs_20261210.png)
+
+**CUDA PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.047 ± 0.011 | -0.098 ± 0.006 | -0.088 ± 0.006 |
+| water, 6 MeV e | 0.02 | -0.112 ± 0.006 | -0.605 ± 0.009 | -0.641 ± 0.009 |
+| water, 12 MeV e | 0.20 | +0.049 ± 0.025 | +0.245 ± 0.004 | +0.250 ± 0.004 |
+| water, 12 MeV e | 0.02 | +0.127 ± 0.029 | +0.456 ± 0.011 | +0.556 ± 0.027 |
+| water, 20 MeV e | 0.20 | -0.053 ± 0.022 | +0.398 ± 0.012 | +0.413 ± 0.017 |
+| water, 20 MeV e | 0.02 | +0.113 ± 0.035 | +0.743 ± 0.014 | +0.796 ± 0.026 |
+| slab, 6 MeV e | 0.20 | -0.038 ± 0.008 | -0.109 ± 0.005 | -0.099 ± 0.007 |
+| slab, 6 MeV e | 0.02 | -0.112 ± 0.005 | -0.661 ± 0.008 | -0.705 ± 0.010 |
+| slab, 12 MeV e | 0.20 | +0.059 ± 0.023 | -0.420 ± 0.008 | -0.407 ± 0.009 |
+| slab, 12 MeV e | 0.02 | +0.093 ± 0.026 | -0.697 ± 0.011 | -0.734 ± 0.012 |
+| slab, 20 MeV e | 0.20 | +0.075 ± 0.033 | +0.359 ± 0.005 | +0.383 ± 0.011 |
+| slab, 20 MeV e | 0.02 | +0.103 ± 0.022 | +0.646 ± 0.009 | +0.681 ± 0.015 |
+| water, 6 MV photons | 0.20 | -0.043 ± 0.011 | -0.017 ± 0.008 | +0.050 ± 0.008 |
+| water, 6 MV photons | 0.02 | -0.050 ± 0.015 | -0.034 ± 0.013 | -0.076 ± 0.018 |
+
+**REF PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.160 ± 0.523 | -0.132 ± 0.185 | -0.202 ± 0.244 |
+| water, 6 MeV e | 0.02 | +0.391 ± 0.458 | -0.725 ± 0.493 | -0.315 ± 0.599 |
+| water, 12 MeV e | 0.20 | +1.424 ± 1.124 | +0.246 ± 0.226 | +0.520 ± 0.220 |
+| water, 12 MeV e | 0.02 | -1.711 ± 2.027 | -0.612 ± 0.585 | -1.282 ± 1.989 |
+| water, 20 MeV e | 0.20 | -1.036 ± 1.149 | +0.301 ± 0.494 | -1.353 ± 1.301 |
+| water, 20 MeV e | 0.02 | -2.565 ± 1.330 | +0.775 ± 0.575 | +1.137 ± 1.206 |
+| slab, 6 MeV e | 0.20 | +0.080 ± 0.360 | -0.331 ± 0.192 | -0.341 ± 0.216 |
+| slab, 6 MeV e | 0.02 | +0.002 ± 0.545 | -0.768 ± 0.605 | -0.544 ± 0.825 |
+| slab, 12 MeV e | 0.20 | -0.908 ± 1.029 | -0.189 ± 0.414 | +0.188 ± 0.541 |
+| slab, 12 MeV e | 0.02 | +0.447 ± 1.215 | -0.576 ± 0.438 | -0.411 ± 0.517 |
+| slab, 20 MeV e | 0.20 | -0.745 ± 1.006 | +0.538 ± 0.402 | +0.405 ± 0.537 |
+| slab, 20 MeV e | 0.02 | +2.724 ± 1.893 | +0.124 ± 0.597 | +0.766 ± 0.880 |
+| water, 6 MV photons | 0.20 | +0.002 ± 0.007 | +0.000 ± 0.000 | -1.093 ± 0.823 |
+| water, 6 MV photons | 0.02 | -0.296 ± 0.928 | +2.745 ± 2.830 | +0.029 ± 1.382 |
+
+**CUDA endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.004 ± 0.001 | -0.001 ± 0.003 | +0.012 ± 0.002 | -0.003 ± 0.004 |
+| 6 MeV e | 0.20 | B | +0.002 ± 0.000 | +0.002 ± 0.000 | -0.098 ± 0.005 | -0.001 ± 0.002 |
+| 6 MeV e | 0.20 | A+B | +0.005 ± 0.001 | -0.000 ± 0.003 | -0.088 ± 0.006 | -0.002 ± 0.005 |
+| 6 MeV e | 0.02 | A | +0.008 ± 0.002 | -0.008 ± 0.003 | +0.034 ± 0.002 | -0.010 ± 0.007 |
+| 6 MeV e | 0.02 | B | +0.034 ± 0.001 | +0.010 ± 0.001 | +0.068 ± 0.007 | -0.019 ± 0.004 |
+| 6 MeV e | 0.02 | A+B | +0.038 ± 0.002 | -0.001 ± 0.003 | +0.093 ± 0.008 | -0.026 ± 0.005 |
+| 12 MeV e | 0.20 | A | +0.012 ± 0.006 | +0.005 ± 0.015 | +0.003 ± 0.001 | -0.010 ± 0.007 |
+| 12 MeV e | 0.20 | B | +0.022 ± 0.003 | -0.005 ± 0.004 | +0.245 ± 0.004 | -0.001 ± 0.003 |
+| 12 MeV e | 0.20 | A+B | +0.029 ± 0.006 | +0.006 ± 0.015 | +0.250 ± 0.004 | -0.007 ± 0.006 |
+| 12 MeV e | 0.02 | A | +0.026 ± 0.005 | +0.023 ± 0.014 | +0.018 ± 0.001 | -0.048 ± 0.007 |
+| 12 MeV e | 0.02 | B | +0.104 ± 0.002 | +0.046 ± 0.003 | +0.286 ± 0.003 | -0.052 ± 0.004 |
+| 12 MeV e | 0.02 | A+B | +0.130 ± 0.005 | +0.069 ± 0.013 | +0.308 ± 0.004 | -0.097 ± 0.008 |
+| 20 MeV e | 0.20 | A | -0.002 ± 0.012 | -0.107 ± 0.039 | +0.002 ± 0.001 | -0.002 ± 0.008 |
+| 20 MeV e | 0.20 | B | +0.115 ± 0.005 | +0.003 ± 0.013 | +0.111 ± 0.002 | -0.027 ± 0.002 |
+| 20 MeV e | 0.20 | A+B | +0.109 ± 0.013 | -0.091 ± 0.040 | +0.112 ± 0.003 | -0.026 ± 0.010 |
+| 20 MeV e | 0.02 | A | +0.054 ± 0.014 | +0.002 ± 0.053 | +0.002 ± 0.001 | +0.008 ± 0.010 |
+| 20 MeV e | 0.02 | B | +0.313 ± 0.007 | +0.131 ± 0.014 | +0.115 ± 0.003 | -0.084 ± 0.006 |
+| 20 MeV e | 0.02 | A+B | +0.356 ± 0.014 | +0.120 ± 0.057 | +0.119 ± 0.003 | -0.082 ± 0.011 |
+| 6 MV photons | 0.20 | A | — | — | -0.001 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.20 | B | — | — | +0.012 ± 0.003 | +0.000 ± 0.001 |
+| 6 MV photons | 0.20 | A+B | — | — | +0.011 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.02 | A | — | — | -0.016 ± 0.005 | +0.001 ± 0.002 |
+| 6 MV photons | 0.02 | B | — | — | -0.007 ± 0.011 | -0.002 ± 0.001 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.016 ± 0.013 | +0.000 ± 0.002 |
+
+**REF endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.003 ± 0.061 | +0.020 ± 0.144 | -0.173 ± 0.164 | +0.008 ± 0.276 |
+| 6 MeV e | 0.20 | B | +0.058 ± 0.015 | -0.065 ± 0.038 | -0.132 ± 0.176 | +0.016 ± 0.136 |
+| 6 MeV e | 0.20 | A+B | +0.039 ± 0.064 | +0.025 ± 0.140 | -0.202 ± 0.235 | -0.059 ± 0.302 |
+| 6 MeV e | 0.02 | A | +0.083 ± 0.066 | -0.026 ± 0.133 | +0.007 ± 0.184 | -0.201 ± 0.539 |
+| 6 MeV e | 0.02 | B | -0.015 ± 0.040 | -0.061 ± 0.035 | +0.062 ± 0.268 | +0.061 ± 0.410 |
+| 6 MeV e | 0.02 | A+B | +0.103 ± 0.080 | -0.084 ± 0.133 | -0.083 ± 0.273 | -0.392 ± 0.545 |
+| 12 MeV e | 0.20 | A | +0.282 ± 0.244 | -0.296 ± 0.484 | +0.201 ± 0.141 | +0.023 ± 0.357 |
+| 12 MeV e | 0.20 | B | -0.011 ± 0.059 | -0.224 ± 0.188 | +0.246 ± 0.219 | +0.150 ± 0.226 |
+| 12 MeV e | 0.20 | A+B | +0.316 ± 0.268 | -0.323 ± 0.490 | +0.520 ± 0.216 | +0.072 ± 0.368 |
+| 12 MeV e | 0.02 | A | -0.064 ± 0.263 | -0.307 ± 0.682 | -0.019 ± 0.164 | +0.321 ± 0.514 |
+| 12 MeV e | 0.02 | B | -0.117 ± 0.161 | -1.006 ± 0.764 | +0.390 ± 0.186 | +0.271 ± 0.244 |
+| 12 MeV e | 0.02 | A+B | -0.094 ± 0.278 | -0.404 ± 0.636 | +0.326 ± 0.221 | +0.149 ± 0.521 |
+| 20 MeV e | 0.20 | A | -0.860 ± 0.691 | -1.395 ± 2.065 | -0.036 ± 0.239 | -0.940 ± 0.664 |
+| 20 MeV e | 0.20 | B | -0.031 ± 0.210 | -0.304 ± 0.981 | -0.100 ± 0.154 | +0.100 ± 0.400 |
+| 20 MeV e | 0.20 | A+B | -0.995 ± 0.692 | -0.962 ± 2.209 | +0.028 ± 0.187 | -1.096 ± 0.748 |
+| 20 MeV e | 0.02 | A | -0.700 ± 0.990 | +3.299 ± 3.106 | -0.030 ± 0.192 | +0.428 ± 0.645 |
+| 20 MeV e | 0.02 | B | +0.021 ± 0.397 | +4.538 ± 2.634 | +0.313 ± 0.166 | -0.351 ± 0.533 |
+| 20 MeV e | 0.02 | A+B | -0.756 ± 0.969 | +1.275 ± 3.593 | +0.333 ± 0.237 | +0.154 ± 0.794 |
+| 6 MV photons | 0.20 | A | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.20 | B | — | — | +0.000 ± 0.000 | +0.000 ± 0.000 |
+| 6 MV photons | 0.20 | A+B | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.02 | A | — | — | -0.033 ± 0.027 | -0.117 ± 1.611 |
+| 6 MV photons | 0.02 | B | — | — | +0.000 ± 0.000 | -0.022 ± 0.677 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.033 ± 0.027 | -0.119 ± 1.608 |
+
+**CUDA step-fraction dependence.** 0.20 minus 0.02, % of each variant's
+0.02 D_max; maximum selected as above.
+
+| Geometry / beam | Shipped | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | -1.201 ± 0.031 | -1.206 ± 0.027 | -1.418 ± 0.031 | -1.421 ± 0.027 |
+| water, 12 MeV e | -0.481 ± 0.026 | -0.523 ± 0.021 | -0.757 ± 0.034 | -0.837 ± 0.036 |
+| water, 20 MeV e | +0.392 ± 0.041 | +0.308 ± 0.046 | -0.359 ± 0.029 | -0.403 ± 0.030 |
+| slab, 6 MeV e | -1.184 ± 0.042 | -1.227 ± 0.034 | -1.396 ± 0.044 | -1.444 ± 0.036 |
+| slab, 12 MeV e | -0.561 ± 0.020 | -0.545 ± 0.017 | -0.619 ± 0.023 | -0.662 ± 0.032 |
+| slab, 20 MeV e | +0.329 ± 0.040 | +0.310 ± 0.043 | -0.302 ± 0.025 | -0.395 ± 0.028 |
+| water, 6 MV photons | +0.227 ± 0.087 | +0.234 ± 0.081 | +0.219 ± 0.084 | +0.221 ± 0.078 |
+
+**Slab interface regions, CUDA.** Changes in % of shipped D_max ± paired seed SEM.
+Water before bone is z=0.75–1 cm; bone 1–1.5 cm; lung entrance 2–2.25 cm;
+lung exit 3.75–4 cm; water after lung 4–4.25 cm. All use the central 2×2 cm.
+
+| Energy | Fraction | Variant | Water before bone | Bone | Lung entrance | Lung exit | Water after lung |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 6 | 0.20 | A | -0.038 ± 0.008 | -0.014 ± 0.005 | +0.025 ± 0.023 | -0.012 ± 0.013 | -0.007 ± 0.005 |
+| 6 | 0.20 | B | +0.009 ± 0.007 | +0.025 ± 0.002 | +0.009 ± 0.003 | +0.006 ± 0.002 | +0.003 ± 0.001 |
+| 6 | 0.20 | A+B | -0.021 ± 0.010 | +0.021 ± 0.006 | +0.033 ± 0.023 | -0.011 ± 0.013 | -0.006 ± 0.005 |
+| 6 | 0.02 | A | -0.112 ± 0.005 | -0.025 ± 0.007 | +0.058 ± 0.023 | -0.003 ± 0.018 | -0.013 ± 0.005 |
+| 6 | 0.02 | B | -0.565 ± 0.015 | +0.041 ± 0.006 | +0.182 ± 0.007 | +0.039 ± 0.004 | +0.013 ± 0.001 |
+| 6 | 0.02 | A+B | -0.660 ± 0.017 | +0.030 ± 0.010 | +0.216 ± 0.019 | +0.032 ± 0.017 | -0.001 ± 0.005 |
+| 12 | 0.20 | A | +0.012 ± 0.004 | +0.009 ± 0.003 | +0.016 ± 0.016 | +0.019 ± 0.015 | +0.020 ± 0.016 |
+| 12 | 0.20 | B | -0.420 ± 0.008 | -0.183 ± 0.005 | +0.202 ± 0.007 | +0.039 ± 0.009 | -0.013 ± 0.008 |
+| 12 | 0.20 | A+B | -0.407 ± 0.009 | -0.179 ± 0.006 | +0.226 ± 0.018 | +0.038 ± 0.018 | -0.014 ± 0.015 |
+| 12 | 0.02 | A | +0.029 ± 0.005 | -0.002 ± 0.005 | -0.038 ± 0.023 | +0.067 ± 0.024 | +0.078 ± 0.026 |
+| 12 | 0.02 | B | +0.034 ± 0.010 | -0.533 ± 0.007 | +0.015 ± 0.014 | +0.523 ± 0.013 | +0.406 ± 0.007 |
+| 12 | 0.02 | A+B | +0.069 ± 0.010 | -0.553 ± 0.008 | -0.045 ± 0.021 | +0.585 ± 0.026 | +0.470 ± 0.028 |
+| 20 | 0.20 | A | +0.006 ± 0.002 | +0.001 ± 0.003 | -0.002 ± 0.011 | +0.000 ± 0.013 | +0.026 ± 0.009 |
+| 20 | 0.20 | B | +0.092 ± 0.004 | -0.164 ± 0.004 | -0.094 ± 0.008 | +0.346 ± 0.007 | +0.359 ± 0.005 |
+| 20 | 0.20 | A+B | +0.097 ± 0.004 | -0.160 ± 0.005 | -0.093 ± 0.011 | +0.345 ± 0.015 | +0.383 ± 0.011 |
+| 20 | 0.02 | A | +0.003 ± 0.003 | +0.002 ± 0.002 | +0.001 ± 0.013 | -0.009 ± 0.016 | +0.006 ± 0.011 |
+| 20 | 0.02 | B | +0.129 ± 0.004 | -0.013 ± 0.004 | -0.372 ± 0.010 | +0.544 ± 0.008 | +0.630 ± 0.008 |
+| 20 | 0.02 | A+B | +0.135 ± 0.005 | -0.010 ± 0.004 | -0.373 ± 0.016 | +0.549 ± 0.016 | +0.637 ± 0.011 |
+
+**Validation gates.** A+B, the recommended candidate, ran the unchanged
+modules below through the private constructor. All 46 tests passed, with no
+skips, changed tolerances or statistical retries. These are the existing
+gates, not an external certification of electron dose.
+
+| Module under tests/validation | Result |
+|---|---:|
+| test_gs_eta_ladder.py | 3 passed |
+| test_gs_thorax_cross_backend.py | 3 passed |
+| test_fano_magnetic.py | 16 passed |
+| test_fano_vhee.py | 14 passed |
+| test_fano_exterior_air.py | 6 passed |
+| test_air_gap_transport_converged.py | 4 passed |
+
+The eta ladder is unchanged by construction: it tests the single-scattering
+screening law, which none of these variants changes. The thorax module
+compares reference and CUDA at zero field and 1.5 T, including exterior air.
+The air-gap single-scattering gate passes; its pass does not establish that
+the previously recorded approximately -1.2% core offset has disappeared.
+The study did not repeat the full gate modules on A or B alone, since neither
+is the recommendation.
+
+**Fano seed diagnostic.** The known marginal magnetic case was measured
+separately at ten predeclared seeds `20260711 + 104729*k`, k=0..9:
+0.5 MeV electrons, 2 cm gap at density 0.001, zero field versus 1.5 T.
+Each arm uses the existing 60-million-history, ten-batch setup, including
+the existing 0.05 MeV ECUT test instrument. This is a fixed scan, not retries
+of a failed test or a modification of the clinical cutoff.
+
+| Tables | Mean field-induced gap/wall change, % +/- seed SEM | Runs crossing the unchanged 1% field gate |
+|---|---:|---:|
+| S | -0.813 +/- 0.079 | 3 / 10 |
+| A+B | -0.826 +/- 0.048 | 1 / 10 |
+
+The paired A+B-minus-S change is -0.013 +/- 0.075 percentage points:
+no resolved change in this residual. At the prescribed test seed both pass;
+the measured ranges over the scan are -1.210 to -0.511% for S and
+-1.093 to -0.644% for A+B. In particular A+B crosses the gate at seed
+20993814 (-1.093%); this observation is retained, not retried or discarded.
+
+The empirical seed standard deviation divided by the RMS reported
+single-run sigma is 1.57 / 1.21 for S (zero field / field), and
+1.36 / 1.62 for A+B. This confirms why the voxel-quadrature sigma must not
+be trusted for a regional z-score. The uncertainties in this paragraph use
+the actual seed spread and pairing. Ten seeds do not calibrate a
+false-alarm probability, establish an improvement from 3/10 to 1/10, or
+authorize `calibrated_retry`. No test or tolerance was changed.
+
+**Cost.** The cold-build window is the actual all-material window returned
+by `gs_window_from_tables` for the EPICS tables compiled through 30 MeV
+(ECUT 0.2 MeV, PCUT 0.05 MeV): log eta -17.85438 to -5.70432,
+theta2 up to 25037.78. The bracketing grid is 51 x 153 x 513 entries.
+Three fresh processes per arm, 16 workers, rotated order; the reference dose
+jobs had finished, while the separate GPU Fano diagnostic was running.
+These are observed wall times on this machine, not a universal build budget.
+
+| Arm | Median build seconds | Median paired ratio to S [range of three rounds] | Cache file bytes |
+|---|---:|---|---:|
+| S | 62.12 | 1 | 32,024,908 |
+| A | 49.67 | 0.798 [0.756, 0.968] | 32,024,908 |
+| B | 64.97 | 1.010 [0.990, 1.133] | 32,024,908 |
+| A+B | 54.67 | 0.833 [0.799, 0.915] | 32,024,908 |
+
+The values occupy 32,023,512 bytes; each cache file is 32,024,908 bytes,
+identical in size across arms. Each disposable cold-build cache was removed.
+An earlier smaller diagnostic-window campaign is retained in the scratch
+results but is not used for this full-window comparison.
+
+CUDA timing uses the tabulated slab phantom above, 12 MeV electrons
+(20 million histories) and the 6 MV spectrum (40 million), at the default
+fraction. Eight rotated rounds, a fresh process for each variant in every
+round, two warmups and nine timed runs per case. The shipped median times
+were 0.992 s for 20 million electrons and 0.357 s for 40 million photons. GPU compute occupancy was
+checked before starting: no other compute job found, 3% display utilization,
+P8. Ratios compare process medians within each round; intervals are the
+95% bootstrap intervals over the eight paired rounds.
+
+| Arm | Electron time ratio [95% interval] | Photon time ratio [95% interval] |
+|---|---|---|
+| A | 0.998 [0.992, 1.012] | 1.007 [0.995, 1.019] |
+| B | 1.001 [0.991, 1.016] | 1.004 [0.975, 1.016] |
+| A+B | 1.004 [0.999, 1.013] | 1.009 [0.992, 1.014] |
+
+No CUDA cost is resolved at this approximately 1–2% precision. This is not a
+claim of identical time: table changes alter trajectories and activate the
+existing tail branch. No kernel layout, field, branch or source was added.
+
+**Interpretation and recommendation.** Recommend A+B with the measured
+`theta2 <= 0.03`, `Lambda < 300` boundary for a subsequent maintainer-approved
+change. A fixes the noisy normalization of the selected composition nodes;
+B removes the fixed widest-bin value on the remaining nodes. B alone leaves
+the defective core untouched. A alone leaves that tail defect on the legacy
+series and the composition nodes beyond its boundary. A+B improves the
+measured angular law without introducing a new runtime sampler.
+
+The deterministic 20 MeV water, Lambda 100 check illustrates the distinction:
+the sampled/exact `1-P10` ratio is 1.24614 shipped (fails the existing 2% bound),
+1.00202 for A and A+B (passes), and 1.19457 for B (still fails).
+This is an experimental red/green check, not a changed shipped test.
+
+The trade-off is a real dose change, chiefly from B: at the default fraction,
+A+B moves the selected electron PDD values by up to 0.413 +/- 0.017% of D_max
+in water and -0.407 +/- 0.009% across the slab. At fraction 0.02 the largest
+water change is +0.796 +/- 0.026%. The 6 MV changes are +0.050 +/- 0.008%
+and -0.076 +/- 0.018%, respectively. These are resolved with the empirical
+paired seed errors. The figure and tables retain the signs and depth dependence;
+the change is not a single correction factor.
+
+The exploratory centered, paired-bootstrap simultaneous PDD bands resolve
+all B and A+B electron comparisons. For A they do not resolve the default
+12/20 MeV water or slab maxima; A's other electron comparisons are resolved.
+They resolve A and A+B in the photon case, but not B, at either fraction.
+These bands preserve depth covariance but are based on only 16 seeds; they
+are descriptive evidence, not a new calibrated acceptance test. The reference
+measurements are too sparse to independently resolve most sub-percent changes;
+the unchanged thorax cross-backend gates provide the stronger port check.
+
+Do not reduce the step fraction on this evidence. A+B improves angular
+composition but does not uniformly improve dose step dependence: the largest
+0.20-minus-0.02 difference in 6 MeV water grows from -1.201 +/- 0.031%
+to -1.421 +/- 0.027%, and in 12 MeV water from -0.481 +/- 0.026%
+to -0.837 +/- 0.036%. In 20 MeV water its sign changes, with a similar
+maximum magnitude. Spatial stepping, energy loss and interfaces remain in
+that comparison. Fraction 0.02 was not independently demonstrated converged.
+
+The construction boundary also leaves a visible residual: a legacy node just
+outside it still has about a 12.5% core error. Moving the boundary merely to
+remove that discontinuity is not justified by this study; a converged
+large-angle construction remains unmeasured. The widest-bin fit does not
+remove the other 511 atoms or fix every rare-scattering relative moment.
+No external electron benchmark was run, so improved angular agreement does
+not certify a clinical dose as closer to measurement. Electron beams remain
+uncertified.
+
+**Limits and reproduction.** The node comparison is restricted to the stated
+1-30 MeV screening rectangle and theta2 at most 1; boundary comparisons
+extend to 0.2 MeV. Dose runs and gates use the full reachable table windows.
+No replacement for large-angle legacy construction was measured. No dose
+comparison below fraction 0.02, voxel-size convergence, clinical plan/DVH,
+broad-field or electron external benchmark was performed. The dose maxima
+reported here exclude depths below 10% of D_max; they do not bound every
+low-dose voxel or every field size.
+
+The independent seed replicates measure uncertainty for these setups.
+Sixteen dose seeds and ten Fano diagnostic seeds are not a calibration of
+rare test failures, and are not grounds for adding retries. The reference
+dose runs deliberately report their much larger errors rather than claiming
+sub-percent cross-backend equivalence.
+
+The ignored `local_clinical_gs/README.md` records commands and artifact names:
+`variants.py`, boundary/grid/raw-moment/step studies, the 1792 dose files,
+`dose_summary.json`, gate logs, the paired Fano scan and interleaved timing
+records. The working base is `c2d83d1`; seeds, materials, geometry, histories,
+cutoffs and construction formulas are given above. Disposable grids were
+deleted; experimental scripts and compact numerical results remain local.
+Only this record, its figure and the open AGENTS decision link are committed.
+No shipped Python file, physics default, table, tolerance or cache version
+changed. The full fast tier and full validation suite were not run; the
+specified six validation modules were run for A+B.
+
+## Clinical-screening GS integration, 2026-12-10
+
+**Status at this measurement: integration blocked by two validation failures.**
+The fixed-seed 1.5 T build-up gate passed on the unchanged integration base
+but failed with A+B. The original results below are retained. The separately
+authorized [2026-12-11 calibration](#magnetic-build-up-gate-calibration-2026-12-11)
+resolves this blocker without changing its physical 2 mm limit.
+No merge or push has been made.
+
+The maintainer approved the measured bounded A+B variant after reviewing the
+clinical-screening study above. It is now the shared table construction:
+original VHEE planar nodes are retained, and clinical composition nodes qualify
+when Lambda < 300 and theta2 <= 0.03. Remaining legacy nodes retain their
+normalized body bins and fit the existing widest-bin law using their own
+raw lower edge and mean. Their backscatter cap is expressed in the exact
+transport anchor's units. A zero lower edge retains the atom; a single-bin
+table has no positive lower edge and is handled explicitly.
+
+The construction identity is version 3 and includes the clinical angular
+boundary. Version-2 caches are never reused; old cache files are left in place.
+No physics option, runtime branch, table field, row-format change, cutoff or
+step-fraction change was introduced. The reference loop, Warp loops and sampler
+arithmetic are unchanged. The sampler docstring now describes fitted tails on
+legacy nodes as well as planar nodes.
+
+**The implementation reproduces the experiment.** Independent fresh processes
+built the actual 30 MeV all-material window using the study's private A+B
+constructor and the production constructor. All 51 x 153 x 513 values were
+bit-identical (7803 nodes; maximum absolute difference zero). The float64
+value-array SHA-256 was
+74f35631f22a87d84718773334ad5ad6a5f823c990b1dfd54499b28ffce5b6f3.
+This is a same-target construction check, not a CPU/CUDA dose equality claim.
+
+**Regression tests start red.** Nine new tests failed on the shipped construction
+and passed after the change: the 20 MeV/Lambda-100 angular moment defect, both
+construction boundaries, preservation of remaining legacy body bins with a
+positive tail fit, step composition at 6/20 MeV in water/bone, and rejection of
+version-2 cache files. The deterministic step test integrates the actual
+bilinearly blended row and propagates its Legendre moments over 1/4/10/100
+steps, against independent closed-form spherical moments. Its predeclared
+P2/P10 deficit bound is 1%, based on the study's 0.87/0.53% maxima.
+The continuous construction at theta2 0.03 is also checked against the
+converged spherical CDF at 0.2/1/6/20 MeV in water and bone, with the study's
+0.5% quantile bound. A separately failing single-bin test motivated its guard.
+
+The previous blanket clinical bit-identity test is superseded by the explicitly
+approved construction boundary; unchanged legacy body bins remain pinned.
+The floor-row tests now require the planar construction's finite unit-mean row,
+which carries its tiny mean in the widest bin. The old empty-Monte-Carlo-build
+guard remains separately tested by injecting an empty legacy sample.
+
+**A failed mean test exposed an invalid statistical approximation.** With the
+continuous tail, a finite sample often misses the rare events that carry the
+mean and also determine its estimated variance. A fixed scan of 100 seeds
+(SEED + 104729*k, starting at 20260711) measured the existing four-SEM
+first-moment check as follows:
+
+| theta2 | Draws | Rejections / 100 |
+|---|---:|---:|
+| 1e-6 | 50000 | 23 |
+| 1e-6 | 100000 | 24 |
+| 1e-4 | 50000 | 6 |
+| 1e-4 | 100000 | 4 |
+| 0.01 | 50000 / 100000 | 0 / 0 |
+| 0.1 | 50000 / 100000 | 0 / 0 |
+
+The RMS reported sigma tracked the across-seed spread to roughly 5-15%, but
+the self-normalized statistic was not normally distributed. Its failure at
+the suite's fixed seed was therefore not evidence of a wrong first moment.
+No retry, new seed, increased history count or loosened tolerance was used.
+
+The repaired tests integrate the actual public GS sampler: each body atom and
+128-point Gaussian quadrature in the widest bin's logarithmic coordinate.
+The anchor test retains the existing 1e-3 deterministic allowance and removes
+the unreliable four-SEM contribution. The GS/Gaussian comparison retains
+50000 Gaussian draws, the original seed and four-SEM bound, now against the
+Gaussian's analytic mean sqrt(theta2)*Dawson(sqrt(theta2)/2). Its difference
+from the GS anchor is bounded separately by theta2**2/24; the two models agree
+only to leading order, not exactly. The Gaussian sigma was checked over
+100 fixed seeds at each of four step strengths: no four-SEM rejections,
+empirical sigma/RMS reported sigma 0.923. This makes the first-moment check
+stronger and faster while existing distribution and device/host tests still
+test sampling.
+
+The new validation test repeats the study's 12 MeV water/bone/lung geometry
+with sixteen fixed paired seeds, 2e6 histories per seed and ten scored batches.
+Its historical construction is a test instrument with separate disk and
+in-memory caches, never a public option. It checks the observed pre-bone
+dose change against a -0.55 to -0.25% D_max band, encompassing the measured
+-0.407 +/- 0.009%; reverting to the old construction gives zero and fails.
+Uncertainty is the paired seed SEM, preserving spatial covariance.
+
+**Production replay and fast gates.** All 224 CUDA profiles from the study
+(seven fields, both step fractions, sixteen seeds) were replayed with the
+production constructor and matched the stored A+B PDD and lateral profiles
+exactly on the same target. Six reference profiles also matched exactly:
+the first fixed seed in 6 MeV water, 12 MeV slabs and 6 MV water, at both step
+fractions. The reference replay used the study's 1000 histories per run;
+it is an implementation-identity check, not new high-precision dosimetry.
+Full three-dimensional dose arrays were not stored by the original study
+and were not compared in this replay.
+
+The full fast tier passed: 3832 passed, one expected thin-target
+bremsstrahlung skip, 183 deselected, in 2460.75 s. The final analytic-Gaussian
+mean test refinement was checked separately (22 passed, one validation test
+deselected); it preserves the original seed, draw count and four-SEM bound.
+Ruff and formatting passed; mypy checked all 93 source files.
+
+**Full validation is not green.** The complete validation tier finished with
+144 passed and two failed (3871 deselected), in 4275.81 s. All requested
+clinical GS, Fano and air-gap modules passed, as did the VHEE step-invariance
+and backend checks, the model matrix, range and penumbra checks, and all
+analytic/tabulated EGSnrc PDD gates. The new clinical dose regression measured
+-0.4066 +/- 0.0094% of D_max in the pre-bone layer.
+
+Both failures are in
+test_ere_field_strength::test_build_up_depth_shrinks_as_in_raaijmakers_2008,
+for the current and default exterior-air paths. A+B places the smoothed
+1.5 T build-up maximum at 14.25 mm, against 12 mm in the paper. Its 2.25 mm
+difference exceeds the unchanged strict 2 mm limit. The exit ERE excess and
+lateral-shift gates pass.
+
+The two unchanged tests were then run against the clean study worktree at
+4d8a541, whose executable source is identical to c2d83d1, with a separate
+version-2 cache and the same seeds and counts: both passed in 63.28 s.
+The diagnostic reproduces a 13.25 mm baseline peak at the prescribed seed.
+Thus A+B introduces a fixed-seed gate failure; it is not a pre-existing
+failing gate. The original failures are retained, not retried into passes.
+
+**Predeclared diagnostic of the magnetic build-up gate.** After the failure,
+100 paired seeds, 20260711 + 104729*k for k=0..99, were run at 1.5 T.
+Each used the existing 4e7 histories, ten batches, geometry, spectrum, central
+1 cm scoring region and five-bin smoothing. This scans the absolute-depth
+criterion with exterior_air=None; it does not scan the zero-field ordering
+criterion or the default exterior-air path. The source and cache version
+were asserted in separate baseline and candidate processes.
+
+| Quantity | Baseline | A+B |
+|---|---:|---:|
+| Prescribed-seed peak, mm | 13.25 | 14.25 |
+| Single-run peak standard deviation, mm | 3.699 | 3.547 |
+| Peak 5th / median / 95th percentiles, mm | 8.75 / 13.25 / 20.75 | 8.75 / 13.25 / 20.275 |
+| Absolute 2 mm gate violations / 100 | 51 | 54 |
+| Peak of the mean profile, mm | 12.25 | 12.25 |
+| Bootstrap 95% interval for that mean-profile peak, mm | 11.25-13.25 | 10.75-13.25 |
+
+The violation counts are measured crossings of the literature threshold,
+not calibrated false-alarm probabilities under an independently known null.
+The single-run peak is a noisy argmax of a flat, smoothed profile; its spread
+exceeds the physical gate width. The paired mean change in that single-run
+peak is -0.290 +/- 0.221 mm (SEM), with a whole-seed bootstrap interval
+[-0.730, +0.140] mm. The prescribed-seed +1 mm jump therefore does not
+establish a systematic shift toward a deeper maximum.
+
+For the predeclared 1-2 cm depth region, the paired dose change is
++0.0015 +/- 0.0145% of the baseline D_max, unresolved; the bootstrap
+95% interval is [-0.0265, +0.0297]%. Over all depths below 4 cm, the
+largest observed mean difference is +0.2695% at 3.225 cm. A centered
+whole-seed bootstrap gives an approximate simultaneous 95% radius of
+0.2393% over that profile. This is evidence for a small depth-dose change,
+not for a resolved deterioration of the build-up position. All bootstrap
+summaries use 5000 resamples with fixed RNG seed 20261210, preserving the
+paired spatial covariance. No test statistic or tolerance was changed,
+and the diagnostic averages do not replace the original failing runs.
+
+**Recommendation after integration testing.** Keep bounded A+B as the
+implementation candidate, but hold the merge. Its angular improvements and
+clinical dose measurements remain reproduced, and the specified GS/Fano/
+air-gap gates pass. The newly exposed magnetic gate needs a separately
+agreed, statistically calibrated peak-position measurement or a better
+specified benchmark before this branch can be called green. Do not choose
+a passing seed, add uncalibrated retries, increase the test's histories to
+make it pass, or widen the 2 mm physical bound. The diagnostic scan is
+evidence for investigating the oracle, not permission to waive it.
+
+The candidate changes no transport loop, sampling arithmetic, cutoff, step
+fraction or test tolerance. No external electron benchmark, nonuniform-field
+dose study or clinical plan/DVH study was added. CUDA cost is still the
+earlier interleaved study's measurement (unresolved at roughly 1-2%);
+the diagnostic timings are not a new performance comparison. The same-target
+constructor and profile replays establish reproduction of the measured
+candidate. No push or merge has been made.
+
+## Magnetic build-up gate calibration, 2026-12-11
+
+The maintainer authorized calibration of the two build-up failures that held
+the clinical GS candidate. The revised gate passes at the prescribed seed on
+both exterior-air paths, for A+B and for unchanged baseline physics, without
+using its retry. The physical bounds remain 12 +/- 2 mm. No transport,
+scattering-table construction, cutoff, step fraction or production default
+changed in this calibration.
+
+The replacement measures the slope at the two depth bounds instead of using
+a noisy absolute argmax. On the locally unimodal curve of this water
+benchmark, rising dose at 10 mm and falling dose at 14 mm bracket the maximum.
+The original five-bin smoothed-argmax ordering, field-on peak shallower than
+field-free peak, is retained. The measurement uses the central 6 x 6 cm
+region, with a 2 cm margin to the beam edge, and 40 million histories per
+field and attempt, as before. Uncertainty is reported but is not added to
+either physical bound.
+
+**What was rejected.** The previous central-1-cm argmax had a 3.70/3.55 mm
+single-run spread and crossed the absolute gate in 51/54 of 100 baseline/A+B
+runs. A cubic peak fit on a fixed 5-20 mm window looked stable on development
+data, but an independent 100-seed check exposed a serious power defect: it
+accepted all 100 profiles with their known peak shifted to 16 mm. The fit
+pulled the answer back toward its fixed window. That candidate was rejected,
+not committed or retried. Translation-following fits were also examined;
+the derivative bracket avoids relying on their noisy nonlinear root.
+
+The local derivatives are Gaussian-weighted cubic regressions with bandwidth
+2 mm. A larger 2.5 mm bandwidth was rejected by independently known
+asymmetric rise/fall profiles: it could hide a peak just outside the bound.
+Tests use D(z) = (1-exp(-z/a))*exp(-z/b), whose exact maximum is
+a*log(1+b/a), with rise lengths 2-5 mm and peaks at 9.5, 12 and 14.5 mm.
+Other unit oracles check exact cubic derivatives, perfectly correlated depth
+noise, paired peak-bootstrap covariance and disjoint retry streams.
+These are test statistics in tests/buildup.py, not a new physics model or a
+general-purpose multi-peak detector.
+
+**Setups and independent measurements.** The original phantom and source are
+retained: 20 x 20 x 8 cm water over 6 cm of air, 2.5 mm lateral and 0.5 mm depth
+voxels, a 10 x 10 cm Ali-Rogers Varian 6 MV field from the existing 1000 cm
+focal distance, EPICS compiled to 8 MeV, at zero and 1.5 T.
+Each 40-million-history field is split into ten independent 4-million-history
+batches, without pooling it with the exit-dose/lateral-shift fixtures.
+
+Ten development replicates used seeds
+20260711 + 104729*(1000 + 10*k + j). The rejected fixed-window candidate had
+a fresh 100-replicate cohort starting at 2000. The final wider-region check
+used another 100 replicates starting at 3000, with 1, 4 and 6 cm profiles
+scored from the same histories. Each cohort uses j=0..9; its k spans all
+declared replicates. The default exterior-air path repeated the final
+magnetic fields at the same seeds; its identical field-free control was
+reused. Every declared replicate is included.
+
+Derivatives are linear functions of each batch profile, so their sample
+covariance divided by ten includes correlations between depths. Relative
+peak ordering uses 2048 paired whole-batch bootstrap draws. The measured
+uncertainty check, before any use of Student p-values, is:
+
+| Current-path quantity | Across-seed SD | RMS reported sigma | Ratio |
+|---|---:|---:|---:|
+| Slope at 10 mm, % D_max/mm | 0.08474 | 0.08557 | 0.990 |
+| Slope at 14 mm, % D_max/mm | 0.09168 | 0.08820 | 1.039 |
+| Field-free minus field-on peak, mm | 1.609 | 1.585 | 1.015 |
+
+The default path gives slope ratios 0.990/1.038. Student intervals about the
+empirical slope means cover 98/95 of 100 runs; this is a diagnostic about
+measured means, not exact coverage against independently known physics.
+Three of the original 100 final groups fail the joint gate on each path;
+none fails the ordering component alone.
+
+**The wider region changes dose level slightly, without a resolved change
+in the tested peak slopes.** A final audit compared the original central
+1 cm with the chosen 6 cm, using the same paired 100 replicates. Over
+1-2 cm depth, the raw mean-dose difference, on a common 6 cm D_max scale,
+is -0.4519 +/- 0.0789% at zero field and -0.3707 +/- 0.0764% at 1.5 T.
+Those dose-level differences are resolved; widening the region is not
+dose-invariant. At 1.5 T the 6 cm minus 1 cm boundary slopes differ by
+-0.0117 +/- 0.0476 and +0.0183 +/- 0.0498% D_max/mm (paired SEM);
+neither slope difference is resolved. Their mean-profile smoothed peaks
+are 11.75/12.25 mm for 1/6 cm.
+
+The development 4 cm region is closer to 6 cm. Their raw mean-dose
+difference is -0.1271 +/- 0.0146% at zero field and
+-0.1105 +/- 0.0165% at 1.5 T. After normalizing each region by its own
+ensemble maximum, the 1-2 cm shape difference is -0.0141 +/- 0.0265%
+at zero field and +0.0038 +/- 0.0331% at 1.5 T, both unresolved.
+These dose uncertainties use 5000 whole-seed bootstrap draws that
+recompute the maxima; fixing the estimated normalizers would understate
+the shape uncertainty. At 1.5 T the 4/6 cm mean-profile smoothed peaks
+are both 12.25 mm; at zero field they are 14.75/15.25 mm.
+This supports the wider peak measurement in this specific broad water
+field, not interchangeable absolute doses or transfer to arbitrary fields,
+interfaces or nonuniform magnets. The audit changed no gate or stream.
+
+**Retry calibration and its cost in power.** The attempt seeds remain
+SEED + 104729*k. Within an attempt the ten batch seeds are
+attempt_seed + 100*104729*j, so two adjacent attempts share no batch stream.
+The 1000 measured independent batches were regrouped in this layout before
+assessing it; both paths then have 2/100 joint rejections. This uses all the
+batches, not a selection of passing seeds.
+
+Ten thousand whole-batch resamples preserve depth, field and path
+correlations. They give a joint rejection rate of 2.35% for the measured
+unchanged profile, and 7.33% for the fixed development waveform translated
+to peak at 12 mm. The registered per-attempt rate is conservatively rounded
+to 0.08. Two attempts were declared before the prescribed-seed gate was run,
+using the existing calibrated_retry mechanism: only a failure triggers the
+second attempt, and every retry is reported. The estimated effective rate
+for that calibration is 0.08 squared, or 0.64%; it is not a confidence bound
+on an unknown true rate.
+
+Power was measured by translating the fixed development waveform to nominal
+peak positions and adding measured whole-batch residuals. The target refers
+to translating its original five-bin-smoothed maximum at 11.25 mm; after
+interpolation onto the 0.5 mm grid, the sampled noiseless argmax is 0.25 mm
+shallower than every listed target (for example 11.75 mm for target 12 mm,
+12.75 mm for target 13 mm). Thus the injection labels specify translations,
+not sub-voxel peak measurements. Current/default results are nearly identical;
+representative current-path rates are:
+
+| Nominal injected peak, mm | Offset from 12 mm | One-attempt rejection | Two-attempt rejection |
+|---|---:|---:|---:|
+| 7 | -5 | 99.65% | 99.30% |
+| 8 | -4 | 97.52% | 95.10% |
+| 9 | -3 | 80.74% | 65.19% |
+| 9.5 | -2.5 | 59.04% | 34.86% |
+| 12 | 0 | 7.29% | 0.53% |
+| 13 | +1, still inside tolerance | 30.58% | 9.35% |
+| 14.5 | +2.5 | 95.35% | 90.92% |
+| 15 | +3 | 99.81% | 99.62% |
+| 16 | +4 | 100% | 100% |
+| 17 | +5 | 100% | 100% |
+
+These numbers are conditional on the specified waveforms and geometry.
+They do not give a uniform false-alarm guarantee throughout the allowed
+interval: the 13 mm row makes that limitation explicit. The test has high
+power for nominal 4-5 mm shifts, but it does not demonstrate reliable 2 mm
+resolution. Negative shifts just beyond the physical bound are particularly
+hard to detect, and retries further reduce that power. A changed mean curve,
+geometry, spectrum, scoring region or history count needs recalibration;
+a reproducible bias must not be hidden with more retries.
+
+![Measured region agreement and the calibrated rejection curve](assets/ere_buildup_calibration_20261211.png)
+
+**Prescribed-seed results and gates.** The existing exit-excess and lateral
+shift tests keep their original fixtures, seeds and thresholds. The new
+build-up measurement uses separate independent batches, retaining the original
+base seed and the same histories per field and attempt. Ten separately seeded
+runs change the stream partition: this is a new prescribed realization,
+not a reevaluation of the old failed dose array. The stream layout and retry
+plan were frozen before these results were seen. All six tests in
+test_ere_field_strength.py pass on A+B in 86.08 s, with no retry. Both
+build-up tests also pass on baseline c2d83d1 executable source (the clean
+study worktree at 4d8a541), with no retry, in 55.89 s.
+
+Slopes below are normalized by the magnetic profile's own D_max; uncertainties
+are one standard error from the independent batches.
+
+| Construction / path | Slope at 10 mm, % D_max/mm | Slope at 14 mm, % D_max/mm |
+|---|---:|---:|
+| A+B / current | +0.3315 +/- 0.0868 | -0.3517 +/- 0.0577 |
+| A+B / default | +0.3321 +/- 0.0868 | -0.3522 +/- 0.0578 |
+| Baseline / current | +0.3064 +/- 0.0885 | -0.3359 +/- 0.0592 |
+| Baseline / default | +0.3063 +/- 0.0885 | -0.3359 +/- 0.0593 |
+
+The A+B ordering check is 14.25 -> 11.75 mm, with paired bootstrap SD of
+the difference 0.647 mm; baseline gives 14.25 -> 12.75 mm, SD 0.685 mm.
+These raw peaks are ordering diagnostics, not the absolute-bound statistic.
+The old 14.25 mm prescribed-seed failures remain in the previous record;
+they have not been erased or rerun into passes.
+
+The complete fast tier passed: 3853 passed, 1 expected thin-target
+bremsstrahlung skip, 184 deselected, in 2821.96 s. This includes the
+21 new deterministic calibration-oracle tests. Ruff and formatting passed;
+mypy checked all 93 source files, and the strict documentation build passed.
+
+No production Python file changed in this calibration. The previous full
+validation run's other 144 passes are retained; the entire validation tier
+was not repeated after this test-only change. The affected six-test module
+was rerun in full. An ordinary attempt now adds two separately measured
+fields per path alongside the four exit-test fields; a retry adds two more.
+Thus first-attempt module histories increase by 50%, while each build-up
+measurement still uses the original 40 million per field. The extra histories
+are not pooled to reduce that measurement's noise. The quoted wall times
+are observations, not an interleaved timing study.
+
+**Recommendation.** The calibrated gate resolves the specific blocker on
+the bounded A+B implementation. Keep the 2 mm bounds and the recorded
+power limitations together, and remeasure rather than assuming this
+calibration transfers to a changed mean profile. The branch is ready for
+the maintainer's integration review with its required checks passing; no
+push or merge is made here. Electron beams remain externally uncertified, and no new
+clinical-plan, nonuniform-field or external electron benchmark was run.
+
+The ignored local_gs_calibration directory retains the development and
+independent batch profiles, rejected-candidate results, frozen plans,
+resampling summaries, gate logs and figure script. Transient GS caches are
+removed after the checks; no calibration artifact is used by runtime code.
+
+**Maintainer decision, 2026-12-12.** The maintainer accepted bounded A+B
+and the calibrated magnetic build-up gate with the recorded dose changes,
+conditional false-alarm rate and weaker detection near the depth bounds.
+The existing validation evidence is accepted for integration review; this
+does not claim that the full validation tier was rerun after calibration
+or certify electron beams. The standing no-merge/no-push instruction remains
+in effect; acceptance is recorded on the task branch.
+
+## Series-node tail check, 2026-12-14
+
+**Question.** The 2026-12-10 dose change comes mostly from the widest-bin
+tail fit (B), not from the planar clinical nodes (A). At clinical energies a
+millimetre substep keys a converged-series node (Lambda >= 300, reached at
+theta2 of 8.6e-4 at 20 MeV and 7.3e-3 at 6 MeV in water), where only B
+changed the rows. The earlier step-invariance check composed steps of
+Lambda 10, which is A's domain. With B, the 0.20-minus-0.02 dose difference
+also grew (6 MeV water -1.20 to -1.42%, 12 MeV -0.48 to -0.84%). Was B
+angularly right where it acts?
+
+**Method.** Deterministic, no transport. The actual bilinearly blended
+production rows, integrated over every bin and over the fitted tail, were
+compared with exact composition in Legendre space:
+1 - <P_l> = 1 - exp(-Lambda_total G_l), with G_l the closed-form
+screened-Rutherford moments. Water and cortical bone at 1-30 MeV; Lambda_total
+3e3, 3e4 and 3e5 split into 1-100 equal steps of Lambda >= 300; l = 2, 3, 5,
+10, 20, 50. "Atom" is the same rows with the tail parameter set to zero:
+on legacy nodes the body bins are bit-identical, so this is the version-2
+law. Single wide-angle steps (theta2 1-50) at 0.3, 1 and 6 MeV were checked
+the same way.
+
+**Result.** On series nodes the fitted tail composes correctly and the atom
+does not. Relative error of the composed 1 - <P_l>:
+
+| Case (water) | Atom, l = 2 / 3 / 5 | Fitted tail, l = 2 / 3 / 5 |
+|---|---|---|
+| 12 MeV, Lambda 3e4 in 30 steps | +2.73 / +2.35 / +0.10% | +0.17 / +0.03 / +0.02% |
+| 20 MeV, Lambda 3e4 in 30 steps | +4.08 / +5.18 / +3.28% | +0.33 / +0.13 / +0.06% |
+| 30 MeV, Lambda 3e4 in 30 steps | +4.78 / +7.00 / +7.11% | +0.47 / +0.26 / +0.15% |
+
+Over every composition with all four bracketing nodes legacy and three or
+more steps, the atom reaches +8.1% and the fitted tail about 2%. That 2%
+occurs only where the blend includes Monte Carlo composition nodes just past
+the theta2 0.03 boundary (2 MeV bone, Lambda 231-297); the atom shows the
+same error there. It is the known remainder of the composition defect, not
+the tail fit. At theta2 >= 1 the fitted t is 0.002-0.05 and the two laws agree
+within 0.05%. Neither law has more than 0.17% error there.
+
+**Interpretation.** The atom added wide-angle scattering that grew with the
+number of steps, so it was larger at fraction 0.02 than at 0.20. This matches
+A+B moving dose about twice as much at 0.02 as at 0.20. The widened
+0.20-minus-0.02 difference is therefore not a scattering-table error. The
+working hypothesis is a spatial substep error (hinge, energy loss or interface
+handling) of the opposite sign, previously partly cancelled by the atom; this
+check does not establish its cause. It belongs to the substep-fraction study.
+Whether the dose moved toward measurement still needs an external electron
+benchmark.
+
+**Pinned.** tests/unit/test_gs_clinical_table.py::
+test_series_node_steps_compose_to_the_spherical_law: 12 and 20 MeV, water and
+bone, Lambda 3e4 in 3/10/30 steps, every bracketing node asserted to be a
+series node, 1% bound (the existing composition test's bound). It fails in all
+four cases with the atom and passes with the fitted tail.

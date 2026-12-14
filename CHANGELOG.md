@@ -16,7 +16,8 @@ No cutoff or tolerance changes. The photon Dij truncation default changes from 1
 zero field remains byte-identical to no field on each target. The hinge boundary and
 Warp loss fixes below also affect runs without a field, so results are not
 byte-identical to the previous release; the Warp RNG fix below changes every Warp
-result bit-wise, statistically unchanged.
+result bit-wise, statistically unchanged. The clinical GS construction change below also
+moves dose on both backends.
 
 ### Added
 
@@ -390,6 +391,34 @@ result bit-wise, statistically unchanged.
 
 ### Fixed
 
+- **Magnetic build-up validation uses a calibrated depth bracket.** The old
+  central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
+  Local derivatives at the unchanged 10/14 mm bounds, measured in the central
+  6 cm of the broad water field, retain 40 million histories per field and
+  attempt with independent batch covariance. Two predeclared attempts use
+  the existing calibrated-retry mechanism. The estimated effective false-alarm
+  rate is 0.64% for the calibration waveforms, not uniformly throughout the
+  allowed interval; power is high for nominal 4-5 mm shifts and weaker near the bounds.
+  Both A+B and baseline pass both exterior-air paths without retries.
+  No production physics or tolerance changes. Separate build-up fields add
+  validation work; see docs/decisions.md, "Magnetic build-up gate calibration,
+  2026-12-11".
+
+- **Clinical GS composition and widest-bin tails.** The default construction
+  adopts the measured A+B variant: planar construction for composition nodes
+  with Lambda < 300 and theta2 <= 0.03, plus a mean-preserving truncated-Rutherford
+  widest-bin law for remaining legacy nodes with a positive tail edge. Original
+  VHEE planar nodes and remaining legacy body-bin means are unchanged. At the
+  default step fraction, measured electron PDD changes reach 0.413% of D_max
+  in water and -0.407% in the bone/lung slab; the 6 MV photon change reaches
+  0.050%. At fraction 0.02 the water electron change reaches 0.796%.
+  Angular step invariance improves, but dose step dependence does not improve
+  uniformly: the step fraction stays 0.20. No cutoff or tolerance changes.
+  The row format, sampling arithmetic and Warp Tables layout are unchanged.
+  GS cache version 3 rebuilds tables instead of reusing version 2. Electron
+  beams remain uncertified; see docs/decisions.md, "Clinical-screening GS
+  integration, 2026-12-10".
+
 - **A Warp run can no longer hang on a periodic random stream; every Warp result moves
   by a realization.** The Warp RNG shim drew with `wp.randf`, which stores its permuted
   output as the next state: a stream was the orbit of its seed under a fixed
@@ -454,10 +483,11 @@ result bit-wise, statistically unchanged.
   the maximum in lung, bone and at their interfaces in the slab and the mid-thorax
   field, up to +1.1 to +3.0 % of the maximum on the central axis at depth, and +0.3 to
   +0.7 % at 100 MeV, under 0.1 % at 200 MeV, in the thorax lung field; total deposited
-  energy is unchanged within 0.1 %. **What does not:** every node at clinical screening
-  is bit-identical, and 12 MeV electron and 6 MV photon doses are byte-identical on the
-  reference engine, Warp CPU and Warp CUDA. The GS grid cache moves to version 2; the
-  first run rebuilds it once (about 80 s for a full development window) and version-1
+  energy is unchanged within 0.1 %. **In the initial VHEE-only change**, clinical
+  nodes and 12 MeV electron / 6 MV photon doses remained byte-identical on each
+  target. The later clinical construction change above supersedes that guarantee.
+  The VHEE-only change introduced cache version 2; adoption of the clinical fix
+  now uses version 3. Superseded
   files are left on disk unread. The validation check of a 100 MeV pencil through 100 cm
   of air no longer holds GS to Fermi-Eyges, which an exact angular law does not follow
   (single scattering itself gives 0.78 to 0.83 of it there): under GS it compares the

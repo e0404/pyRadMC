@@ -50,18 +50,18 @@ parameter), and the residual bounds the eta-related dose effect at
 ~0.03 percent of dose. Pinned in ``tests/validation/test_gs_eta_ladder.py``.
 Moliere, Z. Naturforsch. 3a, 78 (1948).
 
-**Two node constructions, chosen per node** (:func:`uses_planar_construction`).
-Where the 1024-order Legendre series is converged — every node at clinical
-screening, ``eta`` above 2.46e-8 — the legacy build: the series from
-``Lambda = 300`` up, self-convolution of single scatters below. At VHEE screening
-that series is truncated while still significant and the self-convolution loses
-the single-scattering tail, so those nodes are built by the **planar
-construction** (:func:`_planar_cumulative`): the exact screened-Rutherford
-small-angle Goudsmit-Saunderson law by Hankel transform, with the stated
-approximation of composing deflections in a tangent plane (relative error
-``O(<theta^2>)``, at most 1e-4 where it is used). Its widest bin is sampled
-continuously (:func:`gs_widest_bin_tail`), the second stated approximation.
-docs/decisions.md, "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07".
+**Two node constructions, chosen per node** (uses_planar_construction).
+The planar construction is used where the 1024-order series is unconverged,
+and for clinical composition nodes with Lambda < 300 and theta2 <= 0.03.
+It composes screened-Rutherford chords by a Hankel transform in a tangent
+plane. This stated approximation has leading raw first-moment error theta2/4;
+at the clinical boundary the measured normalized median/p90/p99 errors are
+below 0.5% against the spherical series. Other nodes retain the legacy series
+or Monte Carlo composition. The widest bin of either construction is fitted
+to a continuous truncated-Rutherford law when its lower edge is positive,
+the second stated approximation. See docs/decisions.md, "Clinical-screening
+GS nodes, 2026-12-10", for the measured dose change and remaining limitations.
+
 """
 
 from __future__ import annotations
@@ -546,13 +546,14 @@ limit, not truncation. Real substeps reach that regime routinely: measured over
 ``Lambda < 20``, because a substep truncated at a voxel face is far shorter than
 the energy-limited one.
 
-**This split governs only the legacy nodes** (clinical screening, see
+**This split governs the remaining legacy construction** (see
 :func:`uses_planar_construction`). It is also the ``Lambda`` at which the planar
 switch tests the series for a node below it: a screening at which the 1024-order
 series is not converged even at ``Lambda = 300`` has no trustworthy series to
 validate the composition against, and there the composition itself loses the
 single-scattering tail (raw first moment 0.54 to 0.62 of exact at 200 MeV,
-2026-12-07). Such a column is built entirely by the planar construction.
+2026-12-07). Unconverged nodes use the planar construction. Bounded clinical
+composition also uses it up to theta2 0.03.
 """
 
 _MC_TABLE_SAMPLES: int = 1 << 18
@@ -606,7 +607,7 @@ def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> 
     correlation is checked by validating this construction against the series in
     the regime where the series is trustworthy.
 
-    **Known limitation, not corrected (2026-12-07; a maintainer decision).** The
+    **Known limitation of the retained legacy composition.** The
     doubling replicates each of the ``n Lambda_0`` base scatters ``2^k`` times,
     so a single-scattering tail event rarer than about ``1/n`` per base sample is
     either absent or replicated into ``2^k`` outputs. The tail carries a share
@@ -616,9 +617,9 @@ def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> 
     200 MeV. The unit-mean normalization of :func:`gs_scaled_deflection_table`
     turns that into a core-width error of the same size, node by node: the
     median scaled deflection at 20 MeV and ``Lambda = 100`` is 0.341 against
-    0.272 by explicit composition. At VHEE screening these nodes are replaced
-    (:func:`uses_planar_construction`); at clinical screening they are kept bit
-    for bit until that is decided.
+    0.272 by explicit composition. The VHEE and bounded clinical nodes now bypass
+    this construction (uses_planar_construction); wider-angle composition still
+    retains it. The raw algorithm and its fixed seed remain unchanged.
     """
     doublings = max(0, math.ceil(math.log2(lam)) if lam > 1.0 else 0)
     lam_0 = lam / (2.0**doublings)
@@ -676,13 +677,22 @@ def cached_moments(eta: float) -> np.ndarray:
     return moments
 
 
-# -- the planar construction (VHEE screening) --------------------------------------
+# -- the planar construction (VHEE and bounded clinical composition) --------------
 #
 # Where the 1024-order series is not converged, a node's deflections are small:
 # convergence fails exactly when exp(-Lambda G_1024) is not negligible, which bounds
 # <theta^2> below about 4e-4 (measured over eta from 2.5e-8 down to the 1 GeV value
 # 1.9e-11). There the multiple-scattering law is computed in the small-angle
 # (planar) form, exactly for the screened-Rutherford single-scattering law.
+
+_CLINICAL_PLANAR_THETA2_MAX: float = 0.03
+"""Accuracy-defining clinical composition boundary (maintainer, 2026-12-10).
+
+Only Lambda < _SERIES_MIN_LAMBDA qualifies. The leading raw first-moment
+curvature error is theta2/4, at most 0.75%; measured normalized median/p90/p99
+errors against the converged spherical series are below 0.5% at the boundary.
+See docs/decisions.md, "Clinical-screening GS nodes, 2026-12-10".
+"""
 
 _PLANAR_LOG_STEP: float = 0.005
 """Grid step in ``ln x`` of the planar construction's Hankel transform and CDF.
@@ -823,8 +833,10 @@ def _planar_cumulative(
     rate ``Lambda' = Lambda (1 + eta)``, so the scatters inside 180 degrees come at
     the screened-Rutherford rate ``Lambda``, and the result is renormalized to the
     probability of ending inside, ``F(x_max)``. That conditions out the paths
-    with a scatter beyond 180 degrees, a fraction ``Lambda eta`` of at most 1e-5
-    where this construction is used, exactly to first order in it.
+    with a scatter beyond 180 degrees, a fraction Lambda eta, exactly to
+    first order in it. At the original VHEE nodes this fraction is at most 1e-5.
+    The wider clinical domain is bounded and checked against the spherical
+    series by uses_planar_construction and its boundary tests.
     """
     lam_p = lam * (1.0 + eta)
     c = -math.expm1(-lam_p)
@@ -927,21 +939,26 @@ def _widest_bin_tail_parameter(mean: float, lower_edge: float, y_max: float) -> 
 
 
 def uses_planar_construction(eta: float, theta2: float) -> bool:
-    """Whether the node at ``(eta, <theta^2>)`` is built by the planar construction.
+    r"""Whether a node uses planar composition of screened-Rutherford chords.
 
-    The criterion is the legacy series' own convergence: the 1024-order series
-    (:data:`_MOMENT_L_MAX`) is converged at a node when its last coefficient
-    ``exp(-Lambda G_1024) - e^{-Lambda}`` is below :data:`_SERIES_CUTOFF`, the level
-    :func:`gs_cumulative` truncates at. A node below :data:`_SERIES_MIN_LAMBDA`
-    is tested at ``Lambda = 300``: its composition build is trusted only where the
-    series it hands over to is. Where the series is converged the legacy
-    construction is kept bit for bit; everywhere else the deflection is small
-    (``<theta^2>`` below about 4e-4, see the section comment) and the planar
-    construction is exact to ``O(<theta^2>)``. In tissue the switch lies at
-    ``eta`` of 2.46e-8, 25 MeV (adipose) to 33 MeV (cortical bone): no node a
-    clinical electron keys is affected.
+    The original VHEE criterion is retained: use the planar law if the last
+    Legendre coefficient at max(Lambda, 300) exceeds _SERIES_CUTOFF. Those nodes
+    have theta2 below about 4e-4. Additionally, clinical composition nodes
+    (Lambda < 300) qualify when theta2 <= _CLINICAL_PLANAR_THETA2_MAX.
+
+    The approximation is planar rather than spherical composition, with leading
+    raw first-moment error theta2/4; the measured clinical boundary limits this
+    to 0.75% and the normalized median/p90/p99 errors to 0.5%. Wider-angle
+    composition and converged series nodes retain their legacy bin means.
+    Selection depends on the node, never the source energy or run options.
+
+    Goudsmit & Saunderson, Phys. Rev. 57 (1940) 24,
+    doi:10.1103/PhysRev.57.24; see the independent spherical comparison in
+    tests/unit/test_gs_clinical_table.py and the 2026-12-10 decision record.
     """
     lam = 0.5 * theta2 / first_transport_moment(eta)
+    if lam < _SERIES_MIN_LAMBDA and theta2 <= _CLINICAL_PLANAR_THETA2_MAX:
+        return True
     lam_series = max(lam, _SERIES_MIN_LAMBDA)
     g_last = float(cached_moments(eta)[-1])
     return math.exp(-lam_series * g_last) - math.exp(-lam_series) > _SERIES_CUTOFF
@@ -1013,16 +1030,15 @@ def gs_scaled_deflection_table(
     small ``Lambda``. Bin averaging gives every bin its correct probability *and*
     its correct mean contribution, at the cost of the angular spread within a
     bin — negligible where bins are narrow, and in the outermost bin a
-    moment-preserving stand-in for a spread of rare wide angles. For a planar
-    node that stand-in is not enough, and the sampler spreads the outermost bin
-    over a truncated Rutherford law (:func:`gs_widest_bin_tail`).
+    moment-preserving stand-in for a spread of rare wide angles. The sampler
+    spreads the outermost bin over a truncated Rutherford law wherever its
+    positive lower edge permits a fit (gs_widest_bin_tail).
 
-    **Two constructions**, chosen per node by :func:`uses_planar_construction`:
-    where the 1024-order Legendre series is converged (every node at clinical
-    screening) the legacy build — the series from :data:`_SERIES_MIN_LAMBDA` up,
-    self-convolution below — unchanged bit for bit; elsewhere (VHEE screening)
-    the planar construction of :func:`_planar_cumulative`, condensed exactly by
-    :func:`_conditional_bin_means`.
+    **Two constructions**, chosen per node by uses_planar_construction:
+    the planar construction where the series is unconverged, and for clinical
+    composition nodes with theta2 <= 0.03; legacy Monte Carlo composition at
+    wider angles below Lambda 300 and the legacy series above it. Remaining
+    legacy body bins are unchanged; their widest-bin law is fitted separately.
 
     **Normalized to ``<w> = 1``**, so the caller rescales by its own exact
     ``<1 - cos theta> = 1 - e^{-<theta^2>/2}``. The first moment is then exact
@@ -1048,6 +1064,25 @@ def gs_scaled_deflection_table(
     cached = _node_cache.get(key)
     if cached is not None:
         return cached
+    return _legacy_table_and_tail(eta, theta2, n_u, n_mu)[0]
+
+
+_legacy_tail_cache: dict[tuple[float, float, int, int, int], float] = {}
+
+
+def _legacy_table_and_tail(
+    eta: float, theta2: float, n_u: int, n_mu: int
+) -> tuple[np.ndarray, float]:
+    """Legacy bin means and their normalized, backscatter-capped tail fit.
+
+    Build both from the same raw sample. The cap uses the exact transport anchor,
+    since normalizing a noisy raw mean otherwise moves the backscatter limit.
+    """
+    key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES)
+    cached = _node_cache.get(key)
+    tail = _legacy_tail_cache.get(key)
+    if cached is not None and tail is not None:
+        return cached, tail
 
     raw = _gs_raw_cosines(eta, theta2, n_mu)
     # Equal-probability bins; entry i is the conditional mean of 1 - mu over bin i.
@@ -1068,35 +1103,42 @@ def gs_scaled_deflection_table(
         normalized = one_minus_mu / mean
     normalized.flags.writeable = False
     _node_cache[key] = normalized
-    return normalized
+    tail = 0.0
+    if mean > 0.0 and n_u > 1:
+        edge_index = raw.size // n_u
+        lower_edge = 0.5 * ((1.0 - raw[edge_index - 1]) + (1.0 - raw[edge_index]))
+        anchor = -math.expm1(-0.5 * theta2)
+        tail = _widest_bin_tail_parameter(
+            float(normalized[0]), float(lower_edge / mean), 2.0 / anchor
+        )
+    _legacy_tail_cache[key] = tail
+    return normalized, tail
 
 
 def gs_widest_bin_tail(eta: float, theta2: float, n_u: int = 512) -> float:
-    r"""Return the node's widest-bin parameter ``t``; zero for a legacy node.
+    r"""Return the node's widest-bin parameter t, zero if no tail can be fitted.
 
-    **Stated approximation (planar nodes).** The widest of the ``n_u``
-    equal-probability bins is drawn not as one atom at its conditional mean but
-    from the truncated Rutherford law ``p(y) proportional to y^-2`` on ``[a, a e^t]``
-    (``y = 1 - mu`` scaled like the table), with ``a`` the bin's lower edge (the
-    ``1 - 1/n_u`` quantile) and ``t`` such that its mean is the bin's exact
-    conditional mean, capped so it never passes 180 degrees. Beyond that quantile
-    the law is the single-scattering tail, ``Lambda`` times the screened-Rutherford
-    exceedance ``2 eta / y``, smeared by a core far narrower than ``a``, so the
-    form is exact in that limit. It matters at VHEE screening, where the tail above
-    the quantile carries about 40 percent of ``<1 - cos>``: as one atom it is a
-    kick of fixed size with probability ``1/n_u`` per step, which composed over
-    many short steps diffuses into extra core width (200 MeV, 3 cm of water in
-    0.01 cm steps: median ``theta^2`` 39 percent high), where the true tail stays
-    rare and wide. Measured residual: ``1 - <P_2>`` and ``1 - <P_10>`` within
-    1.4 percent of exact (an atom gives +5 and +20 percent).
+    **Stated approximation.** Replace the widest equal-probability bin's atom
+    by a truncated Rutherford density proportional to y^-2, y = 1 - mu.
+    Its fitted law preserves the bin's mean and probability, so it leaves the
+    overall first moment unchanged and consumes no extra uniform. This is the
+    single-scattering asymptote, not an exact conditional GS distribution.
 
-    A legacy node keeps the atom (``t = 0``), which leaves the sampler's
-    arithmetic for it unchanged. The parameter is the last entry of each grid row
-    (:class:`GSGridTables`).
+    Planar nodes use their continuous CDF edge. Legacy nodes keep their body
+    bins and use the midpoint of the two raw samples bracketing the widest
+    bin's lower edge, in units of their normalized mean. Their maximum is
+    capped at 2/(1-exp(-theta2/2)), using the same exact anchor as transport.
+    If the lower edge is zero the fit returns zero: the rare-scattering bin
+    remains an atom, a documented limitation of the fixed-bin representation.
+
+    Measured clinical effects and residuals are in docs/decisions.md,
+    "Clinical-screening GS nodes, 2026-12-10". The parameter remains the last
+    entry of each grid row; neither the row format nor the sampler changes.
+    Goudsmit & Saunderson, doi:10.1103/PhysRev.57.24.
     """
-    if not uses_planar_construction(eta, theta2):
-        return 0.0
-    return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[1]
+    if uses_planar_construction(eta, theta2):
+        return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[1]
+    return _legacy_table_and_tail(eta, theta2, n_u, _GS_TABLE_MU_BINS)[1]
 
 
 def gs_node_row(eta: float, theta2: float, n_u: int = 512) -> npt.NDArray[np.float64]:
@@ -1221,7 +1263,7 @@ _grid_cache: dict[tuple[int, int, int, int, int, float, int, int], GSGridTables]
 _grid_cache_lock = threading.Lock()
 
 
-_GS_GRID_CACHE_VERSION: int = 2
+_GS_GRID_CACHE_VERSION: int = 3
 """Version of the table construction and stored format, for the grid cache key.
 
 **Bump this when the stored format or a node's table contents change**: the
@@ -1231,7 +1273,10 @@ grid resolution (:data:`_GS_TABLE_MU_BINS`), the bin-average condensation, the
 planar construction or its switch, the widest-bin parameter, or
 the screened-Rutherford single-scattering model itself. Version 2 (2026-12-07):
 rows gained the widest-bin parameter and the planar construction replaced the
-nodes at VHEE screening; every legacy node is bit-identical to version 1. Nothing else invalidates
+nodes at VHEE screening; its legacy nodes were bit-identical to version 1.
+Version 3 (2026-12-10) adds bounded planar clinical composition and fits a
+widest-bin law to remaining legacy nodes. Version-2 grids cannot be reused.
+Nothing else invalidates
 the cache — node values are pure functions of
 the node coordinates and this algorithm, so materials, geometries, cutoffs,
 sources and even the screening/scattering-power *data* only move the requested
@@ -1366,6 +1411,7 @@ def _grid_cache_key() -> tuple[float | int | str, ...]:
         _PLANAR_LOG_STEP,
         _PLANAR_Q_MIN,
         _PLANAR_Q_MAX,
+        _CLINICAL_PLANAR_THETA2_MAX,
     )
 
 
@@ -1380,7 +1426,8 @@ def _load_grid_cache(path: Path) -> GSGridTables | None:
     key = _grid_cache_key()
     # Version 1 grids (whose older identity lacked the inverse-CDF resolution)
     # are not read: their rows lack the widest-bin parameter and their VHEE
-    # nodes are the defective legacy ones.
+    # nodes are the defective legacy ones. Version 2 has the same row width
+    # as version 3 but lacks the approved clinical construction and tail fits.
     if not path.is_file():
         return None
     try:
