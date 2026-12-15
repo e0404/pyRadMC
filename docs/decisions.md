@@ -5109,8 +5109,7 @@ six failures is a bias of the change:
   substep-count ratio over 12 seeds `SEED + 104729 k` fell outside it at 3 of 12
   seeds with the old code (0.953 to 1.000; 0.9998 at the shipped seed) and at 5 of
   12 with the new (0.943 to 1.015). At 1500 histories it is 0.982 (old) and 0.978
-  (new). Left failing: re-powering it means more histories or a new band, which is
-  the maintainer's call.
+  (new). Re-powered since; see "Fast-tier statistics after the carried flight".
 - `test_air_gap_transport::TestWarp::test_matches_the_reference[bath-photons]`
   (CPU and CUDA, one realization: chi2 128.9 on 63 voxels, p = 5.2e-3). Its
   per-voxel batched chi-squared fails far above alpha at seeds `SEED + 104729 k`:
@@ -5120,9 +5119,178 @@ six failures is a bias of the change:
   swings by 7 % (1 sigma) as a whole. The voxels are strongly correlated, and that breaks the
   statistic's null, as the bath-electrons case already showed. Left failing: the
   fix is a block comparison with a measured rate (AGENTS.md section 2.4: such a
-  statistic is fixed, not retried).
+  statistic is fixed, not retried). Since redesigned; see "Fast-tier statistics
+  after the carried flight".
 - `test_exterior_air_transport::test_warp_matches_the_reference_through_the_path[1.5T]`
   (CPU and CUDA, p = 3.8e-3 and 1.5e-3). The other 11 of 12 scanned seeds pass on
   the new code (lowest p 0.041; old code 12 of 12). That is consistent with the
   documented 3 % null rate at 1.5 T. It has no recorded power, so a calibrated
-  retry cannot be added as section 2.4 requires. Left failing for a decision.
+  retry cannot be added as section 2.4 requires. Left failing for a decision;
+  the 120-seed scan since is in "Fast-tier statistics after the carried flight".
+
+## Fast-tier statistics after the carried flight, 2026-12-15
+
+The maintainer approved three designs (2026-12-15) for the tests the carried
+flight's new stream failed. Seeds are `SEED + 104729 k`. No history count changed.
+
+- **`test_gs_step_schedule`, shipped fraction** (commit `591a7c4`). The 3 % band
+  stays the hypothesis. The GS/Gaussian substep-count ratio now carries a sigma
+  from 30 paired batches of the same 150 histories (delta method). The test fails
+  only if the ratio lies outside the band by more than `t(0.99, 29) = 2.46` sigma.
+  - Over 120 seeds the ratio is 0.983, with spread 0.021 against a median sigma
+    of 0.022.
+  - False alarms: 0 of 120; the bare band failed 34 of 120.
+  - With the ratio rescaled onto either band edge, 1 of 120 fail, the nominal
+    rate.
+  - Power: 31 % against a GS schedule 5 % short (ratio 0.934), 78 % at 0.90.
+    That is poor, and it is reported, not bought with histories.
+- **Bath photons, Warp against the reference** (commit `6268ae8`). The per-voxel
+  chi-squared becomes the bath-electrons design: eight blocks, the
+  unequal-covariance Hotelling T^2 and 64 batches per side.
+  - 200 seeds: 1 false alarm (0.5 %, KS p 0.62), so there is no retry.
+  - Power, as a bias injected into the Warp blocks: 64 % at +10 % everywhere,
+    98 % at +15 %. One block needs +30 % to reach 69 %.
+  - A reference block has 6 % sigma at these histories, which limits the power.
+- **Exterior air, 1.5 T: stopped, not changed.** The block chi-squared was scanned
+  over 120 joint seeds on CUDA at the current code.
+  - 1.5 T fails 7 of 120: 5.8 %, 95 % interval 2.4 to 11.6 %, binomial p 2e-4
+    against 1 %. Pooled with the 3 of 100 recorded before, 4.5 %.
+  - 0.35 T fails 0 of 120.
+  - Power against a Warp exterior map with its safety inflated four times is
+    120 of 120 at both fields. At 1.5 times it is 2 to 3 %, which is no power.
+  - That is a null failing about five times nominal, which section 2.4 says is
+    fixed, not retried. The test stays as it is and fails at the shipped seed
+    (p = 1.5e-3); the maintainer decides.
+  - The options, measured on the same 120 seeds:
+    1. A calibrated retry at the measured rate. Five attempts reach 1e-6, at
+       a power of 1.0 per attempt against the four-fold map.
+    2. A Hotelling T^2 on region sums of the 24 replicates, which is a
+       redesign. Six x-layers give 0 of 120 (1.5 T) and 2 of 120 (0.35 T),
+       with power 1.0 against the four-fold map at both fields. Octants or
+       z-layers keep the null but lose that power at 1.5 T (2 to 6 %).
+
+## Cut-chord residual at clinical energies, 2026-12-15
+
+**Question.** With the flight carried, a pencil along a voxel face still differs
+from one on a voxel centre in the falloff (section above). The task was to
+measure its scope and mechanism; nothing is fixed here.
+
+**Setup.**
+- Physics and data: default physics, water, EPICS tables, cubic transport voxels.
+- Positions: the beam on the corner of four voxel columns ("edge"), or on a voxel
+  centre.
+- Scoring: energy per 5 mm depth bin in one cylinder about the beam axis,
+  `deposit_resolution_cm=0.05`.
+- Warp CUDA, 10M histories per arm, independent seeds per arm. Ratios are edge
+  over centre, with 1 sigma in units of the last digit.
+
+| 15 MeV | 1 to 3 cm | 5.0 to 5.5 | 6.0 to 6.5 | 7.0 to 7.5 cm |
+|---|---|---|---|---|
+| 1 cm, pencil | 1.011 to 1.014 | 0.970(4) | 0.941(6) | 0.911(11) |
+| 1 cm, spot sigma 1 mm | 1.003 to 1.005 | 0.990(4) | 0.978(4) | 0.967(14) |
+| 1 cm, spot 2 mm | 1.002 to 1.003 | 0.995(4) | 0.988(5) | 0.982(11) |
+| 1 cm, spot 3 mm | 1.000 to 1.001 | 0.998(4) | 0.996(7) | 0.991(13) |
+| 1 cm, pencil on a face only | up to 1.009 | | | 0.946(10) |
+| 5 mm, pencil | 1.007 | 0.983(5) | 0.967(5) | 0.950(13) |
+| 5 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.990 / 0.998 / 0.999 |
+| 2.5 mm, pencil | 1.003 to 1.004 | 0.991(5) | 0.982(7) | 0.972(14) |
+| 2.5 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.999 / 0.997 / 0.999 |
+| 2 mm, pencil | 1.003 | 0.993(3) | 0.987(6) | 0.978(14) |
+| 2 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.997 / 0.998 / 0.999 |
+
+Beyond the practical range the pencil's bremsstrahlung tail reads high on the
+edge: 1.05 to 1.09 (1 cm), 1.03 to 1.05 (5 mm), 1.01 to 1.03 (2 to 2.5 mm).
+
+| Pencil, other energies | Before the peak (max) | Falloff (min) |
+|---|---|---|
+| 6 MeV, 1 cm | 1.063(2) at 0.5 to 1 cm | 0.853(11) at 2.5 to 3 cm |
+| 6 MeV, 2.5 mm | 1.026(2) | 0.930(8) |
+| 6 MeV, 2 mm | 1.022(2) | 0.942(14) |
+| 6 MeV, 2.5 / 2 mm, spot 1 or 2 mm | within 0.001 | 0.997 to 0.999 |
+| 20 MeV, 1 cm | 1.007 | 0.933(16) at 9.5 to 10 cm |
+| 20 MeV, 2.5 / 2 mm | 1.002 | 0.980(8) / 0.983(16) |
+| 50 MeV, 1 cm / 2.5 mm | 1.002 / 1.001 | 0.992 / 0.996 |
+
+**Reference spot check.** The reference loop (scratch copy, base behaviour) was
+run with 40k histories per arm. At 15 MeV and 1 cm it gives 0.923(9), 0.922(14)
+and 0.912(21) at 6.0 to 7.5 cm, against Warp's 0.941, 0.925 and 0.911. At 6 MeV
+and 2.5 mm it gives 0.960(7) and 0.921(15), against 0.956 and 0.930. Both loops
+show it.
+
+**Mechanism.** Counters on the reference loop record the primary's substeps whose
+second chord a face cuts:
+
+| | 15 MeV, 1 cm, edge | centre | 6 MeV, 2.5 mm, edge | centre |
+|---|---|---|---|---|
+| substeps with a cut second chord | 16.0 % | 12.4 % | 23.6 % | 20.8 % |
+| planned path not walked, per cut | 17.5 % | 9.0 % | 15.3 % | 10.7 % |
+| thin-target photons per primary | 0.496 | 0.463 | 0.134 | 0.133 |
+
+A cut substep keeps the full substep's hinge deflection and emission probability
+on a shorter walked path, and an edge pencil cuts more often and loses more path
+per cut. Three scratch variants of the reference loop (never committed) separate
+the parts, each with 40k histories per arm:
+
+- `nocut2`: the second chord is not cut at a face. This is exact in homogeneous
+  water only.
+- `deflwalk`: on a cut, the hinge angle is scaled by
+  `sqrt(walked / planned path)`, keeping the azimuth, and the second chord is
+  recomputed and recut once. This is a diagnostic approximation, a Gaussian
+  scaling applied to the GS angle.
+- `emitwalk`: the thin-target photon is kept with probability
+  `walked / planned path`, thinning the emission to the walked path.
+
+The table gives edge/centre energy over the region:
+
+| Variant | 15 MeV, 1 cm: 1 to 3 cm | 15 MeV, 1 cm: falloff 5.5 to 7.5 cm | 6 MeV, 2.5 mm: 0 to 1.5 cm | 6 MeV, 2.5 mm: falloff 2 to 3.5 cm |
+|---|---|---|---|---|
+| base | 1.017(3) | 0.935(7) | 1.015(3) | 0.952(8) |
+| nocut2 | 1.003(2) | 1.000(7) | 0.995(2) | 1.007(7) |
+| deflwalk | 1.000(2) | 0.983(7) | 0.998(2) | 1.002(8) |
+| emitwalk | 1.016(2) | 0.956(7) | 1.017(2) | 0.955(8) |
+
+The cut chord is the whole effect: `nocut2` removes it. The deflection set for
+the planned path is most of it. At 15 MeV and 1 cm it is about 75 % of the
+falloff deficit and all of the build-up excess; at 6 MeV and 2.5 mm it is all of
+both. The emission is about a third of the 15 MeV, 1 cm falloff deficit (0.021 of
+0.065; the two shares add to 1.07 of it, within their sigma) and nothing at 6 MeV. It is also the high
+bremsstrahlung tail; forcing Bethe-Heitler on Warp removes the tail (0.99 to
+1.00) and leaves the falloff at 0.933(12) (1 cm) and 0.980(15) (2.5 mm).
+
+**Scope for a Dij.** Take a pyRadPlan-style electron Dij: bixel grid aligned with
+the dose grid, 2 to 3 mm voxels, zero-width beamlets. A beamlet on a voxel corner
+reads 2 to 3 % low in the distal falloff at 15 to 20 MeV and 6 to 7 % low at
+6 MeV, with up to +2.6 % before the peak at 6 MeV. On a voxel centre it is
+unaffected, and on a face only it is about half. Every beamlet on the lattice has
+the same sign, so a plan made of them carries the falloff deficit; it does not
+average out. Whether pyRadPlan's beamlet axes fall on voxel faces depends on the
+isocentre, which was not examined. A beamlet with a lateral sigma of 1 mm is
+within 0.3 % at 2 to 2.5 mm voxels at 6 and 15 MeV. At 50 MeV and above it is
+under 1 % even for a pencil on 1 cm voxels.
+
+**Fix options (none implemented; each needs the Fano gates of section 8, the
+VHEE gates and the air-gap checks on both loops, plus the CUDA timing).**
+
+1. Deflect for the walked path on a cut second chord, as `deflwalk` does,
+   but done properly. Under GS that means a second angle draw at the walked path's
+   `<theta^2>`, then recomputing and recutting the chord. A second cut needs a
+   rule (the PENELOPE-style iteration converges in practice). Cost: one more
+   distance-to-face and one more angle sample on the 12 to 24 % of substeps that
+   are cut. Expected effect: the deflection share, about 75 % at 15 MeV and
+   1 cm, and all of it at 6 MeV and 2.5 mm.
+2. Thin the thin-target emission to the walked path, as `emitwalk` does. Cost:
+   one uniform per emitting cut substep; it moves the emission from the hinge to
+   the chord end only when kept. Expected effect: the emission share, about a
+   third of the deficit at 15 MeV and 1 cm, plus the bremsstrahlung tail.
+3. Limit the substep near a face (a skin or safety rule as in
+   PRESTA-II/EGSnrc), so that the hinge cannot reach the face. This is the
+   standard cure, and it would also make options 1 and 2 moot. Cost: more
+   substeps for every particle near a face; it changes the step schedule, so it
+   needs the substep-fraction measurements of section 8 again.
+4. Do not cut at a face between voxels of equal material and density
+   (`nocut2`'s premise). It is exact there and removes the whole effect in
+   water. It does nothing in a CT-derived grid, where neighbours differ, so it is
+   not a general fix.
+
+A no-code mitigation for users: give electron beamlets a physical spot width
+(sigma of 1 mm or more), or keep beamlet axes off voxel faces.

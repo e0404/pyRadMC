@@ -676,9 +676,22 @@ These outlive the work that produced them. Each is a live constraint, not histor
   `sum rho sigma_i L_i`, on a particle along a face
   (`tests/integration/test_discrete_event_flight.py`, both loops). What is still set
   for the planned substep rather than the walked one is the hinge deflection and the
-  thin-target emission probability, and this is open. At 15 MeV a pencil along a
-  1 cm face reads 0.92 to 0.93 of one on a centre in the falloff at 7 to 8 cm
-  (docs/decisions.md, "Discrete events across a cut substep").
+  thin-target emission probability, and this is open. Its scope was measured on
+  Warp and spot-checked on the reference (docs/decisions.md, "Cut-chord residual at
+  clinical energies"):
+  - It hits a zero-width beam on a voxel corner. Measured edge over centre in the
+    distal falloff:
+    - 0.91 at 15 MeV on 1 cm voxels;
+    - 0.97 to 0.98 at 15 to 20 MeV on 2 to 2.5 mm;
+    - 0.93 to 0.94 at 6 MeV on 2 to 2.5 mm, with up to +2.6 % before the peak;
+    - under 1 % at 50 MeV.
+  - A spot with sigma 1 mm or more on 2 to 2.5 mm voxels is within 0.3 %.
+  - Scratch variants of the reference loop give the split: the deflection is about
+    75 % of it at 15 MeV and 1 cm, and all of it at 6 MeV and 2.5 mm. The
+    emission is the rest, and the high bremsstrahlung tail.
+  - The fix options are recorded there and await a maintainer decision. Until
+    then, any fixture with a zero-width electron beam on a voxel face carries this
+    residual.
 - **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
   widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
   planar construction if its 1024-order series is unconverged at
