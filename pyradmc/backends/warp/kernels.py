@@ -228,6 +228,7 @@ cylinder_contains = _p.cylinder_contains
 cylinder_radius_squared = _p.cylinder_radius_squared
 edge_bin_index = _p.edge_bin_index
 substep_pieces = _p.substep_pieces
+substep_piece_bounds = _p.substep_piece_bounds
 field_at = _p.field_at
 gyroradius_cm = _p.gyroradius_cm
 helix_chord = _p.helix_chord
@@ -800,21 +801,25 @@ def _deposit_spread(
     """File one half-substep's continuous loss along its path.
 
     Mirror of the reference loop's ``deposit_spread`` closure: ``(x, y, z)`` is the
-    half-step's *start*, ``length`` its length, and the loss splits into equal pieces
-    no longer than ``resolution``, an equal share deposited at each piece's midpoint.
+    half-step's *start*, ``length`` its length, and the loss splits into pieces laid
+    at ``resolution`` from the start, the last taking the remainder, each piece's
+    share (in proportion to its length) deposited at its midpoint.
     ``resolution <= 0`` is the single-midpoint sentinel, which reproduces the previous
-    deposit exactly (``length / 1.0`` is exact and ``0.5 * length`` equals
+    deposit exactly (the share is ``amount`` and ``0.5 * (0.0 + length)`` equals
     ``length / 2.0`` in IEEE arithmetic), so the default path is unchanged.
 
-    The piece count comes from the same transplanted
-    :func:`pyradmc.transport.electron.substep_pieces` the host calls, so the two
-    targets cannot split a step differently.
+    The piece count and layout come from the same transplanted
+    :func:`pyradmc.transport.electron.substep_pieces` and
+    :func:`pyradmc.transport.electron.substep_piece_bounds` the host calls, so the
+    two targets cannot split a step differently.
     """
     n = substep_pieces(length, resolution)
-    share = amount / float(n)
-    piece = length / float(n)
     for k in range(n):
-        t = (float(k) + 0.5) * piece
+        start, end = substep_piece_bounds(length, resolution, n, k)
+        share = amount
+        if n > 1:
+            share = amount * ((end - start) / length)
+        t = 0.5 * (start + end)
         _deposit_or_escape(
             edep,
             escaped,

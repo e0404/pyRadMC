@@ -89,7 +89,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "cylinder_radius_squared",
         "edge_bin_index",
     ),
-    "pyradmc.transport.electron": ("substep_pieces",),
+    "pyradmc.transport.electron": ("substep_pieces", "substep_piece_bounds"),
     "pyradmc.geometry.fan": None,
     "pyradmc.geometry.collimation": (
         "_clip_len",

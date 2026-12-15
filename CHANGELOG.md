@@ -391,6 +391,25 @@ moves dose on both backends.
 
 ### Fixed
 
+- **Sub-voxel deposit pieces are laid at the requested spacing from the step start,
+  as documented (moves dose within a voxel when `deposit_resolution_cm` is set).**
+  A half-step was split into `ceil(length / resolution)` *equal* pieces, shorter
+  than the resolution and anchored at both ends. Half-steps start and end on voxel
+  faces, so against bins aligned with the faces the pieces sat at a fixed phase and
+  the midpoint rule left a standing ripple at the voxel period: the bins touching a
+  face low, mid-voxel bins high. On a 200 MeV pencil under 1 cm voxels, scored in
+  1 mm bins at the suggested 0.05 cm, the face bins read 0.968 and the profile
+  4.6 % peak-to-trough against a 0.01 cm filing of the same histories. Pieces now run at
+  exactly the resolution from the start and the last takes the remainder
+  (`substep_piece_bounds`, shared by the reference loop and the Warp kernel), so a
+  piece from a face never straddles a bin the resolution divides: 0.11 % at 200 MeV.
+  What stays is the part an inclined step adds, which falls with the resolution:
+  over 0.025 cm bins under 0.25 cm voxels, at the suggested 0.0125 cm, 6 / 15 MeV
+  go from 2.4 / 3.9 % to 1.6 / 1.4 %, and at 0.005 cm to 0.6 / 0.5 % (paired against
+  0.0025 cm). Energy is still only moved within a voxel (voxel totals, the books
+  and the random stream are unchanged), and the default `None` path, one midpoint
+  deposit, is byte-identical. Recorded in docs/decisions.md ("Voxel-lattice
+  artefacts under coarse transport voxels").
 - **Magnetic build-up validation uses a calibrated depth bracket.** The old
   central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
   Local derivatives at the unchanged 10/14 mm bounds, measured in the central

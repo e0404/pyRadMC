@@ -192,6 +192,7 @@ __all__ = [
     "default_step_energy_fraction",
     "electron_steps",
     "substep_deposit_count",
+    "substep_piece_bounds",
     "substep_pieces",
 ]
 
@@ -360,6 +361,50 @@ def substep_pieces(length: float, resolution: float) -> int:
     if n > SUBSTEP_DEPOSIT_CAP:
         return SUBSTEP_DEPOSIT_CAP
     return n
+
+
+def substep_piece_bounds(length: float, resolution: float, n: int, k: int) -> tuple[float, float]:
+    """Start and end of piece ``k`` of ``n``, measured from the half-step's start, in cm.
+
+    ``n`` is :func:`substep_pieces` of the same ``length`` and ``resolution``. The
+    pieces are laid at a **fixed spacing**, ``resolution``, from the half-step's
+    start, and the last piece takes the remainder, so every piece is at most
+    ``resolution`` long and they tile ``[0, length]`` exactly. A single piece is the
+    whole half-step (the plain midpoint deposit); past :data:`SUBSTEP_DEPOSIT_CAP`
+    the pieces are equal, ``length / n``, longer than asked.
+
+    Why a fixed spacing and not ``n`` equal pieces: half-steps start and end on
+    voxel faces, and equal pieces of ``length / n`` (shorter than ``resolution``)
+    are anchored at both ends. Against scoring bins aligned with those faces their
+    midpoints then sit at a fixed phase, and the midpoint rule's error becomes a
+    standing ripple at the voxel period instead of noise: the bins touching a face
+    read low, those mid-voxel high (about +-4 % for 1 mm bins under 1 cm voxels at
+    the suggested resolution of half a bin; docs/decisions.md). Pieces of exactly
+    ``resolution`` laid from a face never straddle a bin edge when the resolution
+    divides the bin width, which is what the scorers' suggested resolution
+    guarantees (:func:`pyradmc.scoring.cylinder.common_bin_divisor`); a half-step
+    starting elsewhere (at a hinge or an interaction) has a random phase. What
+    stays is the oblique case: a piece crosses ``resolution * cos(theta)`` of depth,
+    so a steeply inclined half-step from a face is no longer commensurate with the
+    depth bins, a residual of second order in the angle.
+
+    Pure and scalar, so the reference loop and the Warp kernel share one layout
+    (AGENTS.md 2.5).
+    """
+    if n <= 1:
+        return 0.0, length
+    piece = length / float(n)
+    if resolution > piece:
+        piece = resolution
+    # Both ends from the same product, so a piece's end is its successor's start
+    # bit for bit and the shares tile the half-step without a seam.
+    start = float(k) * piece
+    if start > length:
+        start = length
+    end = float(k + 1) * piece
+    if k == n - 1 or end > length:
+        end = length
+    return start, end
 
 
 def substep_deposit_count(length: float, resolution: float | None) -> int:
@@ -593,16 +638,20 @@ def electron_steps(
         """File one half-substep's loss along its path; returns escaped energy.
 
         ``(px, py, pz)`` is the half-step's *start* and ``length`` its length. The
-        pieces are equal, and each piece's share is deposited at its midpoint, so a
-        single piece reproduces the plain midpoint deposit exactly (``length / 1.0``
-        is exact and ``0.5 * length`` equals ``length / 2.0`` in IEEE arithmetic).
+        pieces are laid at the resolution from the start, the last taking the
+        remainder (:func:`substep_piece_bounds`), and each piece's share, in
+        proportion to its length, is deposited at its midpoint. A single piece
+        reproduces the plain midpoint deposit exactly (its share is ``amount`` and
+        ``0.5 * (0.0 + length)`` equals ``length / 2.0`` in IEEE arithmetic).
         """
         n = substep_pieces(length, resolution)
-        share = amount / float(n)
-        piece = length / float(n)
         out = 0.0
         for k in range(n):
-            t = (float(k) + 0.5) * piece
+            start, end = substep_piece_bounds(length, resolution, n, k)
+            share = amount
+            if n > 1:
+                share = amount * ((end - start) / length)
+            t = 0.5 * (start + end)
             out += deposit_or_escape(px + dx * t, py + dy * t, pz + dz * t, share, factor)
         return out
 
