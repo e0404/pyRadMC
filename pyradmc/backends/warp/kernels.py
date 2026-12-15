@@ -196,6 +196,7 @@ _p = warp_physics()
 
 # Bound at module level so the kernel bodies below read like the reference loops.
 sample_path_length = _p.sample_path_length
+sample_mean_free_paths = _p.sample_mean_free_paths
 select_photon_process = _p.select_photon_process
 sample_compton_energy_ratio = _p.sample_compton_energy_ratio
 compton_cos_theta = _p.compton_cos_theta
@@ -2538,6 +2539,11 @@ def make_electron_kernel(
         e = q_in.energy[tid]
         # Nudge walked into the current voxel, charged by its first substep there.
         carry = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
+        # Mean free paths left to the next discrete event, negative before one is
+        # drawn; spent over every substep's walked path and drawn afresh only after
+        # an event fires (mirror of the reference loop). A thread carries one
+        # particle from start to end, so it lives here, not in the queue.
+        mfp_left = float(-1.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
         beamlet = q_in.beamlet[tid]
         base = beamlet * si.n_voxels
         w = q_in.weight[tid]
@@ -2916,7 +2922,9 @@ def make_electron_kernel(
             s = s_geometry
             event_pending = False
             if sigma_discrete > 0.0:
-                s_interaction = sample_path_length(sigma_discrete, state)
+                if mfp_left < 0.0:
+                    mfp_left = sample_mean_free_paths(state)
+                s_interaction = mfp_left / sigma_discrete
                 if s_interaction <= s_geometry:
                     s = s_interaction
                     event_pending = True
@@ -3151,6 +3159,9 @@ def make_electron_kernel(
             if has_field:
                 ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
             if cut:
+                # The flight spent on the cut chord (mirror of the reference loop).
+                if mfp_left >= 0.0:
+                    mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
                 # On the face: carry across along the face normal (a direction-aligned
                 # micron is below a float32 ulp at grazing incidence and the lane sits
                 # on the face for ever), or stop just inside if terminal; the micron is
@@ -3422,6 +3433,12 @@ def make_electron_kernel(
             x += cx * s2
             y += cy * s2
             z += cz * s2
+            # The flight spent on both chords as walked; a fired event draws afresh
+            # (mirror of the reference loop).
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
+            if event_pending:
+                mfp_left = -1.0
             if has_field:
                 ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
             if crossing:

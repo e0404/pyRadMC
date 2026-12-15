@@ -163,7 +163,7 @@ from pyradmc.physics.lorentz import (
 )
 from pyradmc.physics.moller import moller_direction_cosines, sample_moller_delta_energy
 from pyradmc.physics.msc import sample_hinge_cos_theta
-from pyradmc.physics.path import sample_path_length
+from pyradmc.physics.path import sample_mean_free_paths
 from pyradmc.physics.roulette import roulette_weight
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
 from pyradmc.rng import RNGState, uniform
@@ -551,6 +551,15 @@ def electron_steps(
     # nudge a face crossing carries the particle in by. It is charged here, at this
     # voxel's density, by the first substep taken in the voxel (see the hinge).
     carry = 0.0
+    # Mean free paths left to the next discrete event, or negative before one is
+    # drawn. Drawn when a substep first has a discrete channel, spent at each
+    # substep's own cross-section over the path it actually walks (cut at a face
+    # or not), and drawn afresh only after an event fires. Resampling it per
+    # substep instead dropped events: a chord cut at a face ends at a point that
+    # depends on the sampled flight (the hinge sits at a fraction of it), so the
+    # walked path was not a stopping time of the event process (docs/decisions.md,
+    # "Discrete events across a cut substep").
+    mfp_left = -1.0
 
     # The analytic air crossing, for a particle that starts in the air gap: it ends
     # at the grid surface, and the vacuum flight below nudges it in.
@@ -817,9 +826,11 @@ def electron_steps(
         if in_flight:
             # The flight competes among all the positron's discrete channels.
             sigma_discrete += sigma_annihilation
-        s_interaction = (
-            sample_path_length(sigma_discrete, rng_state) if sigma_discrete > 0.0 else math.inf
-        )
+        s_interaction = math.inf
+        if sigma_discrete > 0.0:
+            if mfp_left < 0.0:
+                mfp_left = sample_mean_free_paths(rng_state)
+            s_interaction = mfp_left / sigma_discrete
         s = min(s_interaction, s_geometry)
         # A discrete event fires only if the sampled flight is the actual limiter — a
         # geometry-truncated substep ends at the boundary with no interaction.
@@ -938,6 +949,9 @@ def electron_steps(
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if cut:
+            # The flight spent on the cut chord; the event lies beyond the face.
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
             # On the face: carry across, or stop just inside if terminal. The
             # micron walked across is charged by the next substep, in that voxel.
             # Along the face *normal*: along the direction, a grazing crossing moves
@@ -996,8 +1010,8 @@ def electron_steps(
         # would carry this voxel's energy loss (and a range-out termination) into a
         # medium that may be a thousand times lighter. Stop at the face instead:
         # the loss along the shortened chord scales with its length, the untaken
-        # part stays kinetic, and a Moller event sampled beyond the face is simply
-        # not reached (the flight is re-sampled next substep; memoryless). This is
+        # part stays kinetic, and a discrete event sampled beyond the face is not
+        # reached: the flight left over is carried into the next substep. This is
         # the second-leg interface rule of the random hinge (Salvat et al.,
         # PENELOPE-2018, sec. 4.3) and it closes the Fano test at air contrast.
         # A long step has no interface to stop at: the safety holds for the whole path.
@@ -1038,6 +1052,10 @@ def electron_steps(
         x += cx * s2
         y += cy * s2
         z += cz * s2
+        # The flight spent on the path walked: both chords, the second cut or not
+        # (never the nudge, a free move). An event fires where it is used up.
+        if mfp_left >= 0.0:
+            mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if crossing:
@@ -1057,6 +1075,7 @@ def electron_steps(
         # --- discrete event at the end of the substep ---------------------------------
         if not event_pending:
             continue
+        mfp_left = -1.0  # fired: the next event's flight is drawn afresh
         # Which channel the pending event is. One uniform decides among the
         # channels the flight was sampled from, each at its substep-start value:
         #
