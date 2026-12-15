@@ -745,6 +745,17 @@ These outlive the work that produced them. Each is a live constraint, not histor
   single draw from a fresh `wp.rand_init` (`keyed_uniform`). The change moved every
   Warp result by a realization and nothing on the reference (docs/decisions.md, "A
   Warp stream of period eight"); pinned in `tests/unit/test_warp_rng.py`.
+- **The tabulated scattering power includes EEDL's forward elastic tail.** EEDL's
+  large-angle elastic data (MT=525) stop at 1 - mu = 1e-6; the part beyond carries
+  24 % of water's transport moment at 100 MeV and 29 % at 200 MeV. Until 2026-12-15 it
+  was dropped and VHEE pencil beams were ~13 % too narrow against TOPAS (docs/decisions.md,
+  "Forward elastic tail in the tabulated scattering power"). It is added from EEDL's
+  small-angle cross section (MT 526 - 525) with a screened-Rutherford shape;
+  `element_scattering_power` refuses EEDL text without MT=526. Any new elastic source
+  must account for the forward tail, and is checked at VHEE energies against the analytic
+  Class-II value (`tests/validation/test_eedl_water_scattering.py`). Still open: the
+  1-6 MeV values (1.1-1.26 of the analytic value) rest on <1-mu> interpolated across
+  EEDL's 0.256 -> 10 MeV angular gap.
 - **The flattened inverse-range tables continue each material's row above its own top
   range; they never clamp there.** The tables share one log-range grid whose top node
   is the longest material's range at `e_max`, so every other material's top range lies
