@@ -26,8 +26,10 @@ gs._GS_GRID_CACHE_DIR = Path(sys.argv[1])
 # Its separate construction key cannot read or pollute a production cache.
 gs._RAW_SAMPLES = 512
 if sys.argv[2] == 'uncached':
+    # A whole node row: the table, then the widest-bin tail the sampler reads when
+    # it draws the first bin.
     def row(i, j):
-        return gs.gs_scaled_deflection_table(
+        return gs.gs_node_row(
             math.exp(i / _GS_BINS_PER_LOG), math.exp(j / _GS_BINS_PER_LOG), n_u=_GS_TABLE_NODES
         )
     gs.gs_grid_nodes = lambda i, j: (row(i, j), row(i+1, j), row(i, j+1), row(i+1, j+1))
