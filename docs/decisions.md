@@ -5131,7 +5131,8 @@ six failures is a bias of the change:
 ## Fast-tier statistics after the carried flight, 2026-12-15
 
 The maintainer approved three designs (2026-12-15) for the tests the carried
-flight's new stream failed. Seeds are `SEED + 104729 k`. No history count changed.
+flight's new stream failed. Seeds are `SEED + 104729 k`. Only the bath photons'
+history count changed (below).
 
 - **`test_gs_step_schedule`, shipped fraction** (commit `591a7c4`). The 3 % band
   stays the hypothesis. The GS/Gaussian substep-count ratio now carries a sigma
@@ -5146,7 +5147,10 @@ flight's new stream failed. Seeds are `SEED + 104729 k`. No history count change
     That is poor, and it is reported, not bought with histories.
 - **Bath photons, Warp against the reference** (commit `6268ae8`). The per-voxel
   chi-squared becomes the bath-electrons design: eight blocks, the
-  unequal-covariance Hotelling T^2 and 64 batches per side.
+  unequal-covariance Hotelling T^2 and 64 batches per side. That is 12 800
+  reference and 128 000 Warp histories, against the per-voxel case's 1 600 and
+  16 000; the maintainer accepted the increase (2026-12-15). The reference arm
+  takes about 6 s and each Warp device under 1 s.
   - 200 seeds: 1 false alarm (0.5 %, KS p 0.62), so there is no retry.
   - Power, as a bias injected into the Warp blocks: 64 % at +10 % everywhere,
     98 % at +15 %. One block needs +30 % to reach 69 %.

@@ -210,35 +210,6 @@ class TestReference:
         assert dose > 5.0 * sigma
         assert _balance(transported) == pytest.approx(transported.energy_emitted, rel=1e-12)
 
-    def test_bath_photons_match_the_reference_by_blocks(self, device: str) -> None:
-        """The bath's photon field, by the same eight blocks and T^2 as the electrons.
-
-        2 MeV photons enter the bath 3 cm upstream of the 4 cm grid. The per-voxel
-        batched chi-squared this replaces (1 600 reference and 16 000 Warp
-        histories in 8 batches) failed 6 of 16 seeds ``SEED + 104729 k`` before the
-        carried flight and 4 of 16 after it, at alpha 0.01: a photon's electrons
-        share many voxels, and the reference's grid total swings by 7 % per seed as
-        a whole, so the voxels are not independent. Pooled over 16 more seeds the
-        arms agreed (docs/decisions.md, "Discrete events across a cut substep").
-        Same histories as before: 64 independent batches per side, reference 200
-        each, Warp 2000.
-
-        Calibration (2026-12-15, 200 seeds ``SEED + 104729 k``, k = 0 to 199, Warp
-        CUDA, alpha 0.01): 1 false alarm in 200 (0.5 %, 95 % interval 0.01 to
-        2.8 %; KS p 0.62 for uniform p-values), the nominal rate, so no retry. At
-        the shipped seed p = 0.20. Power, a bias put into the Warp arm's block rows
-        of the same 200 realizations: everywhere +5 % 10 %, +10 % 64 %, +15 % 98 %;
-        upstream layer +10 % 13 %, +20 % 69 %, +30 % 98 %; one block (z0 inner)
-        +20 % 24 %, +30 % 69 %. The photon field is the weak comparison of this
-        file: a reference block mean carries 5.5 to 6.6 % relative sigma at
-        12 800 histories (Warp 1.8 to 2.1 %), so a bias below about 10 % of the
-        field is not resolved. The per-voxel statistic it replaces had no
-        calibrated power at all; no histories were added (AGENTS.md 2.4).
-        """
-        reference = reference_blocks(SEED, "photons")
-        warp = batch_blocks(_warp(device, _small(), BATH), SEED, BLOCK_WARP_HISTORIES, "photons")
-        assert_hotelling_consistent_batched(reference, warp)
-
     @pytest.mark.parametrize("beam", sorted(BATH_SOURCES))
     def test_the_bath_is_the_voxels(self, beam: str) -> None:
         """The water around the small grid returns what water voxels would."""
@@ -447,8 +418,10 @@ class TestWarp:
         share many voxels, and the reference's grid total swings by 7 % per seed as
         a whole, so the voxels are not independent. Pooled over 16 more seeds the
         arms agreed (docs/decisions.md, "Discrete events across a cut substep").
-        Same histories as before: 64 independent batches per side, reference 200
-        each, Warp 2000.
+        64 independent batches per side, reference 200 histories each and Warp
+        2000: 12 800 and 128 000 in all, against the per-voxel case's 1 600 and
+        16 000. The maintainer accepted the increase (2026-12-15); the reference arm
+        takes about 6 s and each Warp device under 1 s.
 
         Calibration (2026-12-15, 200 seeds ``SEED + 104729 k``, k = 0 to 199, Warp
         CUDA, alpha 0.01): 1 false alarm in 200 (0.5 %, 95 % interval 0.01 to
@@ -460,7 +433,7 @@ class TestWarp:
         file: a reference block mean carries 5.5 to 6.6 % relative sigma at
         12 800 histories (Warp 1.8 to 2.1 %), so a bias below about 10 % of the
         field is not resolved. The per-voxel statistic it replaces had no
-        calibrated power at all; no histories were added (AGENTS.md 2.4).
+        calibrated power at all.
         """
         reference = reference_blocks(SEED, "photons")
         warp = batch_blocks(_warp(device, _small(), BATH), SEED, BLOCK_WARP_HISTORIES, "photons")
