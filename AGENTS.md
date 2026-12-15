@@ -664,6 +664,21 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the three Fano gates in `tests/validation/test_fano_magnetic.py` (field, field-free,
   converged), the VHEE gates in `test_fano_vhee.py` and the fast-tier air-gap checks, on
   both loops.
+- **The discrete-event flight is carried across substeps, in mean free paths
+  (maintainer decision 2026-12-15).** Both loops draw the number of mean free paths
+  to the next event once (`sample_mean_free_paths`). Each substep then spends it by the
+  flight's cross-section times the path walked, both chords, cut or not. A fired event
+  draws afresh. Never resample the flight per substep. A face cuts the chord at a point
+  that depends on the flight through the hinge, so resampling drops events. A pencil
+  along a voxel face then lost 10 % of its Moller and Bethe-Heitler events, and 4 % of
+  the first centimetre's energy. Whatever new limit ends a substep must spend the
+  flight the same way. The oracle is Wald's identity, expected events
+  `sum rho sigma_i L_i`, on a particle along a face
+  (`tests/integration/test_discrete_event_flight.py`, both loops). What is still set
+  for the planned substep rather than the walked one is the hinge deflection and the
+  thin-target emission probability, and this is open. At 15 MeV a pencil along a
+  1 cm face reads 0.92 to 0.93 of one on a centre in the falloff at 7 to 8 cm
+  (docs/decisions.md, "Discrete events across a cut substep").
 - **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
   widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
   planar construction if its 1024-order series is unconverged at

@@ -17,7 +17,8 @@ zero field remains byte-identical to no field on each target. The hinge boundary
 Warp loss fixes below also affect runs without a field, so results are not
 byte-identical to the previous release; the Warp RNG fix below changes every Warp
 result bit-wise, statistically unchanged. The clinical GS construction change below also
-moves dose on both backends.
+moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
+random stream of every electron and positron on both backends.
 
 ### Added
 
@@ -391,6 +392,29 @@ moves dose on both backends.
 
 ### Fixed
 
+- **A discrete electron or positron event is no longer lost when the hinge's
+  second chord meets a voxel face (moves every electron dose; changes the random
+  stream on both backends).** An interaction-limited substep is cut at a face when its
+  second chord meets one, and the pending event was then dropped and a fresh flight
+  drawn. The cut depends on the flight through the hinge position, so the events per
+  walked length fell below the cross-section for a particle moving along a face.
+  A zero-width pencil on a voxel edge under 1 cm voxels had 0.89 to 0.90 of the
+  expected Moller events over its first 3 cm at 15 to 200 MeV. Above 50 MeV the
+  Bethe-Heitler photons were short by the same amount. The energy deposited in the
+  first centimetre was 0.961 of the same pencil on a voxel centre at both 15 and
+  200 MeV. The number of mean free paths left is now carried across substeps
+  (`sample_mean_free_paths`): drawn once per event and spent by the cross-section
+  times the walked length on every substep, cut or not, field, air gap and exterior air
+  included. This is the same scheme in the reference loop and the Warp kernel, and it
+  covers Moller, Bhabha, Bethe-Heitler and in-flight annihilation. Expected over
+  observed events are now 0.993 to 1.009 on the edge (Wald's identity, 1 sigma 0.8 %).
+  At 200 MeV the edge/centre ratio per centimetre is within 0.2 % over 10 cm
+  (Warp CUDA, 200k histories). For a particle that does not travel along a face the
+  scheme was already unbiased within 1 %, so dose there moves by a realization. The
+  CUDA default path costs the same, 0.996 to 1.003 of before. Not fixed: at 15 MeV the
+  edge pencil now reads 0.93 / 0.92 of the centre in the falloff at 7 / 8 cm. The hinge
+  deflection and the thin-target emission are both set for a chord that a face then
+  cuts. Recorded in docs/decisions.md ("Discrete events across a cut substep").
 - **Sub-voxel deposit pieces are laid at the requested spacing from the step start,
   as documented (moves dose within a voxel when `deposit_resolution_cm` is set).**
   A half-step was split into `ceil(length / resolution)` *equal* pieces, shorter
