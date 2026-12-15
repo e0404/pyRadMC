@@ -5155,7 +5155,11 @@ history count changed (below).
   - Power, as a bias injected into the Warp blocks: 64 % at +10 % everywhere,
     98 % at +15 %. One block needs +30 % to reach 69 %.
   - A reference block has 6 % sigma at these histories, which limits the power.
-- **Exterior air, 1.5 T: stopped, not changed.** The block chi-squared was scanned
+- **Exterior air, 1.5 T: stopped, then option 2 adopted** (maintainer decision
+  2026-12-15; the six x-layer Hotelling T^2, recalibrated on the committed test:
+  0 of 120 false alarms at 1.5 T, 2 of 120 at 0.35 T, power 120 of 120 against
+  the four-fold map at each field).
+  The scan that stopped it: The block chi-squared was scanned
   over 120 joint seeds on CUDA at the current code.
   - 1.5 T fails 7 of 120: 5.8 %, 95 % interval 2.4 to 11.6 %, binomial p 2e-4
     against 1 %. Pooled with the 3 of 100 recorded before, 4.5 %.
