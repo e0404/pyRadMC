@@ -4801,6 +4801,70 @@ bone, Lambda 3e4 in 3/10/30 steps, every bracketing node asserted to be a
 series node, 1% bound (the existing composition test's bound). It fails in all
 four cases with the atom and passes with the fitted tail.
 
+## Forward elastic tail in the tabulated scattering power, 2026-12-15
+
+**Finding.** A VHEE water benchmark against TOPAS (OpenTOPAS 4.3, Geant4
+`g4em-standard_opt4`, 0.05 mm cuts) found pyradmc pencil beams too narrow:
+the 50 % encircled-energy radius was 0.84-0.90 of TOPAS and the 90 % radius
+0.89-0.94, at every depth from 5 to 70 cm and at 100, 150 and 200 MeV. The
+integrated depth dose agreed within 1 % to 35 cm.
+
+**Cause.** `eedl.element_scattering_power` built the nuclear scattering power
+from EEDL's large-angle elastic reaction (MF=23/26, MT=525), which stops at
+1 - mu = 1e-6. The forward part beyond the cutoff was dropped. Its docstring
+named that approximation and bounded it at about 11 % at 20 MeV. Its share
+grows as the screening angle narrows with energy: 24 % of the screened-
+Rutherford transport moment of water at 100 MeV, 29 % at 200 MeV. The
+compiled water table was 0.74 of the analytic Class-II value at 100 MeV and
+0.70 at 200 MeV.
+
+**Test.** Primary electrons only, zero-width pencil, water slabs of 1, 5, 10
+and 20 cm, 100 and 200 MeV. TOPAS: phase space of primary e- on each exit
+face, 1e5 histories. pyradmc: reference backend, 2e4 histories, secondaries
+discarded. Median exit angle and median exit radius, ratio to TOPAS
+(bootstrap SE about 0.006):
+
+| | theta50 | r50 |
+|---|---|---|
+| version-2 table | 0.83-0.88 | 0.85-0.87 |
+| with the forward tail | 0.97-0.99 | 0.97-1.00 |
+| Moliere (Bethe), 1 cm | 0.97-0.98 | - |
+
+The r50 at 200 MeV and 1 cm (about 50 um) is 1.21 with the tail; a
+displacement detail at very short paths, without dose consequence.
+
+**Fix.** The forward tail is EEDL's small-angle cross section
+(sigma_526 - sigma_525, on the dense cross-section grid) times the <1-mu> of
+the screened-Rutherford shape on [0, 1e-6] with the element's Moliere
+screening parameter. The shape is screened Rutherford; the normalization is
+EEDL's. Checked against EEDL itself: the screened-Rutherford integral
+continuous with the tabulated P(mu) at the cutoff reproduces sigma_526 -
+sigma_525 within 1-3 % for H and O at 10-44 MeV, and the screening parameter
+that would make it exact is Moliere's within 1-4 %. Table format version 3.
+
+**Effect on the table (water, tabulated / analytic Class-II).** Unchanged
+below 2 MeV (tail < 0.3 %); 1.14 at 6 MeV (was 1.12), 0.94 at 10 (0.91), 0.96
+at 20 (0.87), 0.96 at 100 (0.74), 0.97 at 200 MeV (0.70). The flat 0.95-0.97
+above 15 MeV is the Mott factor the analytic anchor omits.
+
+**Effect on dose (Warp CUDA, 2e5 histories, 0.5 x 0.5 x 0.1 cm voxels).**
+r50 / TOPAS at 5-70 cm: 0.95-1.00 (mostly 0.98-0.99); r90: 0.97-1.01. The
+deep depth-dose excess shrank: 100 MeV at 40 cm +1.9 % -> -0.1 %, 200 MeV at
+70 cm +2.3 % -> +1.6 %. Clinical electron beams scatter more by the table
+change: +4 % at 10 MeV, +10 % at 20 MeV.
+
+**Not changed, open.** EEDL tabulates angular distributions at 0.256 MeV and
+then 10 MeV; <1-mu> between is log-log interpolated. The table is 1.26 of the
+analytic value at 3 MeV and 1.14 at 6 MeV. Whether that excess is the
+interpolation or physics is not established.
+
+**Pinned.** tests/unit/test_eedl.py: the tail against a quadrature of the
+screened-Rutherford shape at 1-1000 MeV, and a missing MT=526 raises.
+tests/validation/test_eedl_water_scattering.py::
+test_eedl_water_scattering_power_keeps_the_forward_tail_at_vhee: water at
+20-250 MeV within [0.90, 1.02] of the analytic value (band predeclared; 0.70-
+0.87 without the tail).
+
 ## Voxel-lattice artefacts under coarse transport voxels, 2026-12-15 (part 2 awaiting the maintainer's decision)
 
 **Question.** A VHEE water benchmark against TOPAS (zero-width electron pencil
