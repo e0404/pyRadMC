@@ -94,11 +94,11 @@ def test_compiled_electron_stopping_matches_analytic(water: TabulatedData) -> No
 def test_compiled_scattering_tracks_the_transport_moment(water: TabulatedData) -> None:
     """Scattering power (EEDL) sits within a factor of two of the analytic transport moment.
 
-    EEDL supplies the tabulated source's nuclear moment and neglects an unresolved
-    forward tail (``element_scattering_power``), reaching ~11 % at 20 MeV. Both
-    sources add the same below-ECUT electron moment and exclude hard Moller events.
-    Measured 2026-09-04, tabulated / analytic: 1.10 at 1 MeV, 1.12 at 6 MeV, 0.87 at
-    20 MeV.
+    EEDL supplies the tabulated source's nuclear moment, with the forward tail beyond
+    its large-angle cutoff added from its small-angle cross section
+    (``element_scattering_power``). Both sources add the same below-ECUT electron
+    moment and exclude hard Moller events. Measured 2026-12-15, tabulated / analytic:
+    1.10 at 1 MeV, 1.14 at 6 MeV, 0.96 at 20 MeV (0.87 at 20 MeV before the tail).
     """
     xs = TabulatedCrossSections(water)
     analytic = AnalyticCrossSections()

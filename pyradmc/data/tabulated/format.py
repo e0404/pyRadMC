@@ -32,7 +32,9 @@ __all__ = ["FORMAT_VERSION", "load_tables", "save_tables"]
 # Version 2 changes ``scattering_power`` from an unrestricted EEDL elastic
 # moment to the Class-II total at ``delta_cut``. Reject version-1 files rather
 # than silently omitting the condensed soft-electron contribution.
-FORMAT_VERSION = 2
+# Version 3 adds EEDL's forward elastic tail beyond 1 - mu = 1e-6 to the nuclear
+# scattering power (up to ~40 % more at 200 MeV); version-2 files lack it.
+FORMAT_VERSION = 3
 
 _ELECTRON_FIELDS = (
     "restricted_stopping",

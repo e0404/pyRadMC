@@ -22,10 +22,12 @@ MeV cm^2/g.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 
 import numpy as np
 
+from pyradmc.data.goudsmit_saunderson import moliere_screening
 from pyradmc.data.materials import AVOGADRO
 from pyradmc.data.tabulated.endf import (
     read_mf26_angular_distributions,
@@ -46,6 +48,10 @@ __all__ = [
 
 _MT_BREMSSTRAHLUNG = 527
 _MT_ELASTIC_LARGE_ANGLE = 525
+_MT_ELASTIC_TOTAL = 526
+# EEDL's large-angle elastic reaction (MT=525) covers mu <= 0.999999; the total (MT=526)
+# adds the small-angle part beyond it.
+_LARGE_ANGLE_ONE_MINUS_MU = 1.0e-6
 _MT_EXCITATION = 528
 _IONIZATION_MT_LO = 534
 _IONIZATION_MT_HI = 572
@@ -237,17 +243,25 @@ def element_scattering_power(
         \qquad \langle \theta^2 \rangle = 2\,\langle 1 - \mu \rangle,
 
     i.e. twice the first transport moment of the tabulated large-angle distribution
-    (MF=26/MT=525) times the large-angle elastic cross section (MF=23/MT=525). The
-    smoothly varying moment ``<1-mu>`` is evaluated at EEDL's sparse angular energies
-    and interpolated (log-log) onto the dense cross section grid, so the cross section's
+    (MF=26/MT=525) times the large-angle elastic cross section (MF=23/MT=525), **plus
+    the forward tail** beyond the large-angle cutoff ``1 - mu = 1e-6``. The smoothly
+    varying moment ``<1-mu>`` is evaluated at EEDL's sparse angular energies and
+    interpolated (log-log) onto the dense cross section grid, so the cross section's
     energy structure is preserved through the sparse-shape gap.
 
-    **Stated approximation:** the forward screened-Rutherford Coulomb tail beyond the
-    last tabulated point (mu = 0.999999) is neglected. Being strongly forward peaked it
-    is suppressed by the ``1 - mu`` weight; its share of the transport moment for water
-    is under 1% below 1 MeV, ~5% at 10 MeV and ~11% at 20 MeV, so this underestimates
-    the scattering power by at most that much at the top of the transported range.
-    Restoring it (Seltzer screening, ICRU-35) is a refinement for penumbra accuracy.
+    The forward tail is EEDL's small-angle cross section ``sigma_526 - sigma_525`` (the
+    total less the large-angle elastic cross section, both on the dense grid) times the
+    ``<1-mu>`` of the screened-Rutherford shape on ``[0, 1e-6]`` with the element's
+    Moliere screening parameter (:func:`_forward_tail_mean_one_minus_mu`). Its share of
+    the transport moment grows as the screening angle narrows with energy: for water
+    ~4 % at 10 MeV, ~10 % at 20 MeV, ~24 % at 100 MeV and ~29 % at 200 MeV. Neglecting
+    it (until 2026-12-15) made VHEE pencil beams ~15 % too narrow against TOPAS.
+
+    **Stated approximation:** the shape inside the tail is screened Rutherford with
+    Moliere's ``eta``; only its normalization is EEDL's. Checked against EEDL itself:
+    the screened-Rutherford integral continuous with the tabulated ``P(mu)`` at the
+    cutoff reproduces ``sigma_526 - sigma_525`` within 1-3 % for H and O at 10-44 MeV,
+    and the screening angle that would make it exact is Moliere's within 1-4 %.
 
     ``elements`` behaves as in :func:`element_radiative_stopping`.
     """
@@ -266,11 +280,26 @@ def element_scattering_power(
             if want is None:
                 continue
             raise KeyError(f"no atomic weight for Z={z}; extend STANDARD_ATOMIC_WEIGHT")
+        total = cross_sections.get((mat, _MT_ELASTIC_TOTAL))
+        if total is None:
+            raise KeyError(
+                f"Z={z}: EEDL total elastic cross section (MF=23/MT={_MT_ELASTIC_TOTAL}) "
+                "missing; the forward tail beyond the large-angle cutoff cannot be added"
+            )
         shape_energy_ev = np.array([e for e, _, _ in distributions[mat]])
         mean_1mu = np.array([_mean_one_minus_mu(mu, p) for _, mu, p in distributions[mat]])
         mean_on_grid = _interp_loglog(energy_ev, shape_energy_ev, mean_1mu)
-        scattering = 2.0 * AVOGADRO / molar_mass * sigma_barns * 1.0e-24 * mean_on_grid
-        out[z] = (np.asarray(energy_ev, dtype=np.float64) * 1.0e-6, scattering)
+        energy_mev = np.asarray(energy_ev, dtype=np.float64) * 1.0e-6
+        small_angle = np.maximum(_interp_loglog(energy_ev, total[0], total[1]) - sigma_barns, 0.0)
+        tail_1mu = np.array(
+            [
+                _forward_tail_mean_one_minus_mu(moliere_screening(((z, 1.0),), float(e)))
+                for e in energy_mev
+            ]
+        )
+        moment = sigma_barns * mean_on_grid + small_angle * tail_1mu
+        scattering = 2.0 * AVOGADRO / molar_mass * moment * 1.0e-24
+        out[z] = (energy_mev, scattering)
     if want is not None and want - set(out):
         raise KeyError(f"elements {sorted(want - set(out))} not found in the EEDL text")
     return out
@@ -292,6 +321,30 @@ def material_scattering_power(
         energy_mev, scattering = elements[z]
         total += weight * _interp_loglog(grid, energy_mev, scattering)
     return total
+
+
+def _forward_tail_mean_one_minus_mu(eta: float) -> float:
+    r"""``<1-mu>`` of screened Rutherford restricted to ``x = 1 - mu`` in ``[0, x_c]``.
+
+    With ``d sigma / dx ~ (x + a)^-2``, ``a = 2 eta`` and ``u = x_c / a``:
+
+    .. math::
+
+        \langle x \rangle = a\,\frac{\ln(1 + u) - u/(1 + u)}{u/(1 + u)}
+        = a\left[\frac{1 + u}{u}\ln(1 + u) - 1\right].
+
+    Where the screening angle is wide (``u`` small, low energy) the bracket cancels
+    to ``u/2 - u^2/6 + ...`` and is taken from that series, giving ``~x_c/2``; where it
+    is narrow (VHEE) it grows as ``a ln u``.
+    """
+    x_c = _LARGE_ANGLE_ONE_MINUS_MU
+    a = 2.0 * eta
+    u = x_c / a
+    if u < 1.0e-3:
+        bracket = u / 2.0 - u * u / 6.0 + u**3 / 12.0 - u**4 / 20.0
+    else:
+        bracket = (1.0 + u) / u * math.log1p(u) - 1.0
+    return a * bracket
 
 
 def _mean_one_minus_mu(mu: np.ndarray, probability: np.ndarray) -> float:
