@@ -4800,3 +4800,120 @@ test_series_node_steps_compose_to_the_spherical_law: 12 and 20 MeV, water and
 bone, Lambda 3e4 in 3/10/30 steps, every bracketing node asserted to be a
 series node, 1% bound (the existing composition test's bound). It fails in all
 four cases with the atom and passes with the fitted tail.
+
+## Voxel-lattice artefacts under coarse transport voxels, 2026-12-15 (part 2 awaiting the maintainer's decision)
+
+**Question.** A VHEE water benchmark against TOPAS (zero-width electron pencil
+at 100, 150 and 200 MeV, Warp CUDA, EPICS tables, dose in 1 mm depth bins of a
+cylinder about the axis, `deposit_resolution_cm=0.05`) agreed within 1 % to
+35 cm on 0.5 x 0.5 x 0.1 cm transport voxels with the axis on a voxel centre.
+On 1 cm cubic voxels with the axis on a voxel *edge* it showed a sawtooth at the
+voxel period and a first centimetre about 4 % low. Two independent mechanisms
+were found; both are in the reference loop and the Warp kernel alike.
+
+**1. The sawtooth: equal deposit pieces anchored at both ends (fixed).** The
+primary's continuous deposit alone (100 MeV, 1 cm voxels, axis on a centre,
+analytic data, 20k primaries) read 1.635 MeV/cm in the 1 mm bins touching each
+face and 1.73 mid-voxel, against a flat 1.699 on 1 mm voxels. It fell about in
+proportion to the resolution (face bins -3.8 % at 0.05 cm, -0.8 % at 0.01 cm)
+and stayed when the bins were offset 0.5 mm from the faces. Cause: a half-step was cut into
+`ceil(length / resolution)` equal pieces, slightly shorter than the resolution
+and anchored at both ends, and half-steps start and end on faces; the midpoint
+rule's error then has a fixed phase at every face instead of averaging out. The
+documentation (CHANGELOG, `common_bin_divisor`, getting-started) already
+described the intended layout, a fixed spacing from the step start, which the
+code did not implement. With pieces of exactly the resolution from the start and
+the remainder last (`substep_piece_bounds`), the same deposit is 1.700 +- 0.003
+in every bin, aligned or offset. Paired against a finer filing of the same
+histories (peak-to-trough of the profile folded on the voxel period):
+
+| Case | Resolution | Equal pieces | Fixed spacing |
+|---|---|---|---|
+| 200 MeV, 1 cm voxels, 1 mm bins, EPICS | 0.05 (vs 0.01) | 4.6 % (face bins 0.968) | 0.11 % |
+| 15 MeV, same | 0.05 (vs 0.01) | 3.3 % | 1.6 % (bin after a face 0.987) |
+| 6 / 15 MeV, 0.25 cm voxels, 0.025 cm bins | 0.025 (vs 0.0025) | 6.3 / 8.3 % | 3.8 / 2.3 % |
+| same | 0.0125 (suggested) | 2.4 / 3.9 % | 1.6 / 1.4 % |
+| same | 0.005 | 0.8 / 1.4 % | 0.6 / 0.5 % |
+
+What remains at clinical energies is the inclined step: a piece from a face
+crosses `resolution * cos(theta)` of depth and is again not commensurate with
+the bins. It falls with the resolution. The voxel totals, the books, the random
+stream and the default path (`None`, one midpoint deposit) are unchanged.
+Pinned in tests/physics/test_substep_deposit_spread.py (spacing of the first
+half-step's deposits; the layout tiles a half-step without straddling a
+commensurate bin edge).
+
+**2. The entrance deficit: a pending discrete event is dropped when the
+hinge's second chord meets a face (not fixed; awaiting the maintainer).** In an
+interaction-limited substep the flight `s_int` sets the substep length `s`, the
+hinge sits at `u s`, and the event fires at the end of the second chord. If that
+chord meets a face it is cut there, `event_pending` is cleared, and the next
+substep samples a fresh flight. The cut position depends on the sampled flight
+through the hinge position, so the walked path is not a stopping time of the
+event process, and the number of events per walked length falls below the cross
+section. Oracle (Wald's identity): over a particle's substeps, the expected
+number of Moller events is the sum of `rho sigma_i L_i`, with `sigma_i` the
+cross-section the flight was sampled from and `L_i` the walked length. Measured
+on the reference loop (analytic data, primaries' Moller events over the first
+3 cm, 12k primaries per row, 1 sigma 0.8 %):
+
+| Start | 15 MeV, 1 cm | 15 MeV, 2.5 mm | 20 MeV, 3 mm | 100 MeV, 1 cm | 100 MeV, 2.5 mm | 200 MeV, 1 cm |
+|---|---|---|---|---|---|---|
+| random lateral position | 1.004 | 0.988 | 1.004 | 0.993 | 0.994 | 1.001 |
+| on a voxel edge | 0.892 | 0.972 | | 0.894 | | 0.903 |
+
+On 0.5 x 0.1 cm voxels the ratio was 0.991 (100 MeV, axis on a centre), on
+1 mm voxels 1.003 (15 MeV, random start). So for a particle that starts anywhere the scheme is unbiased within
+the 1 % this resolves. It is biased for a particle moving along a face, whose
+hinge turns it back across that face on most substeps. A zero-width pencil on a
+voxel edge is that case at the entrance: at 100 MeV its Moller events in the
+first millimetre ran at 0.14 /cm against 0.43, recovering to 0.42 by 9 mm as the
+primary drifts off the face. Above 50 MeV the Bethe-Heitler photons are a
+discrete channel of the same flight and were short by the same 29 % in the
+first centimetre. The continuous loss is unaffected. The energy the missing
+secondaries would have carried stays with the primary and is deposited deeper.
+Energy deposited per 1 cm slab (reference loop, EPICS, 40k primaries per arm,
+1 sigma about 0.2 to 0.3 %), axis on an edge over axis on a centre:
+
+| Case | cm 1 | cm 2 | cm 3 to 6 |
+|---|---|---|---|
+| 200 MeV, 1 cm voxels | 0.961 | 0.986 | 0.991 to 0.994 |
+| 200 MeV, 1 cm voxels, fraction 0.05 | 0.961 | 0.986 | 0.991 to 0.994 |
+| 200 MeV, 1 cm voxels, fraction 0.02 | 0.961 | 0.988 | 0.988 to 0.993 |
+| 200 MeV, 2.5 mm voxels | 0.989 | 0.999 | within 0.5 % |
+| 200 MeV, 0.5 x 0.5 x 0.1 cm voxels | 0.996 | 0.999 | within 0.6 % |
+| 15 MeV, 1 cm voxels | 0.961 | 0.991 | |
+| 15 MeV, 1 cm voxels, fraction 0.05 | 0.985 | 1.001 | |
+| 15 MeV, 2.5 mm voxels | 0.991 | 1.001 | within 1.1 % to 8 cm |
+
+With the axis on a centre, 1 cm voxels agree with 0.5 x 0.1 cm voxels within
+0.6 % per centimetre over 10 cm at 200 MeV. The bias scales with the substep: at 200 MeV
+the substep stays face-limited at fractions 0.05 and 0.02, so nothing changes; at 15 MeV
+fraction 0.05 shortens it below the voxel and the deficit falls to 1.5 %. Warp
+CUDA shows the same (100 MeV, analytic data, 1 cm voxels, 100k histories per
+arm): edge over centre 0.959, 0.986, 0.994, 0.994, 0.997 per centimetre. The
+benchmark's coarse run read 0.961 to 0.963 of TOPAS in the first centimetre at
+all three energies and 0.989 to 0.995 beyond.
+
+**Options.**
+
+- (a) Carry the unspent number of mean free paths across substeps: sample it
+  once per event, decrement it by `rho sigma_i L_i` with the walked length of
+  every substep, cut or not, and fire when it is used up. Wald's identity then
+  holds by construction, whatever cuts the path. Cost: the random stream changes
+  (one uniform per event instead of per substep), so every electron result on
+  both backends moves by a realization; the change touches the boundary
+  handling of AGENTS.md section 8 ("A hinge chord stops at a voxel face") and
+  needs its Fano and VHEE gates and the air-gap checks on both loops, plus the
+  CUDA default-path timing check. Whether it moves any of those gates' known
+  residuals was not examined.
+- (b) Keep the scheme and name it: unbiased within 1 % (measured above) unless a
+  particle travels along a face. A zero-width pencil (a kernel) should then not
+  be placed on a voxel face; on a centre it is unaffected. A spot with a
+  physical width puts no particle exactly on a face.
+
+**3. The "+3 % at 3 to 5 mm" in the fine-voxel comparison** was the comparison
+plot dividing 1 mm bins by a 5 mm block mean of TOPAS in the build-up gradient.
+Bin by bin, the fine-voxel run agrees with TOPAS within 0.9 % (mostly 0.3 %)
+over the first 12 mm at 100, 150 and 200 MeV, and within 0.6 % per centimetre
+to 10 cm.
