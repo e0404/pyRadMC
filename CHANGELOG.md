@@ -18,7 +18,9 @@ Warp loss fixes below also affect runs without a field, so results are not
 byte-identical to the previous release; the Warp RNG fix below changes every Warp
 result bit-wise, statistically unchanged. The clinical GS construction change below also
 moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
-random stream of every electron and positron on both backends.
+random stream of every electron and positron on both backends. The thin-target emission
+over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
+stream of every substep that walks its plan untouched.
 
 ### Added
 
@@ -392,6 +394,31 @@ random stream of every electron and positron on both backends.
 
 ### Fixed
 
+- **A thin-target photon is emitted in proportion to the path its substep walks
+  (moves every thin-target electron dose; both backends).** The emission probability
+  is linear in the path, but it was decided for the planned substep. When a voxel face
+  cut the hinge's second chord, the substep emitted for path it never walked. When a
+  field cut the first chord, the substep emitted nothing. A zero-width 200 MeV pencil
+  on a voxel edge emitted 1.35 times the photons of its walked path in the first
+  centimetre. Whole tracks under default physics: an edge pencil emitted 8 % too many
+  photons at 15 MeV on 1 cm voxels and at 6 MeV on 2.5 mm, and a centre pencil 1.5 and
+  3 %. Its bremsstrahlung tail read 1.14 (15 MeV) and 1.19 (6 MeV) of a lattice-free
+  run. Both loops now compare the substep's one emission uniform against the
+  probability times walked over planned path (`walked_emission_probability`). The
+  second chord's face is probed before the decision, and the field's cut first chord
+  decides on its own path. Uncut substeps decide exactly as before. After the fix the 15 MeV tail on the
+  edge reads 1.006(38). The edge falloff at 5.5 to 7.5 cm moves from 0.922 to 0.944
+  of the lattice-free run; on a centre pencil it moves under 0.5 %. Under a field the
+  scheme is exact to second order in the per-substep emission probability, the order
+  of the existing one-photon-per-substep approximation. CUDA default path: 1.5 to
+  5 % slower for thin-target electrons and photon beams, unchanged under
+  Bethe-Heitler. Not fixed: the hinge
+  deflection is still set for the planned substep, and the falloff on mm voxels at the
+  default step fraction still reads low, on a voxel centre too (0.92 to 0.93 at 6 MeV
+  and 2.5 mm; AGENTS.md section 8). Pinned in
+  `tests/integration/test_thin_target_emission.py` (Wald's identity on the reference
+  loop; Warp against the reference on escaped energy). Recorded in docs/decisions.md
+  ("Thin-target emission over the walked path").
 - **A discrete electron or positron event is no longer lost when the hinge's
   second chord meets a voxel face (moves every electron dose; changes the random
   stream on both backends).** An interaction-limited substep is cut at a face when its

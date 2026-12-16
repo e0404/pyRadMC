@@ -674,24 +674,38 @@ These outlive the work that produced them. Each is a live constraint, not histor
   the first centimetre's energy. Whatever new limit ends a substep must spend the
   flight the same way. The oracle is Wald's identity, expected events
   `sum rho sigma_i L_i`, on a particle along a face
-  (`tests/integration/test_discrete_event_flight.py`, both loops). What is still set
-  for the planned substep rather than the walked one is the hinge deflection and the
-  thin-target emission probability, and this is open. Its scope was measured on
-  Warp and spot-checked on the reference (docs/decisions.md, "Cut-chord residual at
-  clinical energies"):
-  - It hits a zero-width beam on a voxel corner. Measured edge over centre in the
-    distal falloff:
-    - 0.91 at 15 MeV on 1 cm voxels;
+  (`tests/integration/test_discrete_event_flight.py`, both loops).
+- **Thin-target emission is charged over the walked path (maintainer decision
+  2026-12-16).** The substep's emission uniform is compared against
+  `walked_emission_probability`, which is the planned probability times walked over
+  planned path. A cut second chord, the field's cut first chord, range-out, the air
+  gap and exterior air all take that rule, in both loops. Never decide the emission
+  on the planned path again: a pencil along a face then emitted 1.35 times the
+  photons of its walked path. Whatever new limit ends a substep must charge the
+  emission the same way. The oracle is Wald's identity on photons per walked path
+  (`tests/integration/test_thin_target_emission.py`, which also checks the Warp
+  kernel against the reference on escaped energy). docs/decisions.md, "Thin-target
+  emission over the walked path".
+- **The hinge deflection is still set for the planned substep, not the walked one, and
+  this is open.** A maintainer decision is pending, between a near-face step limit
+  (option 3) and a smaller step fraction. Its scope was measured on Warp and
+  spot-checked on the reference (docs/decisions.md, "Cut-chord residual at clinical
+  energies", and its correction in "Thin-target emission over the walked path"):
+  - It hits a zero-width beam on a voxel corner hardest. Edge over centre in the
+    distal falloff, measured before the emission fix:
+    - 0.91 at 15 MeV on 1 cm voxels (the emission fix takes back about 2 points);
     - 0.97 to 0.98 at 15 to 20 MeV on 2 to 2.5 mm;
     - 0.93 to 0.94 at 6 MeV on 2 to 2.5 mm, with up to +2.6 % before the peak;
     - under 1 % at 50 MeV.
-  - A spot with sigma 1 mm or more on 2 to 2.5 mm voxels is within 0.3 %.
-  - Scratch variants of the reference loop give the split: the deflection is about
-    75 % of it at 15 MeV and 1 cm, and all of it at 6 MeV and 2.5 mm. The
-    emission is the rest, and the high bremsstrahlung tail.
-  - The fix options are recorded there and await a maintainer decision. Until
-    then, any fixture with a zero-width electron beam on a voxel face carries this
-    residual.
+  - It is not edge-only. Against a run with one large voxel, a pencil on a voxel
+    centre and spots of sigma 1 to 2 mm also read low in the falloff on 2 to 2.5 mm
+    voxels at the default fraction: about 0.92 to 0.93 at 6 MeV (2.5 to 3.0 cm) and
+    0.93 at 15 MeV (7 to 8 cm). A spot within 0.3 % of the centre is not within
+    0.3 % of the truth. The step fraction shrinks it: at 6 MeV on 2.5 mm a centre
+    pencil reads 0.954 at f = 0.2, 0.988 at 0.05 and 0.997 at 0.02 in the last
+    falloff bin.
+  - Until it is decided, any fixture with an electron beam on mm voxels at the
+    default fraction carries this residual in the falloff.
 - **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
   widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
   planar construction if its 1024-order series is unconverged at
