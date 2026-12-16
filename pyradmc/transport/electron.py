@@ -149,7 +149,11 @@ from pyradmc.physics.annihilation import (
     sample_annihilation_photon_energy,
 )
 from pyradmc.physics.bhabha import bhabha_direction_cosines, sample_bhabha_delta_energy
-from pyradmc.physics.brems import bremsstrahlung_step_parameters, sample_bremsstrahlung_energy
+from pyradmc.physics.brems import (
+    bremsstrahlung_step_parameters,
+    sample_bremsstrahlung_energy,
+    walked_emission_probability,
+)
 from pyradmc.physics.brems_bh import (
     sample_bethe_heitler_photon_energy,
     sample_bremsstrahlung_one_minus_cos_theta,
@@ -664,6 +668,42 @@ def electron_steps(
             out += deposit_or_escape(px + dx * t, py + dy * t, pz + dz * t, share, factor)
         return out
 
+    def thin_target_photon(
+        energy: float,
+        reserve: float,
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        medium: int,
+    ) -> tuple[float, float]:
+        """Emit one thin-target photon at a point; returns ``(k, escaped)``.
+
+        1/k energy from the electron's ``energy``, one uniform, along ``(dx, dy,
+        dz)``. ``reserve`` is the continuous loss the substep still owes (the
+        second chord's, at the hinge): a sampled photon that would overdraw it is
+        capped (a rare tail), and a capped photon at or below PCUT is not
+        transportable and deposits at the point instead. The caller takes ``k``
+        from the electron.
+        """
+        k = sample_bremsstrahlung_energy(energy, pcut, rng_state)
+        k = min(k, energy - reserve)
+        lost = 0.0
+        if k > pcut:
+            photon_w = w
+            if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
+                # Basic VR: roulette the soft bremsstrahlung photon at birth; the
+                # ledger entry keeps the run's energy balance exact.
+                photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
+                lost += (w - photon_w) * k
+            if photon_w != 0.0:
+                spawn((PHOTON, k, photon_w, px, py, pz, dx, dy, dz))  # forward
+        else:
+            lost += deposit_or_escape(px, py, pz, w * k, deposit_weight(k, medium))
+        return k, lost
+
     while True:
         # The air region the particle is in, or None in the grid (always None
         # unless the air is transported).
@@ -874,22 +914,25 @@ def electron_steps(
         else:
             de = e - cross_sections.energy_after_mass_path(e, material, ecut, rho * path)
         # Bremsstrahlung model dispatch, second site: the radiative loss that stays
-        # continuous, and the thin-target emission decision.
+        # continuous, and the thin-target emission uniform.
+        emit_probability = 0.0
+        emit_draw = 1.0
         if bethe_heitler:
             # Only the radiative stopping power of photons below PCUT is charged
             # here; photons above it are the discrete channel. Charging the total
             # would count every transported photon twice. Over ``path``, like the
             # collision loss: the in-voxel path plus the nudge carried into it.
             continuous = de + restricted_radiative * rho * path
-            emit_brems = False
         else:
             # "thin-target": a Bernoulli emission per substep, one uniform; the
             # sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+            # The uniform is drawn here and compared once the path the substep
+            # walks is known (at the hinge, or where a field cuts the first chord).
             emit_probability, local_brems = bremsstrahlung_step_parameters(
                 e, cross_sections.radiative_stopping_power(e, material), rho, path, pcut
             )
             continuous = de + local_brems
-            emit_brems = uniform(rng_state) < emit_probability
+            emit_draw = uniform(rng_state)
         # Dose-to-water: one factor per substep, at the (E, material) that set the
         # stopping power above; 1.0 exactly under the dose-to-medium default.
         substep_factor = deposit_weight(e, material)
@@ -902,6 +945,7 @@ def electron_steps(
         s2 = s_in - s1
         d1 = continuous * ((s1 + carry) / path) if path > 0.0 else 0.0
         d2 = continuous - d1
+        carried = carry
         carry = 0.0
 
         # Under a field each chord is taken along the direction at its midpoint:
@@ -952,6 +996,17 @@ def electron_steps(
             # The flight spent on the cut chord; the event lies beyond the face.
             if mfp_left >= 0.0:
                 mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+            # "thin-target": the substep walked the cut chord and the carry, and
+            # emits over that path; the photon is born where the walk ended, along
+            # the direction there (there is no hinge to put it at).
+            if (
+                not bethe_heitler
+                and e > pcut
+                and emit_draw < walked_emission_probability(emit_probability, s1 + carried, path)
+            ):
+                k, lost = thin_target_photon(e, 0.0, x, y, z, ux, uy, uz, material)
+                escaped += lost
+                e -= k
             # On the face: carry across, or stop just inside if terminal. The
             # micron walked across is charged by the next substep, in that voxel.
             # Along the face *normal*: along the direction, a grazing crossing moves
@@ -978,75 +1033,93 @@ def electron_steps(
         phi = 2.0 * math.pi * uniform(rng_state)
         ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-        if emit_brems and e > pcut:
-            # Bremsstrahlung model dispatch, third site. "thin-target": 1/k
-            # energy, one uniform, photon along the post-hinge direction.
-            # ("bethe-heitler" never sets emit_brems: its photon is the discrete
-            # event at the end of the substep.)
-            k = sample_bremsstrahlung_energy(e, pcut, rng_state)
-            # Rare tail: the sampled photon would overdraw the energy still owed to
-            # the second continuous deposit. Cap it; a capped photon at or below
-            # PCUT is not transportable and deposits at the hinge instead.
-            k = min(k, e - d2)
-            if k > pcut:
-                photon_w = w
-                if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                    # Basic VR: roulette the soft bremsstrahlung photon at birth;
-                    # the ledger entry keeps the run's energy balance exact.
-                    photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
-                    escaped += (w - photon_w) * k
-                if photon_w != 0.0:
-                    spawn((PHOTON, k, photon_w, x, y, z, ux, uy, uz))  # forward
-            else:
-                escaped += deposit_or_escape(x, y, z, w * k, deposit_weight(k, material))
-            e -= k
-
-        half = 0.0
-        if has_field:
-            half = 0.5 * lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
-            ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        # The hinge turned the particle; the face cap was taken along the old
-        # direction, so the second chord can cross into the neighbouring voxel and
-        # would carry this voxel's energy loss (and a range-out termination) into a
-        # medium that may be a thousand times lighter. Stop at the face instead:
-        # the loss along the shortened chord scales with its length, the untaken
-        # part stays kinetic, and a discrete event sampled beyond the face is not
-        # reached: the flight left over is carried into the next substep. This is
-        # the second-leg interface rule of the random hinge (Salvat et al.,
-        # PENELOPE-2018, sec. 4.3) and it closes the Fano test at air contrast.
-        # A long step has no interface to stop at: the safety holds for the whole path.
-        cx, cy, cz = ux, uy, uz
-        if exterior > 0.0:
-            cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        else:
-            region_axis = 0
-            if region is not None:
-                s2_face, region_axis = region.region_step(grid, x, y, z, ux, uy, uz)
-            else:
-                s2_face = distance_to_voxel_boundary(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+        # --- second chord, and the thin-target photon at the hinge ------------------
+        # Bremsstrahlung model dispatch, third site. "thin-target": the emission
+        # uniform is compared against the probability over the path the substep
+        # walks (pyradmc.physics.brems.walked_emission_probability), so the second
+        # chord is laid out first: the face that may cut it depends on the hinge's
+        # direction and, under a field, on the energy it bends at. The decision uses
+        # the chord as walked without a photon, the path walked up to the emission;
+        # an emitted photon (1/k energy, born at the hinge along the post-hinge
+        # direction) lowers that energy, and under a field the chord is laid out
+        # again for the energy left. ("bethe-heitler" has nothing here: its photon
+        # is the discrete event at the end of the substep.)
+        hinge_ux, hinge_uy, hinge_uz = ux, uy, uz
+        planned_s2 = s2
+        planned_d2 = d2
+        planned_pending = event_pending
+        emission_open = not bethe_heitler and e > pcut
+        while True:
+            ux, uy, uz = hinge_ux, hinge_uy, hinge_uz
+            s2 = planned_s2
+            d2 = planned_d2
+            event_pending = planned_pending
+            crossing = False
+            half = 0.0
+            if has_field:
+                half = 0.5 * lorentz_rotation_angle(
+                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
                 )
-            if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                # A face-limited substep ends on its face unless the hinge turned the
-                # particle away from it by more than a nudge. The exact test alone is
-                # not enough: a chord split leaves the particle a rounding residue
-                # short of the face, the next substep then has no in-voxel path at all
-                # and the exact test is false for ever, so the particle never moves.
-                d2 = d2 * (s2_face / s2) if s2 > 0.0 else 0.0
-                s2 = s2_face
-                event_pending = False
-                crossing = True
+                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            # The hinge turned the particle; the face cap was taken along the old
+            # direction, so the second chord can cross into the neighbouring voxel
+            # and would carry this voxel's energy loss (and a range-out termination)
+            # into a medium that may be a thousand times lighter. Stop at the face
+            # instead: the loss along the shortened chord scales with its length, the
+            # untaken part stays kinetic, and a discrete event sampled beyond the
+            # face is not reached: the flight left over is carried into the next
+            # substep. This is the second-leg interface rule of the random hinge
+            # (Salvat et al., PENELOPE-2018, sec. 4.3) and it closes the Fano test at
+            # air contrast. A long step has no interface to stop at: the safety holds
+            # for the whole path.
+            cx, cy, cz = ux, uy, uz
+            if exterior > 0.0:
+                cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            else:
+                region_axis = 0
                 if region is not None:
-                    axis = region_axis
+                    s2_face, region_axis = region.region_step(grid, x, y, z, ux, uy, uz)
                 else:
-                    axis = voxel_face_axis(
+                    s2_face = distance_to_voxel_boundary(
                         x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
                     )
-                if has_field:
-                    half = (
-                        lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
-                        - half
-                    )
+                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                    # A face-limited substep ends on its face unless the hinge turned
+                    # the particle away from it by more than a nudge. The exact test
+                    # alone is not enough: a chord split leaves the particle a
+                    # rounding residue short of the face, the next substep then has
+                    # no in-voxel path at all and the exact test is false for ever,
+                    # so the particle never moves.
+                    d2 = d2 * (s2_face / s2) if s2 > 0.0 else 0.0
+                    s2 = s2_face
+                    event_pending = False
+                    crossing = True
+                    if region is not None:
+                        axis = region_axis
+                    else:
+                        axis = voxel_face_axis(
+                            x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                        )
+                    if has_field:
+                        half = (
+                            lorentz_rotation_angle(
+                                s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                            )
+                            - half
+                        )
+            if not emission_open:
+                break
+            emission_open = False
+            walked = s1 + carried + s2 if crossing else path
+            if emit_draw >= walked_emission_probability(emit_probability, walked, path):
+                break
+            k, lost = thin_target_photon(
+                e, planned_d2, x, y, z, hinge_ux, hinge_uy, hinge_uz, material
+            )
+            escaped += lost
+            e -= k
+            if not has_field:
+                break  # field-free, the chord does not depend on the energy
         escaped += deposit_spread(x, y, z, cx, cy, cz, s2, w * d2, substep_factor)
         e -= d2
         x += cx * s2

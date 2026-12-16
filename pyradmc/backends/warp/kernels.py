@@ -212,6 +212,7 @@ sample_hinge_cos_theta = _p.sample_hinge_cos_theta
 sample_gs_cos_theta_grid = _p.sample_gs_cos_theta_grid
 bremsstrahlung_step_parameters = _p.bremsstrahlung_step_parameters
 sample_bremsstrahlung_energy = _p.sample_bremsstrahlung_energy
+walked_emission_probability = _p.walked_emission_probability
 sample_bethe_heitler_photon_energy = _p.sample_bethe_heitler_photon_energy
 sample_bremsstrahlung_one_minus_cos_theta = _p.sample_bremsstrahlung_one_minus_cos_theta
 sample_bhabha_delta_energy = _p.sample_bhabha_delta_energy
@@ -837,6 +838,85 @@ def _deposit_spread(
             factor,
             dose_to_water,
         )
+
+
+@wp.func
+def _thin_target_photon(
+    q_photon: Queue,
+    beamlet: int,
+    edep: wp.array(dtype=wp.int64),
+    escaped: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+    si: GridInfo,
+    base: int,
+    tab: Tables,
+    dose_to_water: int,
+    ecut: float,
+    mat: int,
+    energy: float,
+    reserve: float,
+    pcut: float,
+    weight: float,
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    state: WarpRNGState,
+) -> float:
+    """Emit one thin-target photon at a point; returns its energy ``k``.
+
+    Mirror of the reference loop's ``thin_target_photon`` closure: 1/k energy from
+    the electron's ``energy``, one uniform, along ``(ux, uy, uz)``. ``reserve`` is
+    the continuous loss the substep still owes (the second chord's, at the hinge):
+    a photon that would overdraw it is capped, and a capped photon at or below PCUT
+    deposits at the point instead. The caller takes ``k`` from the electron.
+    """
+    k = sample_bremsstrahlung_energy(energy, pcut, state)
+    k = min(k, energy - reserve)
+    if k > pcut:
+        photon_w = weight
+        if k < PHOTON_ROULETTE_MEV and wp.abs(weight) < PHOTON_ROULETTE_WEIGHT_CAP:
+            # Basic VR, mirror of the reference loop: roulette the soft
+            # bremsstrahlung photon at birth; signed ledger keeps balance.
+            photon_w = roulette_weight(weight, PHOTON_ROULETTE_SURVIVAL, state)
+            _escape(escaped, (weight - photon_w) * k)
+        if photon_w != 0.0:
+            _queue_push(
+                q_photon,
+                PHOTON,
+                beamlet,
+                k,
+                photon_w,
+                x,
+                y,
+                z,
+                ux,
+                uy,
+                uz,
+                spawn_stream(state),
+            )
+    else:
+        _deposit_or_escape(
+            edep,
+            escaped,
+            deposited,
+            unscored,
+            gi,
+            si,
+            base,
+            x,
+            y,
+            z,
+            weight * k,
+            weight,
+            _spr_factor(tab, dose_to_water, k, mat, ecut),
+            dose_to_water,
+        )
+    return k
 
 
 @wp.func
@@ -2939,7 +3019,7 @@ def make_electron_kernel(
             s_in = s
             if face_limited:
                 s_in = s - BOUNDARY_NUDGE_CM
-            crossing = False
+            crossing = bool(False)  # noqa: UP018 - a dynamic var the second-chord loop mutates
             path = s_in + carry
             available = lookup_2d(
                 tab.restricted_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
@@ -3012,7 +3092,9 @@ def make_electron_kernel(
                         )
                 de = min(max(e_start - e_end, 0.0), e - ecut)
             # Bremsstrahlung model dispatch, second site: the radiative loss that
-            # stays continuous, and the thin-target emission decision.
+            # stays continuous, and the thin-target emission uniform.
+            emit_probability = 0.0
+            emit_draw = 1.0
             if wp.static(bethe_heitler):
                 # Only the radiative stopping power of photons below PCUT, read at
                 # the same (E, material) as the discrete cross-section above and
@@ -3035,6 +3117,8 @@ def make_electron_kernel(
             else:
                 # BREMS_THIN_TARGET: a Bernoulli emission per substep, one uniform;
                 # the sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+                # The uniform is compared once the walked path is known (mirror of
+                # the reference loop).
                 emit_probability, local_brems = bremsstrahlung_step_parameters(
                     e,
                     lookup_2d(
@@ -3050,7 +3134,7 @@ def make_electron_kernel(
                     pcut,
                 )
                 continuous = de + local_brems
-                emit_brems = uniform(state) < emit_probability
+                emit_draw = uniform(state)
             substep_factor = _spr_factor(tab, dose_to_water, e, mat, ecut)
 
             # --- random hinge: move, deflect, move ----------------------------------
@@ -3062,6 +3146,7 @@ def make_electron_kernel(
             if path > 0.0:
                 d1 = continuous * ((s1 + carry) / path)
             d2 = continuous - d1
+            carried = carry
             carry = 0.0
 
             # Under a field each chord runs along its midpoint direction: half the
@@ -3162,6 +3247,39 @@ def make_electron_kernel(
                 # The flight spent on the cut chord (mirror of the reference loop).
                 if mfp_left >= 0.0:
                     mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+                # BREMS_THIN_TARGET: emission over the cut chord and the carry, the
+                # photon born where the walk ended (mirror of the reference loop).
+                if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                    if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                        if emit_draw < walked_emission_probability(
+                            emit_probability, s1 + carried, path
+                        ):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                0.0,
+                                pcut,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                state,
+                            )
                 # On the face: carry across along the face normal (a direction-aligned
                 # micron is below a float32 ulp at grazing incidence and the lane sits
                 # on the face for ever), or stop just inside if terminal; the micron is
@@ -3236,79 +3354,74 @@ def make_electron_kernel(
             phi = 2.0 * math.pi * uniform(state)
             ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: 1/k energy,
-            # one uniform, photon along the post-hinge direction. BREMS_BETHE_HEITLER
-            # has nothing here: its photon is the discrete event at the end of the
-            # substep, and this block is not part of its kernel.
-            if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
-                if emit_brems and e > pcut:
-                    k = sample_bremsstrahlung_energy(e, pcut, state)
-                    k = min(k, e - d2)
-                    if k > pcut:
-                        photon_w = w
-                        if k < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                            # Basic VR, mirror of the reference loop: roulette the soft
-                            # bremsstrahlung photon at birth; signed ledger keeps balance.
-                            photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
-                            _escape(escaped, (w - photon_w) * k)
-                        if photon_w != 0.0:
-                            _queue_push(
-                                q_photon,
-                                PHOTON,
-                                beamlet,
-                                k,
-                                photon_w,
+            # --- second chord, and the thin-target photon at the hinge ---------------
+            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the
+            # emission uniform is compared against the probability over the walked
+            # path, so the second chord is laid out first, at the energy it bends at
+            # without a photon; an emitted photon (1/k energy, at the hinge along the
+            # post-hinge direction) lowers that energy and, under a field, the chord
+            # is laid out again (mirror of the reference loop). BREMS_BETHE_HEITLER
+            # has no photon here: its photon is the discrete event at the end of the
+            # substep.
+            hinge_ux = ux
+            hinge_uy = uy
+            hinge_uz = uz
+            planned_s2 = s2
+            planned_d2 = d2
+            planned_pending = event_pending
+            emission_open = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
+            if wp.static(not bethe_heitler):
+                emission_open = e > pcut
+            while True:
+                ux = hinge_ux
+                uy = hinge_uy
+                uz = hinge_uz
+                s2 = planned_s2
+                d2 = planned_d2
+                event_pending = planned_pending
+                crossing = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
+                half = float(0.0)  # noqa: UP018 - a dynamic var mutated in the loop
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # The deflected second chord stops at the voxel face it would cross, so this
+                # voxel's energy loss never lands in the neighbour (mirror of the reference
+                # loop; the second-leg interface rule of the random hinge).
+                # A long step has no interface to stop at (mirror of the reference loop).
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                else:
+                    if wp.static(transport_air):
+                        if in_air:
+                            s2_face = air_region_distance(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                        else:
+                            s2_face = distance_to_voxel_boundary(
                                 x,
                                 y,
                                 z,
                                 ux,
                                 uy,
                                 uz,
-                                spawn_stream(state),
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
                             )
-                    else:
-                        _deposit_or_escape(
-                            edep,
-                            escaped,
-                            deposited,
-                            unscored,
-                            gi,
-                            si,
-                            base,
-                            x,
-                            y,
-                            z,
-                            w * k,
-                            w,
-                            _spr_factor(tab, dose_to_water, k, mat, ecut),
-                            dose_to_water,
-                        )
-                    e -= k
-
-            half = 0.0
-            if has_field:
-                half = 0.5 * lorentz_rotation_angle(
-                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                )
-                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            # The deflected second chord stops at the voxel face it would cross, so this
-            # voxel's energy loss never lands in the neighbour (mirror of the reference
-            # loop; the second-leg interface rule of the random hinge).
-            # A long step has no interface to stop at (mirror of the reference loop).
-            cx = ux
-            cy = uy
-            cz = uz
-            if exterior > 0.0:
-                cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            else:
-                if wp.static(transport_air):
-                    if in_air:
-                        s2_face = air_region_distance(
-                            x, y, z, ux, uy, uz,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                        )  # fmt: skip
                     else:
                         s2_face = distance_to_voxel_boundary(
                             x,
@@ -3327,44 +3440,44 @@ def make_electron_kernel(
                             gi.ny,
                             gi.nz,
                         )
-                else:
-                    s2_face = distance_to_voxel_boundary(
-                        x,
-                        y,
-                        z,
-                        ux,
-                        uy,
-                        uz,
-                        gi.x_lo,
-                        gi.y_lo,
-                        gi.z_lo,
-                        gi.sx,
-                        gi.sy,
-                        gi.sz,
-                        gi.nx,
-                        gi.ny,
-                        gi.nz,
-                    )
-                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                    # A face-limited substep ends on its face unless the hinge turned the
-                    # particle away by more than a nudge; the exact test alone leaves a
-                    # particle a rounding residue short of the face stuck for ever (mirror
-                    # of the reference loop).
-                    d2_scale = 0.0
-                    if s2 > 0.0:
-                        d2_scale = s2_face / s2
-                    d2 = d2 * d2_scale
-                    s2 = s2_face
-                    event_pending = False
-                    crossing = True
-                    if wp.static(transport_air):
-                        if in_air:
-                            axis = air_region_face_axis(
-                                x, y, z, ux, uy, uz,
-                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                            )  # fmt: skip
+                    if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                        # A face-limited substep ends on its face unless the hinge turned the
+                        # particle away by more than a nudge; the exact test alone leaves a
+                        # particle a rounding residue short of the face stuck for ever (mirror
+                        # of the reference loop).
+                        d2_scale = 0.0
+                        if s2 > 0.0:
+                            d2_scale = s2_face / s2
+                        d2 = d2 * d2_scale
+                        s2 = s2_face
+                        event_pending = False
+                        crossing = True
+                        if wp.static(transport_air):
+                            if in_air:
+                                axis = air_region_face_axis(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                            else:
+                                axis = voxel_face_axis(
+                                    x,
+                                    y,
+                                    z,
+                                    ux,
+                                    uy,
+                                    uz,
+                                    gi.x_lo,
+                                    gi.y_lo,
+                                    gi.z_lo,
+                                    gi.sx,
+                                    gi.sy,
+                                    gi.sz,
+                                    gi.nx,
+                                    gi.ny,
+                                    gi.nz,
+                                )
                         else:
                             axis = voxel_face_axis(
                                 x,
@@ -3383,31 +3496,49 @@ def make_electron_kernel(
                                 gi.ny,
                                 gi.nz,
                             )
-                    else:
-                        axis = voxel_face_axis(
-                            x,
-                            y,
-                            z,
-                            ux,
-                            uy,
-                            uz,
-                            gi.x_lo,
-                            gi.y_lo,
-                            gi.z_lo,
-                            gi.sx,
-                            gi.sy,
-                            gi.sz,
-                            gi.nx,
-                            gi.ny,
-                            gi.nz,
-                        )
-                    if has_field:
-                        half = (
-                            lorentz_rotation_angle(
-                                s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                        if has_field:
+                            half = (
+                                lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                - half
                             )
-                            - half
-                        )
+                if not emission_open:
+                    break
+                emission_open = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
+                walked = path
+                if crossing:
+                    walked = s1 + carried + s2
+                if emit_draw >= walked_emission_probability(emit_probability, walked, path):
+                    break
+                e -= _thin_target_photon(
+                    q_photon,
+                    beamlet,
+                    edep,
+                    escaped,
+                    deposited,
+                    unscored,
+                    gi,
+                    si,
+                    base,
+                    tab,
+                    dose_to_water,
+                    ecut,
+                    mat,
+                    e,
+                    planned_d2,
+                    pcut,
+                    w,
+                    x,
+                    y,
+                    z,
+                    hinge_ux,
+                    hinge_uy,
+                    hinge_uz,
+                    state,
+                )
+                if not has_field:
+                    break  # field-free, the chord does not depend on the energy
             _deposit_spread(
                 edep,
                 escaped,
