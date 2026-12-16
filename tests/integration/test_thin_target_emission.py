@@ -146,6 +146,7 @@ def test_thin_target_photons_follow_the_walked_path_under_a_field() -> None:
 # histories). The statistic is Welch's on independent runs (Warp 10 of 20 000, the
 # reference 20 of 500 histories): the old kernel against the fixed reference gives
 # z = +6.5 at these seeds, the fixed kernel z = +1.4.
+# Validation tier: about 50 s of Warp CPU, too slow for the fast tier.
 # ---------------------------------------------------------------------------
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
@@ -183,6 +184,7 @@ def _escaped_per_primary(engine, n_histories: int, seed: int) -> float:
     return result.energy_escaped / n_histories
 
 
+@pytest.mark.validation
 @pytest.mark.warp
 def test_warp_escaped_photon_energy_matches_the_reference() -> None:
     from pyradmc.backends.ref.engine import ReferenceEngine
