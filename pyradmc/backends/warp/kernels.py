@@ -3019,7 +3019,7 @@ def make_electron_kernel(
             s_in = s
             if face_limited:
                 s_in = s - BOUNDARY_NUDGE_CM
-            crossing = bool(False)  # noqa: UP018 - a dynamic var the second-chord loop mutates
+            crossing = False
             path = s_in + carry
             available = lookup_2d(
                 tab.restricted_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
@@ -3354,74 +3354,108 @@ def make_electron_kernel(
             phi = 2.0 * math.pi * uniform(state)
             ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-            # --- second chord, and the thin-target photon at the hinge ---------------
-            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the
-            # emission uniform is compared against the probability over the walked
-            # path, so the second chord is laid out first, at the energy it bends at
-            # without a photon; an emitted photon (1/k energy, at the hinge along the
-            # post-hinge direction) lowers that energy and, under a field, the chord
-            # is laid out again (mirror of the reference loop). BREMS_BETHE_HEITLER
-            # has no photon here: its photon is the discrete event at the end of the
-            # substep.
-            hinge_ux = ux
-            hinge_uy = uy
-            hinge_uz = uz
-            planned_s2 = s2
-            planned_d2 = d2
-            planned_pending = event_pending
-            emission_open = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
-            if wp.static(not bethe_heitler):
-                emission_open = e > pcut
-            while True:
-                ux = hinge_ux
-                uy = hinge_uy
-                uz = hinge_uz
-                s2 = planned_s2
-                d2 = planned_d2
-                event_pending = planned_pending
-                crossing = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
-                half = float(0.0)  # noqa: UP018 - a dynamic var mutated in the loop
-                if has_field:
-                    half = 0.5 * lorentz_rotation_angle(
-                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                    )
-                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-                # The deflected second chord stops at the voxel face it would cross, so this
-                # voxel's energy loss never lands in the neighbour (mirror of the reference
-                # loop; the second-leg interface rule of the random hinge).
-                # A long step has no interface to stop at (mirror of the reference loop).
-                cx = ux
-                cy = uy
-                cz = uz
-                if exterior > 0.0:
-                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-                else:
-                    if wp.static(transport_air):
-                        if in_air:
-                            s2_face = air_region_distance(
-                                x, y, z, ux, uy, uz,
-                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                            )  # fmt: skip
-                        else:
-                            s2_face = distance_to_voxel_boundary(
+            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
+            # is decided over the path the substep walks; a uniform above the most it
+            # can walk (its plan plus a nudge) cannot emit, and otherwise the second
+            # chord is probed as it will be walked without a photon (mirror of the
+            # reference loop). An emitted photon: 1/k energy, at the hinge along the
+            # post-hinge direction, capped so the second chord's planned loss stays
+            # owed. BREMS_BETHE_HEITLER has nothing here: its photon is the discrete
+            # event at the end of the substep, and this block is not part of its kernel.
+            if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                    if emit_draw < walked_emission_probability(
+                        emit_probability, path + BOUNDARY_NUDGE_CM, path
+                    ):
+                        walked = path
+                        if exterior <= 0.0:
+                            probe_ux = ux
+                            probe_uy = uy
+                            probe_uz = uz
+                            if has_field:
+                                probe_half = 0.5 * lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                    ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                )
+                            probe_face = 0.0
+                            if wp.static(transport_air):
+                                if in_air:
+                                    probe_face = air_region_distance(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                    )  # fmt: skip
+                                else:
+                                    probe_face = distance_to_voxel_boundary(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                        gi.nx, gi.ny, gi.nz,
+                                    )  # fmt: skip
+                            else:
+                                probe_face = distance_to_voxel_boundary(
+                                    x, y, z, probe_ux, probe_uy, probe_uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                    gi.nx, gi.ny, gi.nz,
+                                )  # fmt: skip
+                            if s2 >= probe_face or (
+                                face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                            ):
+                                walked = s1 + carried + probe_face
+                        if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                d2,
+                                pcut,
+                                w,
                                 x,
                                 y,
                                 z,
                                 ux,
                                 uy,
                                 uz,
-                                gi.x_lo,
-                                gi.y_lo,
-                                gi.z_lo,
-                                gi.sx,
-                                gi.sy,
-                                gi.sz,
-                                gi.nx,
-                                gi.ny,
-                                gi.nz,
+                                state,
                             )
+
+            half = 0.0
+            if has_field:
+                half = 0.5 * lorentz_rotation_angle(
+                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                )
+                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            # The deflected second chord stops at the voxel face it would cross, so this
+            # voxel's energy loss never lands in the neighbour (mirror of the reference
+            # loop; the second-leg interface rule of the random hinge).
+            # A long step has no interface to stop at (mirror of the reference loop).
+            cx = ux
+            cy = uy
+            cz = uz
+            if exterior > 0.0:
+                cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            else:
+                if wp.static(transport_air):
+                    if in_air:
+                        s2_face = air_region_distance(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
                     else:
                         s2_face = distance_to_voxel_boundary(
                             x,
@@ -3440,44 +3474,44 @@ def make_electron_kernel(
                             gi.ny,
                             gi.nz,
                         )
-                    if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                        # A face-limited substep ends on its face unless the hinge turned the
-                        # particle away by more than a nudge; the exact test alone leaves a
-                        # particle a rounding residue short of the face stuck for ever (mirror
-                        # of the reference loop).
-                        d2_scale = 0.0
-                        if s2 > 0.0:
-                            d2_scale = s2_face / s2
-                        d2 = d2 * d2_scale
-                        s2 = s2_face
-                        event_pending = False
-                        crossing = True
-                        if wp.static(transport_air):
-                            if in_air:
-                                axis = air_region_face_axis(
-                                    x, y, z, ux, uy, uz,
-                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                                )  # fmt: skip
-                            else:
-                                axis = voxel_face_axis(
-                                    x,
-                                    y,
-                                    z,
-                                    ux,
-                                    uy,
-                                    uz,
-                                    gi.x_lo,
-                                    gi.y_lo,
-                                    gi.z_lo,
-                                    gi.sx,
-                                    gi.sy,
-                                    gi.sz,
-                                    gi.nx,
-                                    gi.ny,
-                                    gi.nz,
-                                )
+                else:
+                    s2_face = distance_to_voxel_boundary(
+                        x,
+                        y,
+                        z,
+                        ux,
+                        uy,
+                        uz,
+                        gi.x_lo,
+                        gi.y_lo,
+                        gi.z_lo,
+                        gi.sx,
+                        gi.sy,
+                        gi.sz,
+                        gi.nx,
+                        gi.ny,
+                        gi.nz,
+                    )
+                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                    # A face-limited substep ends on its face unless the hinge turned the
+                    # particle away by more than a nudge; the exact test alone leaves a
+                    # particle a rounding residue short of the face stuck for ever (mirror
+                    # of the reference loop).
+                    d2_scale = 0.0
+                    if s2 > 0.0:
+                        d2_scale = s2_face / s2
+                    d2 = d2 * d2_scale
+                    s2 = s2_face
+                    event_pending = False
+                    crossing = True
+                    if wp.static(transport_air):
+                        if in_air:
+                            axis = air_region_face_axis(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
                         else:
                             axis = voxel_face_axis(
                                 x,
@@ -3496,49 +3530,31 @@ def make_electron_kernel(
                                 gi.ny,
                                 gi.nz,
                             )
-                        if has_field:
-                            half = (
-                                lorentz_rotation_angle(
-                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                                )
-                                - half
+                    else:
+                        axis = voxel_face_axis(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                    if has_field:
+                        half = (
+                            lorentz_rotation_angle(
+                                s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
                             )
-                if not emission_open:
-                    break
-                emission_open = bool(False)  # noqa: UP018 - a dynamic var mutated in the loop
-                walked = path
-                if crossing:
-                    walked = s1 + carried + s2
-                if emit_draw >= walked_emission_probability(emit_probability, walked, path):
-                    break
-                e -= _thin_target_photon(
-                    q_photon,
-                    beamlet,
-                    edep,
-                    escaped,
-                    deposited,
-                    unscored,
-                    gi,
-                    si,
-                    base,
-                    tab,
-                    dose_to_water,
-                    ecut,
-                    mat,
-                    e,
-                    planned_d2,
-                    pcut,
-                    w,
-                    x,
-                    y,
-                    z,
-                    hinge_ux,
-                    hinge_uy,
-                    hinge_uz,
-                    state,
-                )
-                if not has_field:
-                    break  # field-free, the chord does not depend on the energy
+                            - half
+                        )
             _deposit_spread(
                 edep,
                 escaped,
