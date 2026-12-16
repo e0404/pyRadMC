@@ -34,7 +34,10 @@ __all__ = ["FORMAT_VERSION", "load_tables", "save_tables"]
 # than silently omitting the condensed soft-electron contribution.
 # Version 3 adds EEDL's forward elastic tail beyond 1 - mu = 1e-6 to the nuclear
 # scattering power (up to ~40 % more at 200 MeV); version-2 files lack it.
-FORMAT_VERSION = 3
+# Version 4 carries the nuclear scattering power between EEDL's angular nodes by
+# the screened-Rutherford energy dependence; version-3 files read water 1.1-1.27x
+# too high at 1-6 MeV (EEDL's 0.256 -> 10 MeV angular gap).
+FORMAT_VERSION = 4
 
 _ELECTRON_FIELDS = (
     "restricted_stopping",
