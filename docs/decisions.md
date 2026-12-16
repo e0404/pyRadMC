@@ -5358,7 +5358,8 @@ which is second order in the per-substep emission probability `q`: the order of 
 `pyradmc.physics.brems`. It was not measured apart; the field case below is within
 its sigma.
 
-**Test.** `tests/integration/test_thin_target_emission.py`, fast tier. The oracle is
+**Test.** `tests/integration/test_thin_target_emission.py`; the reference cases run
+in the fast tier, the Warp check below in the validation tier. The oracle is
 Wald's identity: thin-target photons born in the first centimetre per 200 MeV
 primary, against the rate at 200 MeV times 1 cm. The path equals the depth to 1e-4,
 and the rate falls by about 0.35 % over the centimetre (0.13 sigma). 6000 primaries,
@@ -5389,7 +5390,8 @@ mostly thin-target photons. Welch's z on independent runs, |z| < 3.5:
 | Reference, fixed (200k) | 1.8371(47) |
 
 At the test's history count the old kernel against the fixed reference gives
-z = +6.5, and the fixed kernel z = +1.4.
+z = +6.5, and the fixed kernel z = +1.4. The check takes about 50 s of Warp CPU, so
+the maintainer moved it to the validation tier (2026-12-16).
 
 **Before and after.** Reference loop, default physics (thin-target), EPICS tables, a
 zero-width pencil, energy per 5 mm depth bin over the whole lateral extent, 40k
@@ -5459,8 +5461,9 @@ open.
   across seeds, although the docstring says it is. Over 32 seeds (`SEED + 104729 k`,
   CUDA) the code before the fix gives at most 3.9e-3, at the shipped seed, and none
   over the bound. The fixed code gives 5.14e-3 at the shipped seed, the rest at most
-  2.9e-3, so 1 of 32 over. The test and its tolerance are left as they are, pending
-  the maintainer.
+  2.9e-3, so 1 of 32 over. The maintainer chose the next seed by the declared rule
+  (`k = 1`, 2026-12-16); the bound is unchanged, the docstring now states the
+  measured spread, and the test passes on CPU and CUDA.
 - CUDA default path, the fixed code over the code before it (interleaved, 3 rounds of
   3, no other process on the GPU):
   - 12 MeV electrons: 1.015 to 1.048;
