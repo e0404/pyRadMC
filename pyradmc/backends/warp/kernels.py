@@ -196,6 +196,7 @@ _p = warp_physics()
 
 # Bound at module level so the kernel bodies below read like the reference loops.
 sample_path_length = _p.sample_path_length
+sample_mean_free_paths = _p.sample_mean_free_paths
 select_photon_process = _p.select_photon_process
 sample_compton_energy_ratio = _p.sample_compton_energy_ratio
 compton_cos_theta = _p.compton_cos_theta
@@ -211,6 +212,7 @@ sample_hinge_cos_theta = _p.sample_hinge_cos_theta
 sample_gs_cos_theta_grid = _p.sample_gs_cos_theta_grid
 bremsstrahlung_step_parameters = _p.bremsstrahlung_step_parameters
 sample_bremsstrahlung_energy = _p.sample_bremsstrahlung_energy
+walked_emission_probability = _p.walked_emission_probability
 sample_bethe_heitler_photon_energy = _p.sample_bethe_heitler_photon_energy
 sample_bremsstrahlung_one_minus_cos_theta = _p.sample_bremsstrahlung_one_minus_cos_theta
 sample_bhabha_delta_energy = _p.sample_bhabha_delta_energy
@@ -228,6 +230,7 @@ cylinder_contains = _p.cylinder_contains
 cylinder_radius_squared = _p.cylinder_radius_squared
 edge_bin_index = _p.edge_bin_index
 substep_pieces = _p.substep_pieces
+substep_piece_bounds = _p.substep_piece_bounds
 field_at = _p.field_at
 gyroradius_cm = _p.gyroradius_cm
 helix_chord = _p.helix_chord
@@ -800,21 +803,25 @@ def _deposit_spread(
     """File one half-substep's continuous loss along its path.
 
     Mirror of the reference loop's ``deposit_spread`` closure: ``(x, y, z)`` is the
-    half-step's *start*, ``length`` its length, and the loss splits into equal pieces
-    no longer than ``resolution``, an equal share deposited at each piece's midpoint.
+    half-step's *start*, ``length`` its length, and the loss splits into pieces laid
+    at ``resolution`` from the start, the last taking the remainder, each piece's
+    share (in proportion to its length) deposited at its midpoint.
     ``resolution <= 0`` is the single-midpoint sentinel, which reproduces the previous
-    deposit exactly (``length / 1.0`` is exact and ``0.5 * length`` equals
+    deposit exactly (the share is ``amount`` and ``0.5 * (0.0 + length)`` equals
     ``length / 2.0`` in IEEE arithmetic), so the default path is unchanged.
 
-    The piece count comes from the same transplanted
-    :func:`pyradmc.transport.electron.substep_pieces` the host calls, so the two
-    targets cannot split a step differently.
+    The piece count and layout come from the same transplanted
+    :func:`pyradmc.transport.electron.substep_pieces` and
+    :func:`pyradmc.transport.electron.substep_piece_bounds` the host calls, so the
+    two targets cannot split a step differently.
     """
     n = substep_pieces(length, resolution)
-    share = amount / float(n)
-    piece = length / float(n)
     for k in range(n):
-        t = (float(k) + 0.5) * piece
+        start, end = substep_piece_bounds(length, resolution, n, k)
+        share = amount
+        if n > 1:
+            share = amount * ((end - start) / length)
+        t = 0.5 * (start + end)
         _deposit_or_escape(
             edep,
             escaped,
@@ -831,6 +838,85 @@ def _deposit_spread(
             factor,
             dose_to_water,
         )
+
+
+@wp.func
+def _thin_target_photon(
+    q_photon: Queue,
+    beamlet: int,
+    edep: wp.array(dtype=wp.int64),
+    escaped: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+    si: GridInfo,
+    base: int,
+    tab: Tables,
+    dose_to_water: int,
+    ecut: float,
+    mat: int,
+    energy: float,
+    reserve: float,
+    pcut: float,
+    weight: float,
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    state: WarpRNGState,
+) -> float:
+    """Emit one thin-target photon at a point; returns its energy ``k``.
+
+    Mirror of the reference loop's ``thin_target_photon`` closure: 1/k energy from
+    the electron's ``energy``, one uniform, along ``(ux, uy, uz)``. ``reserve`` is
+    the continuous loss the substep still owes (the second chord's, at the hinge):
+    a photon that would overdraw it is capped, and a capped photon at or below PCUT
+    deposits at the point instead. The caller takes ``k`` from the electron.
+    """
+    k = sample_bremsstrahlung_energy(energy, pcut, state)
+    k = min(k, energy - reserve)
+    if k > pcut:
+        photon_w = weight
+        if k < PHOTON_ROULETTE_MEV and wp.abs(weight) < PHOTON_ROULETTE_WEIGHT_CAP:
+            # Basic VR, mirror of the reference loop: roulette the soft
+            # bremsstrahlung photon at birth; signed ledger keeps balance.
+            photon_w = roulette_weight(weight, PHOTON_ROULETTE_SURVIVAL, state)
+            _escape(escaped, (weight - photon_w) * k)
+        if photon_w != 0.0:
+            _queue_push(
+                q_photon,
+                PHOTON,
+                beamlet,
+                k,
+                photon_w,
+                x,
+                y,
+                z,
+                ux,
+                uy,
+                uz,
+                spawn_stream(state),
+            )
+    else:
+        _deposit_or_escape(
+            edep,
+            escaped,
+            deposited,
+            unscored,
+            gi,
+            si,
+            base,
+            x,
+            y,
+            z,
+            weight * k,
+            weight,
+            _spr_factor(tab, dose_to_water, k, mat, ecut),
+            dose_to_water,
+        )
+    return k
 
 
 @wp.func
@@ -2533,6 +2619,11 @@ def make_electron_kernel(
         e = q_in.energy[tid]
         # Nudge walked into the current voxel, charged by its first substep there.
         carry = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
+        # Mean free paths left to the next discrete event, negative before one is
+        # drawn; spent over every substep's walked path and drawn afresh only after
+        # an event fires (mirror of the reference loop). A thread carries one
+        # particle from start to end, so it lives here, not in the queue.
+        mfp_left = float(-1.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
         beamlet = q_in.beamlet[tid]
         base = beamlet * si.n_voxels
         w = q_in.weight[tid]
@@ -2911,7 +3002,9 @@ def make_electron_kernel(
             s = s_geometry
             event_pending = False
             if sigma_discrete > 0.0:
-                s_interaction = sample_path_length(sigma_discrete, state)
+                if mfp_left < 0.0:
+                    mfp_left = sample_mean_free_paths(state)
+                s_interaction = mfp_left / sigma_discrete
                 if s_interaction <= s_geometry:
                     s = s_interaction
                     event_pending = True
@@ -2999,7 +3092,9 @@ def make_electron_kernel(
                         )
                 de = min(max(e_start - e_end, 0.0), e - ecut)
             # Bremsstrahlung model dispatch, second site: the radiative loss that
-            # stays continuous, and the thin-target emission decision.
+            # stays continuous, and the thin-target emission uniform.
+            emit_probability = 0.0
+            emit_draw = 1.0
             if wp.static(bethe_heitler):
                 # Only the radiative stopping power of photons below PCUT, read at
                 # the same (E, material) as the discrete cross-section above and
@@ -3022,6 +3117,8 @@ def make_electron_kernel(
             else:
                 # BREMS_THIN_TARGET: a Bernoulli emission per substep, one uniform;
                 # the sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+                # The uniform is compared once the walked path is known (mirror of
+                # the reference loop).
                 emit_probability, local_brems = bremsstrahlung_step_parameters(
                     e,
                     lookup_2d(
@@ -3037,7 +3134,7 @@ def make_electron_kernel(
                     pcut,
                 )
                 continuous = de + local_brems
-                emit_brems = uniform(state) < emit_probability
+                emit_draw = uniform(state)
             substep_factor = _spr_factor(tab, dose_to_water, e, mat, ecut)
 
             # --- random hinge: move, deflect, move ----------------------------------
@@ -3049,6 +3146,7 @@ def make_electron_kernel(
             if path > 0.0:
                 d1 = continuous * ((s1 + carry) / path)
             d2 = continuous - d1
+            carried = carry
             carry = 0.0
 
             # Under a field each chord runs along its midpoint direction: half the
@@ -3146,6 +3244,42 @@ def make_electron_kernel(
             if has_field:
                 ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
             if cut:
+                # The flight spent on the cut chord (mirror of the reference loop).
+                if mfp_left >= 0.0:
+                    mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+                # BREMS_THIN_TARGET: emission over the cut chord and the carry, the
+                # photon born where the walk ended (mirror of the reference loop).
+                if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                    if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                        if emit_draw < walked_emission_probability(
+                            emit_probability, s1 + carried, path
+                        ):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                0.0,
+                                pcut,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                state,
+                            )
                 # On the face: carry across along the face normal (a direction-aligned
                 # micron is below a float32 ulp at grazing incidence and the lane sits
                 # on the face for ever), or stop just inside if terminal; the micron is
@@ -3220,54 +3354,83 @@ def make_electron_kernel(
             phi = 2.0 * math.pi * uniform(state)
             ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: 1/k energy,
-            # one uniform, photon along the post-hinge direction. BREMS_BETHE_HEITLER
-            # has nothing here: its photon is the discrete event at the end of the
-            # substep, and this block is not part of its kernel.
+            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
+            # is decided over the path the substep walks; a uniform above the most it
+            # can walk (its plan plus a nudge) cannot emit, and otherwise the second
+            # chord is probed as it will be walked without a photon (mirror of the
+            # reference loop). An emitted photon: 1/k energy, at the hinge along the
+            # post-hinge direction, capped so the second chord's planned loss stays
+            # owed. BREMS_BETHE_HEITLER has nothing here: its photon is the discrete
+            # event at the end of the substep, and this block is not part of its kernel.
             if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
-                if emit_brems and e > pcut:
-                    k = sample_bremsstrahlung_energy(e, pcut, state)
-                    k = min(k, e - d2)
-                    if k > pcut:
-                        photon_w = w
-                        if k < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                            # Basic VR, mirror of the reference loop: roulette the soft
-                            # bremsstrahlung photon at birth; signed ledger keeps balance.
-                            photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
-                            _escape(escaped, (w - photon_w) * k)
-                        if photon_w != 0.0:
-                            _queue_push(
+                if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                    if emit_draw < walked_emission_probability(
+                        emit_probability, path + BOUNDARY_NUDGE_CM, path
+                    ):
+                        walked = path
+                        if exterior <= 0.0:
+                            probe_ux = ux
+                            probe_uy = uy
+                            probe_uz = uz
+                            if has_field:
+                                probe_half = 0.5 * lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                    ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                )
+                            probe_face = 0.0
+                            if wp.static(transport_air):
+                                if in_air:
+                                    probe_face = air_region_distance(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                    )  # fmt: skip
+                                else:
+                                    probe_face = distance_to_voxel_boundary(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                        gi.nx, gi.ny, gi.nz,
+                                    )  # fmt: skip
+                            else:
+                                probe_face = distance_to_voxel_boundary(
+                                    x, y, z, probe_ux, probe_uy, probe_uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                    gi.nx, gi.ny, gi.nz,
+                                )  # fmt: skip
+                            if s2 >= probe_face or (
+                                face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                            ):
+                                walked = s1 + carried + probe_face
+                        if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                            e -= _thin_target_photon(
                                 q_photon,
-                                PHOTON,
                                 beamlet,
-                                k,
-                                photon_w,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                d2,
+                                pcut,
+                                w,
                                 x,
                                 y,
                                 z,
                                 ux,
                                 uy,
                                 uz,
-                                spawn_stream(state),
+                                state,
                             )
-                    else:
-                        _deposit_or_escape(
-                            edep,
-                            escaped,
-                            deposited,
-                            unscored,
-                            gi,
-                            si,
-                            base,
-                            x,
-                            y,
-                            z,
-                            w * k,
-                            w,
-                            _spr_factor(tab, dose_to_water, k, mat, ecut),
-                            dose_to_water,
-                        )
-                    e -= k
 
             half = 0.0
             if has_field:
@@ -3417,6 +3580,12 @@ def make_electron_kernel(
             x += cx * s2
             y += cy * s2
             z += cz * s2
+            # The flight spent on both chords as walked; a fired event draws afresh
+            # (mirror of the reference loop).
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
+            if event_pending:
+                mfp_left = -1.0
             if has_field:
                 ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
             if crossing:

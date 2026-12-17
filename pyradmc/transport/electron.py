@@ -149,7 +149,11 @@ from pyradmc.physics.annihilation import (
     sample_annihilation_photon_energy,
 )
 from pyradmc.physics.bhabha import bhabha_direction_cosines, sample_bhabha_delta_energy
-from pyradmc.physics.brems import bremsstrahlung_step_parameters, sample_bremsstrahlung_energy
+from pyradmc.physics.brems import (
+    bremsstrahlung_step_parameters,
+    sample_bremsstrahlung_energy,
+    walked_emission_probability,
+)
 from pyradmc.physics.brems_bh import (
     sample_bethe_heitler_photon_energy,
     sample_bremsstrahlung_one_minus_cos_theta,
@@ -163,7 +167,7 @@ from pyradmc.physics.lorentz import (
 )
 from pyradmc.physics.moller import moller_direction_cosines, sample_moller_delta_energy
 from pyradmc.physics.msc import sample_hinge_cos_theta
-from pyradmc.physics.path import sample_path_length
+from pyradmc.physics.path import sample_mean_free_paths
 from pyradmc.physics.roulette import roulette_weight
 from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
 from pyradmc.rng import RNGState, uniform
@@ -192,6 +196,7 @@ __all__ = [
     "default_step_energy_fraction",
     "electron_steps",
     "substep_deposit_count",
+    "substep_piece_bounds",
     "substep_pieces",
 ]
 
@@ -362,6 +367,50 @@ def substep_pieces(length: float, resolution: float) -> int:
     return n
 
 
+def substep_piece_bounds(length: float, resolution: float, n: int, k: int) -> tuple[float, float]:
+    """Start and end of piece ``k`` of ``n``, measured from the half-step's start, in cm.
+
+    ``n`` is :func:`substep_pieces` of the same ``length`` and ``resolution``. The
+    pieces are laid at a **fixed spacing**, ``resolution``, from the half-step's
+    start, and the last piece takes the remainder, so every piece is at most
+    ``resolution`` long and they tile ``[0, length]`` exactly. A single piece is the
+    whole half-step (the plain midpoint deposit); past :data:`SUBSTEP_DEPOSIT_CAP`
+    the pieces are equal, ``length / n``, longer than asked.
+
+    Why a fixed spacing and not ``n`` equal pieces: half-steps start and end on
+    voxel faces, and equal pieces of ``length / n`` (shorter than ``resolution``)
+    are anchored at both ends. Against scoring bins aligned with those faces their
+    midpoints then sit at a fixed phase, and the midpoint rule's error becomes a
+    standing ripple at the voxel period instead of noise: the bins touching a face
+    read low, those mid-voxel high (about +-4 % for 1 mm bins under 1 cm voxels at
+    the suggested resolution of half a bin; docs/decisions.md). Pieces of exactly
+    ``resolution`` laid from a face never straddle a bin edge when the resolution
+    divides the bin width, which is what the scorers' suggested resolution
+    guarantees (:func:`pyradmc.scoring.cylinder.common_bin_divisor`); a half-step
+    starting elsewhere (at a hinge or an interaction) has a random phase. What
+    stays is the oblique case: a piece crosses ``resolution * cos(theta)`` of depth,
+    so a steeply inclined half-step from a face is no longer commensurate with the
+    depth bins, a residual of second order in the angle.
+
+    Pure and scalar, so the reference loop and the Warp kernel share one layout
+    (AGENTS.md 2.5).
+    """
+    if n <= 1:
+        return 0.0, length
+    piece = length / float(n)
+    if resolution > piece:
+        piece = resolution
+    # Both ends from the same product, so a piece's end is its successor's start
+    # bit for bit and the shares tile the half-step without a seam.
+    start = float(k) * piece
+    if start > length:
+        start = length
+    end = float(k + 1) * piece
+    if k == n - 1 or end > length:
+        end = length
+    return start, end
+
+
 def substep_deposit_count(length: float, resolution: float | None) -> int:
     """Host wrapper over :func:`substep_pieces`: ``None`` means one midpoint deposit.
 
@@ -506,6 +555,15 @@ def electron_steps(
     # nudge a face crossing carries the particle in by. It is charged here, at this
     # voxel's density, by the first substep taken in the voxel (see the hinge).
     carry = 0.0
+    # Mean free paths left to the next discrete event, or negative before one is
+    # drawn. Drawn when a substep first has a discrete channel, spent at each
+    # substep's own cross-section over the path it actually walks (cut at a face
+    # or not), and drawn afresh only after an event fires. Resampling it per
+    # substep instead dropped events: a chord cut at a face ends at a point that
+    # depends on the sampled flight (the hinge sits at a fraction of it), so the
+    # walked path was not a stopping time of the event process (docs/decisions.md,
+    # "Discrete events across a cut substep").
+    mfp_left = -1.0
 
     # The analytic air crossing, for a particle that starts in the air gap: it ends
     # at the grid surface, and the vacuum flight below nudges it in.
@@ -593,18 +651,58 @@ def electron_steps(
         """File one half-substep's loss along its path; returns escaped energy.
 
         ``(px, py, pz)`` is the half-step's *start* and ``length`` its length. The
-        pieces are equal, and each piece's share is deposited at its midpoint, so a
-        single piece reproduces the plain midpoint deposit exactly (``length / 1.0``
-        is exact and ``0.5 * length`` equals ``length / 2.0`` in IEEE arithmetic).
+        pieces are laid at the resolution from the start, the last taking the
+        remainder (:func:`substep_piece_bounds`), and each piece's share, in
+        proportion to its length, is deposited at its midpoint. A single piece
+        reproduces the plain midpoint deposit exactly (its share is ``amount`` and
+        ``0.5 * (0.0 + length)`` equals ``length / 2.0`` in IEEE arithmetic).
         """
         n = substep_pieces(length, resolution)
-        share = amount / float(n)
-        piece = length / float(n)
         out = 0.0
         for k in range(n):
-            t = (float(k) + 0.5) * piece
+            start, end = substep_piece_bounds(length, resolution, n, k)
+            share = amount
+            if n > 1:
+                share = amount * ((end - start) / length)
+            t = 0.5 * (start + end)
             out += deposit_or_escape(px + dx * t, py + dy * t, pz + dz * t, share, factor)
         return out
+
+    def thin_target_photon(
+        energy: float,
+        reserve: float,
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        medium: int,
+    ) -> tuple[float, float]:
+        """Emit one thin-target photon at a point; returns ``(k, escaped)``.
+
+        1/k energy from the electron's ``energy``, one uniform, along ``(dx, dy,
+        dz)``. ``reserve`` is the continuous loss the substep still owes (the
+        second chord's, at the hinge): a sampled photon that would overdraw it is
+        capped (a rare tail), and a capped photon at or below PCUT is not
+        transportable and deposits at the point instead. The caller takes ``k``
+        from the electron.
+        """
+        k = sample_bremsstrahlung_energy(energy, pcut, rng_state)
+        k = min(k, energy - reserve)
+        lost = 0.0
+        if k > pcut:
+            photon_w = w
+            if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
+                # Basic VR: roulette the soft bremsstrahlung photon at birth; the
+                # ledger entry keeps the run's energy balance exact.
+                photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
+                lost += (w - photon_w) * k
+            if photon_w != 0.0:
+                spawn((PHOTON, k, photon_w, px, py, pz, dx, dy, dz))  # forward
+        else:
+            lost += deposit_or_escape(px, py, pz, w * k, deposit_weight(k, medium))
+        return k, lost
 
     while True:
         # The air region the particle is in, or None in the grid (always None
@@ -768,9 +866,11 @@ def electron_steps(
         if in_flight:
             # The flight competes among all the positron's discrete channels.
             sigma_discrete += sigma_annihilation
-        s_interaction = (
-            sample_path_length(sigma_discrete, rng_state) if sigma_discrete > 0.0 else math.inf
-        )
+        s_interaction = math.inf
+        if sigma_discrete > 0.0:
+            if mfp_left < 0.0:
+                mfp_left = sample_mean_free_paths(rng_state)
+            s_interaction = mfp_left / sigma_discrete
         s = min(s_interaction, s_geometry)
         # A discrete event fires only if the sampled flight is the actual limiter — a
         # geometry-truncated substep ends at the boundary with no interaction.
@@ -814,22 +914,25 @@ def electron_steps(
         else:
             de = e - cross_sections.energy_after_mass_path(e, material, ecut, rho * path)
         # Bremsstrahlung model dispatch, second site: the radiative loss that stays
-        # continuous, and the thin-target emission decision.
+        # continuous, and the thin-target emission uniform.
+        emit_probability = 0.0
+        emit_draw = 1.0
         if bethe_heitler:
             # Only the radiative stopping power of photons below PCUT is charged
             # here; photons above it are the discrete channel. Charging the total
             # would count every transported photon twice. Over ``path``, like the
             # collision loss: the in-voxel path plus the nudge carried into it.
             continuous = de + restricted_radiative * rho * path
-            emit_brems = False
         else:
             # "thin-target": a Bernoulli emission per substep, one uniform; the
             # sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+            # The uniform is drawn here and compared once the path the substep
+            # walks is known (at the hinge, or where a field cuts the first chord).
             emit_probability, local_brems = bremsstrahlung_step_parameters(
                 e, cross_sections.radiative_stopping_power(e, material), rho, path, pcut
             )
             continuous = de + local_brems
-            emit_brems = uniform(rng_state) < emit_probability
+            emit_draw = uniform(rng_state)
         # Dose-to-water: one factor per substep, at the (E, material) that set the
         # stopping power above; 1.0 exactly under the dose-to-medium default.
         substep_factor = deposit_weight(e, material)
@@ -842,6 +945,7 @@ def electron_steps(
         s2 = s_in - s1
         d1 = continuous * ((s1 + carry) / path) if path > 0.0 else 0.0
         d2 = continuous - d1
+        carried = carry
         carry = 0.0
 
         # Under a field each chord is taken along the direction at its midpoint:
@@ -889,6 +993,20 @@ def electron_steps(
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if cut:
+            # The flight spent on the cut chord; the event lies beyond the face.
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+            # "thin-target": the substep walked the cut chord and the carry, and
+            # emits over that path; the photon is born where the walk ended, along
+            # the direction there (there is no hinge to put it at).
+            if (
+                not bethe_heitler
+                and e > pcut
+                and emit_draw < walked_emission_probability(emit_probability, s1 + carried, path)
+            ):
+                k, lost = thin_target_photon(e, 0.0, x, y, z, ux, uy, uz, material)
+                escaped += lost
+                e -= k
             # On the face: carry across, or stop just inside if terminal. The
             # micron walked across is charged by the next substep, in that voxel.
             # Along the face *normal*: along the direction, a grazing crossing moves
@@ -915,28 +1033,55 @@ def electron_steps(
         phi = 2.0 * math.pi * uniform(rng_state)
         ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-        if emit_brems and e > pcut:
-            # Bremsstrahlung model dispatch, third site. "thin-target": 1/k
-            # energy, one uniform, photon along the post-hinge direction.
-            # ("bethe-heitler" never sets emit_brems: its photon is the discrete
-            # event at the end of the substep.)
-            k = sample_bremsstrahlung_energy(e, pcut, rng_state)
-            # Rare tail: the sampled photon would overdraw the energy still owed to
-            # the second continuous deposit. Cap it; a capped photon at or below
-            # PCUT is not transportable and deposits at the hinge instead.
-            k = min(k, e - d2)
-            if k > pcut:
-                photon_w = w
-                if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                    # Basic VR: roulette the soft bremsstrahlung photon at birth;
-                    # the ledger entry keeps the run's energy balance exact.
-                    photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
-                    escaped += (w - photon_w) * k
-                if photon_w != 0.0:
-                    spawn((PHOTON, k, photon_w, x, y, z, ux, uy, uz))  # forward
-            else:
-                escaped += deposit_or_escape(x, y, z, w * k, deposit_weight(k, material))
-            e -= k
+        # Bremsstrahlung model dispatch, third site. "thin-target": the emission is
+        # decided over the path the substep walks
+        # (pyradmc.physics.brems.walked_emission_probability), which depends on
+        # whether a face will cut the second chord. A substep walks at most its plan
+        # plus a nudge (a face-limited chord stretched onto its face), so a uniform
+        # above that bound cannot emit and needs nothing more. Otherwise the second
+        # chord is probed as it will be walked without a photon: its direction (under
+        # a field, bent at the energy it has without one), its face and the cut rule
+        # below, computed the same way. That is the path walked up to the emission.
+        # An emitted photon: 1/k energy, born at the hinge along the post-hinge
+        # direction, capped so the second chord's planned loss stays owed. The second
+        # chord is then laid out at the energy left, as before. ("bethe-heitler" has
+        # nothing here: its photon is the discrete event at the end of the substep.)
+        if (
+            not bethe_heitler
+            and e > pcut
+            and emit_draw
+            < walked_emission_probability(emit_probability, path + BOUNDARY_NUDGE_CM, path)
+        ):
+            walked = path
+            if exterior <= 0.0:
+                probe_ux, probe_uy, probe_uz = ux, uy, uz
+                if has_field:
+                    probe_half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                    )
+                if region is not None:
+                    probe_face = region.region_step(grid, x, y, z, probe_ux, probe_uy, probe_uz)[0]
+                else:
+                    probe_face = distance_to_voxel_boundary(
+                        x,
+                        y,
+                        z,
+                        probe_ux,
+                        probe_uy,
+                        probe_uz,
+                        *grid.origin,
+                        *grid.spacing,
+                        *grid.shape,
+                    )
+                if s2 >= probe_face or (face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM):
+                    walked = s1 + carried + probe_face
+            if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                k, lost = thin_target_photon(e, d2, x, y, z, ux, uy, uz, material)
+                escaped += lost
+                e -= k
 
         half = 0.0
         if has_field:
@@ -947,8 +1092,8 @@ def electron_steps(
         # would carry this voxel's energy loss (and a range-out termination) into a
         # medium that may be a thousand times lighter. Stop at the face instead:
         # the loss along the shortened chord scales with its length, the untaken
-        # part stays kinetic, and a Moller event sampled beyond the face is simply
-        # not reached (the flight is re-sampled next substep; memoryless). This is
+        # part stays kinetic, and a discrete event sampled beyond the face is not
+        # reached: the flight left over is carried into the next substep. This is
         # the second-leg interface rule of the random hinge (Salvat et al.,
         # PENELOPE-2018, sec. 4.3) and it closes the Fano test at air contrast.
         # A long step has no interface to stop at: the safety holds for the whole path.
@@ -989,6 +1134,10 @@ def electron_steps(
         x += cx * s2
         y += cy * s2
         z += cz * s2
+        # The flight spent on the path walked: both chords, the second cut or not
+        # (never the nudge, a free move). An event fires where it is used up.
+        if mfp_left >= 0.0:
+            mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if crossing:
@@ -1008,6 +1157,7 @@ def electron_steps(
         # --- discrete event at the end of the substep ---------------------------------
         if not event_pending:
             continue
+        mfp_left = -1.0  # fired: the next event's flight is drawn afresh
         # Which channel the pending event is. One uniform decides among the
         # channels the flight was sampled from, each at its substep-start value:
         #

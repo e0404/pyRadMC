@@ -17,7 +17,10 @@ zero field remains byte-identical to no field on each target. The hinge boundary
 Warp loss fixes below also affect runs without a field, so results are not
 byte-identical to the previous release; the Warp RNG fix below changes every Warp
 result bit-wise, statistically unchanged. The clinical GS construction change below also
-moves dose on both backends.
+moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
+random stream of every electron and positron on both backends. The thin-target emission
+over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
+stream of every substep that walks its plan untouched.
 
 ### Added
 
@@ -391,6 +394,73 @@ moves dose on both backends.
 
 ### Fixed
 
+- **A thin-target photon is emitted in proportion to the path its substep walks
+  (moves every thin-target electron dose; both backends).** The emission probability
+  is linear in the path, but it was decided for the planned substep. When a voxel face
+  cut the hinge's second chord, the substep emitted for path it never walked. When a
+  field cut the first chord, the substep emitted nothing. A zero-width 200 MeV pencil
+  on a voxel edge emitted 1.35 times the photons of its walked path in the first
+  centimetre. Whole tracks under default physics: an edge pencil emitted 8 % too many
+  photons at 15 MeV on 1 cm voxels and at 6 MeV on 2.5 mm, and a centre pencil 1.5 and
+  3 %. Its bremsstrahlung tail read 1.14 (15 MeV) and 1.19 (6 MeV) of a lattice-free
+  run. Both loops now compare the substep's one emission uniform against the
+  probability times walked over planned path (`walked_emission_probability`). The
+  second chord's face is probed before the decision, and the field's cut first chord
+  decides on its own path. Uncut substeps decide exactly as before. After the fix the 15 MeV tail on the
+  edge reads 1.006(38). The edge falloff at 5.5 to 7.5 cm moves from 0.922 to 0.944
+  of the lattice-free run; on a centre pencil it moves under 0.5 %. Under a field the
+  scheme is exact to second order in the per-substep emission probability, the order
+  of the existing one-photon-per-substep approximation. CUDA default path: 1.5 to
+  5 % slower for thin-target electrons and photon beams, unchanged under
+  Bethe-Heitler. Not fixed: the hinge
+  deflection is still set for the planned substep, and the falloff on mm voxels at the
+  default step fraction still reads low, on a voxel centre too (0.92 to 0.93 at 6 MeV
+  and 2.5 mm; AGENTS.md section 8). Pinned in
+  `tests/integration/test_thin_target_emission.py` (Wald's identity on the reference
+  loop; Warp against the reference on escaped energy). Recorded in docs/decisions.md
+  ("Thin-target emission over the walked path").
+- **A discrete electron or positron event is no longer lost when the hinge's
+  second chord meets a voxel face (moves every electron dose; changes the random
+  stream on both backends).** An interaction-limited substep is cut at a face when its
+  second chord meets one, and the pending event was then dropped and a fresh flight
+  drawn. The cut depends on the flight through the hinge position, so the events per
+  walked length fell below the cross-section for a particle moving along a face.
+  A zero-width pencil on a voxel edge under 1 cm voxels had 0.89 to 0.90 of the
+  expected Moller events over its first 3 cm at 15 to 200 MeV. Above 50 MeV the
+  Bethe-Heitler photons were short by the same amount. The energy deposited in the
+  first centimetre was 0.961 of the same pencil on a voxel centre at both 15 and
+  200 MeV. The number of mean free paths left is now carried across substeps
+  (`sample_mean_free_paths`): drawn once per event and spent by the cross-section
+  times the walked length on every substep, cut or not, field, air gap and exterior air
+  included. This is the same scheme in the reference loop and the Warp kernel, and it
+  covers Moller, Bhabha, Bethe-Heitler and in-flight annihilation. Expected over
+  observed events are now 0.993 to 1.009 on the edge (Wald's identity, 1 sigma 0.8 %).
+  At 200 MeV the edge/centre ratio per centimetre is within 0.2 % over 10 cm
+  (Warp CUDA, 200k histories). For a particle that does not travel along a face the
+  scheme was already unbiased within 1 %, so dose there moves by a realization. The
+  CUDA default path costs the same, 0.996 to 1.003 of before. Not fixed: at 15 MeV the
+  edge pencil now reads 0.93 / 0.92 of the centre in the falloff at 7 / 8 cm. The hinge
+  deflection and the thin-target emission are both set for a chord that a face then
+  cuts. Recorded in docs/decisions.md ("Discrete events across a cut substep").
+- **Sub-voxel deposit pieces are laid at the requested spacing from the step start,
+  as documented (moves dose within a voxel when `deposit_resolution_cm` is set).**
+  A half-step was split into `ceil(length / resolution)` *equal* pieces, shorter
+  than the resolution and anchored at both ends. Half-steps start and end on voxel
+  faces, so against bins aligned with the faces the pieces sat at a fixed phase and
+  the midpoint rule left a standing ripple at the voxel period: the bins touching a
+  face low, mid-voxel bins high. On a 200 MeV pencil under 1 cm voxels, scored in
+  1 mm bins at the suggested 0.05 cm, the face bins read 0.968 and the profile
+  4.6 % peak-to-trough against a 0.01 cm filing of the same histories. Pieces now run at
+  exactly the resolution from the start and the last takes the remainder
+  (`substep_piece_bounds`, shared by the reference loop and the Warp kernel), so a
+  piece from a face never straddles a bin the resolution divides: 0.11 % at 200 MeV.
+  What stays is the part an inclined step adds, which falls with the resolution:
+  over 0.025 cm bins under 0.25 cm voxels, at the suggested 0.0125 cm, 6 / 15 MeV
+  go from 2.4 / 3.9 % to 1.6 / 1.4 %, and at 0.005 cm to 0.6 / 0.5 % (paired against
+  0.0025 cm). Energy is still only moved within a voxel (voxel totals, the books
+  and the random stream are unchanged), and the default `None` path, one midpoint
+  deposit, is byte-identical. Recorded in docs/decisions.md ("Voxel-lattice
+  artefacts under coarse transport voxels").
 - **Magnetic build-up validation uses a calibrated depth bracket.** The old
   central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
   Local derivatives at the unchanged 10/14 mm bounds, measured in the central

@@ -20,13 +20,20 @@ integration tier.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
 import pytest
 
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.rng.host import HostRNG
-from pyradmc.transport.electron import electron_steps, substep_deposit_count
+from pyradmc.transport.electron import (
+    electron_steps,
+    substep_deposit_count,
+    substep_piece_bounds,
+    substep_pieces,
+)
 
 
 class TestSubstepDepositCount:
@@ -122,20 +129,76 @@ class TestDepositPlacement:
         _, fine_amt, fine_esc = _collect(0.01)
         assert coarse_amt.sum() + coarse_esc == pytest.approx(fine_amt.sum() + fine_esc, rel=1e-12)
 
-    def test_pieces_lie_along_the_step_and_share_it_equally(self) -> None:
-        """The first substep's deposits are evenly spaced midpoints of equal pieces.
+    def test_pieces_are_laid_at_the_resolution_from_the_step_start(self) -> None:
+        """The first half-step is filed in pieces of exactly the resolution, then a remainder.
 
-        A straight-ahead electron starting on the axis: the leading deposits share
-        one half-step, so their z positions must be equally spaced and their
-        amounts equal. Uneven spacing would bias where energy lands within a step,
-        which is the very thing this feature exists to fix.
+        A straight-ahead electron starting on a voxel face: its first half-step runs
+        along the axis, so its deposits are the leading run with x and y unchanged.
+        Every piece but the last is the resolution long, so the midpoints sit one
+        resolution apart from half a resolution past the start; the last piece takes
+        what is left, and its share is in proportion to its length.
+
+        Equal pieces of ``length / n`` would be anchored at *both* ends of the
+        half-step, and half-steps start and end on voxel faces. A spacing shorter
+        than the resolution then beats against scoring bins locked to those faces,
+        at a fixed phase: a standing ripple at the voxel period (about +-4 % at the
+        suggested resolution, a 1 mm bin under 1 cm voxels; docs/decisions.md).
         """
-        pos, amt, _ = _collect(0.01)
-        z = pos[:, 2]
-        # Leading run of deposits with a common spacing: the first half-step.
-        gaps = np.diff(z[:6])
-        assert np.all(gaps > 0.0)
-        np.testing.assert_allclose(gaps, gaps[0], rtol=1e-9)
-        np.testing.assert_allclose(amt[:6], amt[0], rtol=1e-12)
-        # First midpoint sits half a piece in, not at the step start.
-        assert z[0] == pytest.approx(0.5 + 0.5 * gaps[0], rel=1e-9)
+        resolution = 0.01
+        pos, amt, _ = _collect(resolution)
+        on_axis = (pos[:, 0] == 5.0) & (pos[:, 1] == 5.0)
+        run = int(np.argmin(on_axis)) if not on_axis.all() else on_axis.size
+        z, a = pos[:run, 2], amt[:run]
+        assert run >= 4, "the first half-step must span several pieces"
+        np.testing.assert_allclose(np.diff(z[:-1]), resolution, rtol=1e-9)
+        assert z[0] == pytest.approx(0.5 + 0.5 * resolution, rel=1e-12)
+        np.testing.assert_allclose(a[:-1], a[0], rtol=1e-12)
+        # The remainder: from the end of the last full piece to the half-step end.
+        start_last = 0.5 + (run - 1) * resolution
+        last = 2.0 * (z[-1] - start_last)
+        assert 0.0 < last <= resolution * (1.0 + 1e-9)
+        assert a[-1] == pytest.approx(a[0] * last / resolution, rel=1e-9)
+
+
+class TestPieceLayout:
+    """Where the pieces of one half-step lie (the layout both loops share)."""
+
+    def test_one_piece_is_the_whole_half_step(self) -> None:
+        """The default path's single midpoint deposit: bounds are the half-step itself."""
+        for length in (0.0, 0.3, 7.25):
+            assert substep_piece_bounds(length, 0.0, 1, 0) == (0.0, length)
+
+    @pytest.mark.parametrize("resolution", [0.0125, 0.01, 0.05])
+    def test_pieces_tile_the_half_step_without_crossing_a_commensurate_bin(
+        self, resolution: float
+    ) -> None:
+        """Pieces cover [0, length] exactly, none longer than the resolution, and none
+        straddles an edge of bins a whole number of resolutions wide.
+
+        That last property is what makes a half-step starting on a bin edge (a voxel
+        face, under a scorer aligned with the grid) file every bin with exactly the
+        energy its path crosses.
+        """
+        bin_width = 2.0 * resolution
+        for length in np.linspace(0.001, 1.3, 157):
+            n = substep_pieces(float(length), resolution)
+            bounds = [substep_piece_bounds(float(length), resolution, n, k) for k in range(n)]
+            assert bounds[0][0] == 0.0
+            assert bounds[-1][1] == length
+            for (_, a1), (b0, _) in pairwise(bounds):
+                assert a1 == b0
+            for a0, a1 in bounds:
+                assert 0.0 <= a1 - a0 <= resolution * (1.0 + 1e-12)
+                lo = np.floor(a0 / bin_width + 1e-9)
+                hi = np.ceil(a1 / bin_width - 1e-9)
+                assert hi - lo <= 1, f"piece [{a0}, {a1}] straddles a bin edge"
+
+    def test_capped_count_falls_back_to_equal_pieces(self) -> None:
+        """Past the cap, pieces are longer than asked (a resolution shortfall) but
+        still tile the half-step, in equal pieces."""
+        length, resolution = 1.0e3, 1.0e-3
+        n = substep_pieces(length, resolution)
+        bounds = [substep_piece_bounds(length, resolution, n, k) for k in range(n)]
+        widths = np.array([b - a for a, b in bounds])
+        np.testing.assert_allclose(widths, length / n, rtol=1e-9)
+        assert bounds[-1][1] == length

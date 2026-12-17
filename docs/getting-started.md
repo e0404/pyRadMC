@@ -325,8 +325,11 @@ counts a Cartesian grid would need orders more for.
     **divide** the bin widths: deposits sit at a fixed spacing from the step start
     and step starts are pinned to voxel faces, so a spacing that does not divide the
     bin aliases against it at a fixed phase, leaving a standing ripple. Over 0.025 cm
-    bins at 15 MeV, a 0.010 cm spacing leaves 12.7 % peak-to-trough where 0.005 cm
-    leaves 1.7 %.
+    bins at 15 MeV, a 0.010 cm spacing leaves 12.7 % peak-to-trough. A divisor
+    leaves only the part an inclined step adds, which falls with the spacing: the
+    suggested half bin leaves 1.4 % there and 0.005 cm 0.5 %; at 200 MeV under 1 cm
+    voxels and 1 mm bins, the suggested 0.05 cm leaves 0.1 %. At clinical energies,
+    where steps are steeply inclined, a fifth of the bin brings it to about 0.5 %.
 
 !!! note "The cylinder is scoring, not geometry"
 
