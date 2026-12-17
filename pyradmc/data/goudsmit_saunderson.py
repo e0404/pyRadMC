@@ -99,6 +99,7 @@ __all__ = [
     "hard_moller_transport_cross_section",
     "mean_square_angle",
     "moliere_screening",
+    "nuclear_scattering_power",
     "screened_rutherford_cos_theta",
     "screened_rutherford_moments",
     "subthreshold_moller_scattering_power",
@@ -336,6 +337,23 @@ def _unit_screened_rutherford_transport_cross_section(
     return sigma_el * first_transport_moment(eta)
 
 
+def nuclear_scattering_power(composition: tuple[tuple[int, float], ...], energy: float) -> float:
+    r"""Mass scattering power from screened-Rutherford nuclear elastic scattering.
+
+    ``T/rho = 2 sum_i w_i (N_A/A_i) Z_i^2 sigma_tr(eta)``, rad^2 cm^2/g: the nuclear
+    term of :func:`transport_moment_scattering_power`, with ``sigma_tr`` the
+    unit-charge screened-Rutherford first transport cross section at the
+    composition's Moliere ``eta``.
+    """
+    from pyradmc.data.materials import AVOGADRO, STANDARD_ATOMIC_WEIGHT
+
+    sigma_transport = _unit_screened_rutherford_transport_cross_section(composition, energy)
+    nuclear_atoms = sum(
+        fraction * AVOGADRO / STANDARD_ATOMIC_WEIGHT[z] * z * z for z, fraction in composition
+    )
+    return 2.0 * nuclear_atoms * sigma_transport
+
+
 def subthreshold_moller_scattering_power(
     composition: tuple[tuple[int, float], ...], energy: float, delta_cut: float
 ) -> float:
@@ -405,14 +423,9 @@ def transport_moment_scattering_power(
         Delta-ray production threshold in MeV. Electron transfers below this
         cut contribute here; harder transfers are transported explicitly.
     """
-    from pyradmc.data.materials import AVOGADRO, STANDARD_ATOMIC_WEIGHT
-
-    sigma_transport = _unit_screened_rutherford_transport_cross_section(composition, energy)
-    nuclear_atoms = sum(
-        fraction * AVOGADRO / STANDARD_ATOMIC_WEIGHT[z] * z * z for z, fraction in composition
+    return nuclear_scattering_power(composition, energy) + subthreshold_moller_scattering_power(
+        composition, energy, delta_cut
     )
-    nuclear = 2.0 * nuclear_atoms * sigma_transport
-    return nuclear + subthreshold_moller_scattering_power(composition, energy, delta_cut)
 
 
 def screened_rutherford_moments(eta: float, l_max: int) -> np.ndarray:

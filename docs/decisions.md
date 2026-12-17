@@ -84,7 +84,8 @@ gate by 3-8 % at 5-10 MeV. The tabulated
 implementation combines EEDL nuclear scattering with the same analytic subthreshold
 electron moment (its 15 MeV axial excess fell from +11 % to +8 %; at 6 MeV it now
 overscatters slightly, build-up 1.03, because EEDL's nuclear moment is interpolated
-across its 0.256-10 MeV shape gap and sits 1.1-1.3x the closed form at 1-6 MeV).
+across its 0.256-10 MeV shape gap and sits 1.1-1.3x the closed form at 1-6 MeV;
+fixed 2026-12-17, see "EEDL's angular gap in the tabulated scattering power").
 Stated omission: no Mott (spin-relativistic) factor on the
 closed-form moment, a few percent at `beta -> 1` in low-Z media.
 
@@ -4856,7 +4857,8 @@ change: +4 % at 10 MeV, +10 % at 20 MeV.
 **Not changed, open.** EEDL tabulates angular distributions at 0.256 MeV and
 then 10 MeV; <1-mu> between is log-log interpolated. The table is 1.26 of the
 analytic value at 3 MeV and 1.14 at 6 MeV. Whether that excess is the
-interpolation or physics is not established.
+interpolation or physics is not established. (Resolved 2026-12-17: the
+interpolation; see "EEDL's angular gap in the tabulated scattering power".)
 
 **Pinned.** tests/unit/test_eedl.py: the tail against a quadrature of the
 screened-Rutherford shape at 1-1000 MeV, and a missing MT=526 raises.
@@ -5469,3 +5471,81 @@ open.
   - 12 MeV electrons: 1.015 to 1.048;
   - 6 MeV photons: 1.015 to 1.034;
   - 200 MeV electrons (Bethe-Heitler): 0.988 to 1.000.
+
+## EEDL's angular gap in the tabulated scattering power, 2026-12-17
+
+**Finding.** A clinical electron check against TOPAS (OpenTOPAS 4.3, Geant4
+`g4em-standard_opt4`, 0.05 mm cuts; zero-width pencil in a 40 x 40 cm water box,
+energy within r < 19.5 cm per 1 mm of depth, which is the central-axis depth dose
+of an infinitely broad field) found the 6 MeV R50 1.2 mm short and the first
+centimetre's dose 5 % high, on a single 13.3 cm voxel where no voxel face is met.
+With the tabulated scattering power swapped for the analytic one, the same reference
+run read R50 0.2 mm short and the first centimetre 1 % high. At 15 MeV the tables
+agreed within 0.2 mm. The R50 gate against EGS4 ran only on the analytic set.
+
+**Cause.** EEDL tabulates the elastic angular distribution (MF=26/MT=525) at sparse
+energies, with nothing between 0.256 and 10 MeV; the cross sections are dense.
+`element_scattering_power` interpolated <1-mu> log-log across the gap. Over it the
+screening parameter falls by three orders of magnitude and the large-angle part's
+mean changes regime (the screening angle passes the 1 - mu = 1e-6 cutoff), so <1-mu>
+is no power law of the energy. Water read 1.10 at 1 MeV, 1.27 at 2, 1.26 at 3, 1.14
+at 6 and 1.04 at 8 MeV of the analytic Class-II value. EEDL's own nuclear transport
+moment at the nodes, against `nuclear_scattering_power` for the element alone:
+
+| | 0.064 MeV | 0.128 | 0.256 | 10 | 21.25 | 66.25 |
+|---|---|---|---|---|---|---|
+| O | 0.967 | 0.951 | 0.951 | 0.939 | 0.946 | 0.955 |
+| H | 0.990 | 1.060 | 1.133 | 0.935 | 0.942 | 0.950 |
+
+Oxygen carries 97 % of water's nuclear moment. The 1-6 MeV excess was the
+interpolation, not EEDL. The same rule also made a smaller bump between the 10 and
+21.25 MeV nodes: 0.969 at 15 MeV against 0.943 and 0.946 at the nodes.
+
+**Fix.** At each angular node, the ratio of EEDL's moment (large angle plus forward
+tail) to the screened-Rutherford nuclear moment with the element's Moliere screening
+(`goudsmit_saunderson.nuclear_scattering_power`, factored out of
+`transport_moment_scattering_power`); between the nodes the ratio is interpolated
+log-log and multiplied by the analytic value on the dense grid. At a node the result
+is EEDL's moment. Stated approximation: between the nodes the energy dependence is
+screened Rutherford's; across the gap the oxygen ratio changes by 1.3 %. Table format
+version 4.
+
+**Effect on the table (water, tabulated / analytic Class-II).** 0.96 at 0.1-0.5 MeV,
+0.95 at 1-3, 0.94-0.95 at 4-15, 0.95-0.96 at 20-200 MeV. VHEE values moved by -0.4
+to -0.7 % (20-200 MeV), 15 MeV by -2.4 %, 0.2-0.3 MeV by under 0.6 %.
+
+**Effect on dose.** R50 of a broad beam against EGS4 (Rogers & Bielajew 1986, Table
+III; reference loop, 16 000 histories, the R50 gate's estimator):
+
+| MeV | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| EPICS, before | 0.947 | 0.955 | passes | passes |
+| EPICS, after | 1.020(7) | 1.013(7) | 1.018(4) | 1.022(5) |
+| analytic (recorded, Warp 4e5) | 1.024 | 1.009 | - | 1.005 |
+
+Pencil against TOPAS, Warp CUDA, 3e7 histories, R50 shift in mm (big voxel at
+f = 0.2 / 0.02; 2.5 mm voxels, beam averaged over one cell, f = 0.2 / 0.02):
+
+| | 6 MeV big | 6 MeV 2.5 mm | 15 MeV big | 15 MeV 2.5 mm |
+|---|---|---|---|---|
+| before | -1.20 / -1.23 | -1.50 / -1.25 | -0.22 / -0.14 | -0.50 / -0.22 |
+| after | +0.17 / +0.17 | -0.08 / +0.15 | +0.76 / +0.85 | +0.39 / +0.75 |
+| analytic power, big voxel | -0.11 | - | +0.24 | - |
+
+The first centimetre at 6 MeV went from 1.050 to 1.003 of TOPAS. At 15 MeV the old
+agreement was partly the gap excess, which 15 MeV tracks reach in their last
+centimetres; the tables now read 0.8 mm (1.3 %) long against TOPAS, and the
+analytic power, about 5 % stronger, 0.24 mm. TOPAS sits between the two. Whether
+EEDL's 0.94-0.95 of screened Rutherford (its Mott and screening corrections) or a
+value nearer 1 is right is not established here; the R50 gate against EGS4 passes
+either way.
+
+**Pinned.** `tests/unit/test_eedl.py::
+test_element_scattering_power_follows_screened_rutherford_between_angular_nodes`
+(the rule, on synthetic text). `tests/validation/test_eedl_water_scattering.py::
+test_eedl_water_scattering_power_tracks_screened_rutherford_across_the_angular_gap`:
+water at 0.5-8 MeV within [0.90, 1.02] of the analytic value (band predeclared before
+the fix ran; 1.10 at 1 MeV failed it). `tests/validation/test_ranges_and_pdd.py::
+test_epics_electron_r50_matches_egs4_broad_beam`: the R50 gate through the compiled
+tables at 3, 5, 8 and 10 MeV, same 4 % tolerance as the analytic gate; before the fix
+3 and 5 MeV failed (-5.3 %, -4.5 %).

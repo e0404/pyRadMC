@@ -795,9 +795,19 @@ These outlive the work that produced them. Each is a live constraint, not histor
   small-angle cross section (MT 526 - 525) with a screened-Rutherford shape;
   `element_scattering_power` refuses EEDL text without MT=526. Any new elastic source
   must account for the forward tail, and is checked at VHEE energies against the analytic
-  Class-II value (`tests/validation/test_eedl_water_scattering.py`). Still open: the
-  1-6 MeV values (1.1-1.26 of the analytic value) rest on <1-mu> interpolated across
-  EEDL's 0.256 -> 10 MeV angular gap.
+  Class-II value (`tests/validation/test_eedl_water_scattering.py`).
+- **Between EEDL's angular nodes the tabulated nuclear scattering power follows screened
+  Rutherford, scaled to EEDL at the nodes.** EEDL tabulates the elastic angular shape at
+  sparse energies, with a gap from 0.256 to 10 MeV in which every clinical electron track
+  ends. Interpolating <1-mu> log-log across it (until 2026-12-17) read water 1.1-1.27x
+  the analytic value at 1-6 MeV, while EEDL is 0.94-0.95x at both nodes; a 6 MeV R50 came
+  out 1.3 mm short of TOPAS (docs/decisions.md, "EEDL's angular gap in the tabulated
+  scattering power"). The ratio of EEDL's moment to `nuclear_scattering_power` is
+  interpolated instead (stated approximation, `element_scattering_power`). Do not
+  interpolate a tabulated angular moment across a node gap directly. The R50 gate
+  against EGS4 covers the EPICS tables as well as the analytic set
+  (`tests/validation/test_ranges_and_pdd.py`); a table change that moves electron
+  ranges must pass both.
 - **The flattened inverse-range tables continue each material's row above its own top
   range; they never clamp there.** The tables share one log-range grid whose top node
   is the longest material's range at `e_max`, so every other material's top range lies

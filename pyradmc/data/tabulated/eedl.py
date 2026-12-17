@@ -27,7 +27,7 @@ from collections.abc import Iterable, Mapping
 
 import numpy as np
 
-from pyradmc.data.goudsmit_saunderson import moliere_screening
+from pyradmc.data.goudsmit_saunderson import moliere_screening, nuclear_scattering_power
 from pyradmc.data.materials import AVOGADRO
 from pyradmc.data.tabulated.endf import (
     read_mf26_angular_distributions,
@@ -244,10 +244,21 @@ def element_scattering_power(
 
     i.e. twice the first transport moment of the tabulated large-angle distribution
     (MF=26/MT=525) times the large-angle elastic cross section (MF=23/MT=525), **plus
-    the forward tail** beyond the large-angle cutoff ``1 - mu = 1e-6``. The smoothly
-    varying moment ``<1-mu>`` is evaluated at EEDL's sparse angular energies and
-    interpolated (log-log) onto the dense cross section grid, so the cross section's
-    energy structure is preserved through the sparse-shape gap.
+    the forward tail** beyond the large-angle cutoff ``1 - mu = 1e-6``.
+
+    That moment is EEDL's only where EEDL tabulates the angular shape, at sparse
+    energies with a gap from 0.256 to 10 MeV. Between those nodes it is the
+    screened-Rutherford nuclear moment (:func:`nuclear_scattering_power`, the element
+    alone) times EEDL's ratio to it, the ratio interpolated log-log between the
+    nodes; at a node the result is EEDL's own moment. Interpolating ``<1-mu>``
+    itself (until 2026-12-17) assumed a power law that does not hold across the
+    non-relativistic to relativistic transition: water read 1.1 to 1.27 times the
+    analytic moment at 1 to 6 MeV, while EEDL is 0.94 to 0.95 of it at both nodes.
+
+    **Stated approximation:** between angular nodes, the energy dependence of the
+    nuclear transport moment is screened Rutherford's with Moliere's ``eta``; only its
+    normalization at the nodes is EEDL's. For oxygen the ratio is 0.951 at 0.256 MeV
+    and 0.939 at 10 MeV, so the gap's values rest on a 1.3 % change in the ratio.
 
     The forward tail is EEDL's small-angle cross section ``sigma_526 - sigma_525`` (the
     total less the large-angle elastic cross section, both on the dense grid) times the
@@ -286,19 +297,28 @@ def element_scattering_power(
                 f"Z={z}: EEDL total elastic cross section (MF=23/MT={_MT_ELASTIC_TOTAL}) "
                 "missing; the forward tail beyond the large-angle cutoff cannot be added"
             )
-        shape_energy_ev = np.array([e for e, _, _ in distributions[mat]])
+        # EEDL's moment where its angular shape is tabulated (the nodes) ...
+        node_ev = np.array([e for e, _, _ in distributions[mat]], dtype=np.float64)
+        node_mev = node_ev * 1.0e-6
         mean_1mu = np.array([_mean_one_minus_mu(mu, p) for _, mu, p in distributions[mat]])
-        mean_on_grid = _interp_loglog(energy_ev, shape_energy_ev, mean_1mu)
-        energy_mev = np.asarray(energy_ev, dtype=np.float64) * 1.0e-6
-        small_angle = np.maximum(_interp_loglog(energy_ev, total[0], total[1]) - sigma_barns, 0.0)
+        large_angle = _interp_loglog(node_ev, energy_ev, sigma_barns)
+        small_angle = np.maximum(_interp_loglog(node_ev, total[0], total[1]) - large_angle, 0.0)
         tail_1mu = np.array(
             [
                 _forward_tail_mean_one_minus_mu(moliere_screening(((z, 1.0),), float(e)))
-                for e in energy_mev
+                for e in node_mev
             ]
         )
-        moment = sigma_barns * mean_on_grid + small_angle * tail_1mu
-        scattering = 2.0 * AVOGADRO / molar_mass * moment * 1.0e-24
+        moment = large_angle * mean_1mu + small_angle * tail_1mu
+        node_scattering = 2.0 * AVOGADRO / molar_mass * moment * 1.0e-24
+        # ... carried between them by screened Rutherford's energy dependence.
+        composition = ((z, 1.0),)
+        node_ratio = node_scattering / np.array(
+            [nuclear_scattering_power(composition, float(e)) for e in node_mev]
+        )
+        energy_mev = np.asarray(energy_ev, dtype=np.float64) * 1.0e-6
+        analytic = np.array([nuclear_scattering_power(composition, float(e)) for e in energy_mev])
+        scattering = _interp_loglog(energy_ev, node_ev, node_ratio) * analytic
         out[z] = (energy_mev, scattering)
     if want is not None and want - set(out):
         raise KeyError(f"elements {sorted(want - set(out))} not found in the EEDL text")

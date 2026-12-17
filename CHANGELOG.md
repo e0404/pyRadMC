@@ -461,6 +461,32 @@ stream of every substep that walks its plan untouched.
   and the random stream are unchanged), and the default `None` path, one midpoint
   deposit, is byte-identical. Recorded in docs/decisions.md ("Voxel-lattice
   artefacts under coarse transport voxels").
+- **Clinical electron ranges on the EPICS tables: the scattering power between EEDL's
+  angular nodes.** EEDL tabulates the elastic angular shape at 0.256 MeV and next at
+  10 MeV. Interpolating <1-mu> log-log across that gap made the tabulated water
+  scattering power 1.10-1.27x the analytic value at 1-6 MeV, while EEDL itself is
+  0.94-0.95x at both nodes. Between nodes the moment now follows screened Rutherford
+  scaled to EEDL at the nodes (stated approximation). Water now reads 0.94-0.96 of the
+  analytic value from 0.1 to 200 MeV; VHEE values move by -0.4 to -0.7 %, 15 MeV by
+  -2.4 %. Broad-beam R50 against EGS4 went from 0.947 / 0.955 to 1.020 / 1.013 at
+  3 / 5 MeV (1.018 / 1.022 at 8 / 10 MeV). A 6 MeV pencil's R50 against TOPAS went from
+  -1.2 to +0.2 mm, and its first-centimetre dose from 1.050 to 1.003; at 15 MeV from
+  -0.2 to +0.8 mm. **Every electron dose on the EPICS tables moves**, photon-beam
+  dose through its secondary electrons by less. Table format version 4: compiled
+  version-3 files are rejected; recompile. The R50 gate against EGS4 now also runs
+  on the compiled tables (`test_epics_electron_r50_matches_egs4_broad_beam`).
+  Recorded in docs/decisions.md ("EEDL's angular gap in the tabulated scattering
+  power").
+- **VHEE beam width on the EPICS tables: EEDL's forward elastic tail (2026-12-15).**
+  EEDL's large-angle elastic data stop at 1 - mu = 1e-6, and the forward part beyond
+  was dropped: 24 % of water's transport moment at 100 MeV and 29 % at 200 MeV. VHEE
+  pencil beams were about 13-15 % too narrow against TOPAS (r50 0.84-0.90). The tail is
+  now added from EEDL's small-angle cross section with a screened-Rutherford shape.
+  Water's tabulated scattering power went from 0.87 / 0.74 / 0.70 to 0.96 of the
+  analytic value at 20 / 100 / 200 MeV, which moves every electron dose above about
+  10 MeV on the EPICS tables. Table format version 3. Recorded in docs/decisions.md
+  ("Forward elastic tail in the tabulated scattering power").
+
 - **Magnetic build-up validation uses a calibrated depth bracket.** The old
   central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
   Local derivatives at the unchanged 10/14 mm bounds, measured in the central

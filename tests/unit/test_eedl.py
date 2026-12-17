@@ -16,7 +16,11 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from pyradmc.data.goudsmit_saunderson import moliere_screening
+from pyradmc.data.goudsmit_saunderson import (
+    moliere_screening,
+    subthreshold_moller_scattering_power,
+    transport_moment_scattering_power,
+)
 from pyradmc.data.materials import AVOGADRO
 from pyradmc.data.tabulated.eedl import (
     element_collision_stopping,
@@ -318,6 +322,52 @@ def test_element_scattering_power_adds_the_forward_tail(energy_mev: float) -> No
         tail = small[i] * _forward_moment_per_barn(eta)
         expected = _s_scat(large[i], 1, mean_1mu) + _s_scat(tail, 1, 1.0)
         assert scattering[i] == pytest.approx(expected, rel=1e-9)
+
+
+def _screened_rutherford_nuclear(z: int, energy_mev: float) -> float:
+    """The analytic nuclear scattering power of element ``z``, rad^2 cm^2/g.
+
+    The Class-II value less its sub-threshold electron part, so only the
+    ``2 (N_A/A) Z^2 sigma_tr(eta)`` term is left; the cut cancels.
+    """
+    composition = ((z, 1.0),)
+    return transport_moment_scattering_power(
+        composition, energy_mev, 0.2
+    ) - subthreshold_moller_scattering_power(composition, energy_mev, 0.2)
+
+
+def test_element_scattering_power_follows_screened_rutherford_between_angular_nodes() -> None:
+    """Between angular nodes the transport moment is screened Rutherford's, scaled to EEDL.
+
+    EEDL tabulates the angular shape at sparse energies (0.256 MeV, then 10 MeV); the
+    cross sections are dense. ``<1-mu>`` is no power law of the energy across the
+    gap, so interpolating it log-log read water's moment 1.1 to 1.26 times screened
+    Rutherford's at 1 to 6 MeV, while EEDL itself is 0.94 to 0.95 of it at both
+    nodes. The rule under test: at each angular node the ratio of EEDL's moment to
+    the analytic nuclear one is taken; between nodes the ratio is interpolated
+    log-log and multiplied by the analytic value. At the nodes the result is EEDL's
+    own moment.
+    """
+    e_ev = [1.0e6, 3.0e6, 1.0e7]
+    large = [5.0, 2.0, 1.0]
+    text = "\n".join(
+        _xs_525(100, e_ev, large)
+        + _xs(100, 526, e_ev, large)  # total = large-angle: no small-angle part
+        + _ang_525(100, [(1.0e6, *_UNIFORM), (1.0e7, *_FORWARD)])
+    )
+    energy, scattering = element_scattering_power(text, elements={1})[1]
+    np.testing.assert_allclose(energy, [1.0, 3.0, 10.0], rtol=1e-9)
+
+    node_eedl = [_s_scat(5.0, 1, 1.0), _s_scat(1.0, 1, 0.5)]
+    assert scattering[0] == pytest.approx(node_eedl[0], rel=1e-9)
+    assert scattering[2] == pytest.approx(node_eedl[1], rel=1e-9)
+
+    ratio_lo = node_eedl[0] / _screened_rutherford_nuclear(1, 1.0)
+    ratio_hi = node_eedl[1] / _screened_rutherford_nuclear(1, 10.0)
+    weight = math.log(3.0) / math.log(10.0)
+    ratio_mid = math.exp((1.0 - weight) * math.log(ratio_lo) + weight * math.log(ratio_hi))
+    expected = ratio_mid * _screened_rutherford_nuclear(1, 3.0)
+    assert scattering[1] == pytest.approx(expected, rel=1e-9)
 
 
 def test_element_scattering_power_requires_the_total_elastic_cross_section() -> None:
