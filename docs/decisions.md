@@ -5668,12 +5668,13 @@ against the exact GS series within 0.25 %); `tests/validation/test_gs_spin_eedl.
 EEDL water, 10 and 20 MeV, within 1 % of the analytic core; before the change 0.968 to
 0.972, after 0.993 to 0.997).
 
-**Open, for the maintainer.** The declared 0.6 % band of
-`test_tabulated_core_matches_the_analytic_core` fails at 6 MeV over 1.5 cm (0.9922;
-xfail, strict). That core is 24 degrees wide and the spin factor acts on it directly:
-the exact GS series at equal collision count gives 0.9933. The band's premise (spin
-acts on large angles only) does not hold there; whether to narrow the case or widen
-the band is not this change's decision.
+**Band widened for wide cores (maintainer decision 2026-12-18).** The declared 0.6 %
+band of `test_tabulated_core_matches_the_analytic_core` failed at 6 MeV over 1.5 cm
+(0.9922). That core is 24 degrees wide (median deflection) and the spin factor acts on
+it directly: the exact GS series at equal collision count gives 0.9933, so the band's
+premise (spin acts on large angles only) does not hold there. The band is 1 % for
+cores whose median deflection exceeds 20 degrees and stays 0.6 % below; set after the
+reading, not before it.
 
 Also open, not addressed: both arms remain about 3 % narrower than EGSnrc on the
 Ross foils. One candidate, not quantified: the soft electron-electron part of the

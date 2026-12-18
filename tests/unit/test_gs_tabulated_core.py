@@ -98,25 +98,26 @@ def _median_angle(source: object, theta2: float, energy: float, n: int = 4096) -
     return float(np.median(np.arccos(np.clip(cosines, -1.0, 1.0))))
 
 
-_WIDE_CORE = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "band declared before the fix missed: 0.9922 here. The core is 24 degrees wide, "
-        "where the spin factor acts on the core itself (exact GS series at equal "
-        "collision count: 0.9933; test_core_ratio_is_the_exact_series_ratio). The band "
-        "is the maintainer's to change, not this branch's."
-    ),
-)
+_WIDE_CORE_DEG = 20.0
+"""Median deflection above which the core band widens from 0.6 % to 1 %.
+
+Below it the spin factor is unity to 0.3 % across the core and the band covers the
+moment difference alone. In wider cores it reaches into the core itself: the exact GS
+series at equal collision count reads 0.9933 for the 24-degree case (1.5 cm, 6 MeV;
+``test_core_ratio_is_the_exact_series_ratio``), where the tabulated set gives 0.9922.
+The 1 % band was set by the maintainer on 2026-12-18 after that reading, not before.
+"""
 
 
 @pytest.mark.parametrize(
     ("path_cm", "energy"),
-    [(0.3, 6.0), (0.3, 15.0), pytest.param(1.5, 6.0, marks=_WIDE_CORE), (1.5, 15.0)],
+    [(0.3, 6.0), (0.3, 15.0), (1.5, 6.0), (1.5, 15.0)],
 )
 def test_tabulated_core_matches_the_analytic_core(energy: float, path_cm: float) -> None:
-    """Median single-step deflection, tabulated over analytic, within 0.6 %.
+    """Median single-step deflection, tabulated over analytic, within 0.6 % (1 % wide).
 
-    Band declared before the fix: 0.6 %. The two sets differ only in the nuclear
+    Band declared before the fix: 0.6 %, widened to 1 % for cores wider than
+    :data:`_WIDE_CORE_DEG` (see there). The two sets differ only in the nuclear
     moment (0.94 x screened Rutherford here against the spin factor's own 0.943 to
     0.952 for water at 6-15 MeV), which moves the number of collisions behind the
     core by at most about 0.8 % and the core width by half that. A spin-free shape
@@ -128,10 +129,10 @@ def test_tabulated_core_matches_the_analytic_core(energy: float, path_cm: float)
     theta2_an = analytic.scattering_power(energy, WATER, ECUT_MEV) * rho * path_cm
     theta2_tab = tabulated.scattering_power(energy, WATER, ECUT_MEV) * rho * path_cm
     assert theta2_tab < theta2_an  # the fixture carries the spin-reduced moment
-    ratio = _median_angle(tabulated, theta2_tab, energy) / _median_angle(
-        analytic, theta2_an, energy
-    )
-    assert math.isclose(ratio, 1.0, abs_tol=6.0e-3), f"tabulated/analytic median {ratio:.4f}"
+    analytic_median = _median_angle(analytic, theta2_an, energy)
+    ratio = _median_angle(tabulated, theta2_tab, energy) / analytic_median
+    band = 1.0e-2 if math.degrees(analytic_median) > _WIDE_CORE_DEG else 6.0e-3
+    assert math.isclose(ratio, 1.0, abs_tol=band), f"tabulated/analytic median {ratio:.4f}"
 
 
 def _series_median_angle(lam: float, moments: np.ndarray) -> float:
