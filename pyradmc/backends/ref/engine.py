@@ -62,7 +62,11 @@ from pyradmc.scoring.dij import (
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.electron import default_step_energy_fraction
+from pyradmc.transport.electron import (
+    MATCHING_VOXEL_TOLERANCE,
+    check_matching_voxel_tolerance,
+    default_step_energy_fraction,
+)
 from pyradmc.transport.history import transport_history
 from pyradmc.transport.particles import (
     ELECTRON,
@@ -164,6 +168,7 @@ class ReferenceEngine:
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
+        matching_voxel_tolerance: float,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
@@ -186,6 +191,7 @@ class ReferenceEngine:
             ),
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
@@ -217,6 +223,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -289,6 +296,16 @@ class ReferenceEngine:
             It moves no energy and changes no trajectory or random stream — only
             where a deposit is filed — so the energy books and the transported
             histories are identical either way.
+        matching_voxel_tolerance
+            Relative density tolerance under which a neighbouring voxel of the same
+            material *matches*: an electron's hinge chord is not cut at the face
+            into it, and its deposit is split at that face
+            (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`). The
+            default 0 matches identical voxels only, which removes the voxel-lattice
+            bias in homogeneous regions exactly. Accuracy-defining (AGENTS.md
+            2.8): a positive value is a measurement instrument until the
+            maintainer chooses one; a negative value matches nothing, the rule
+            before 2026-12-18, and is a test instrument (AGENTS.md 2.10).
         step_energy_fraction
             Maximum fraction of CSDA range per electron substep; ``None``
             (default) resolves to the selected ``msc_model``'s validated
@@ -320,6 +337,7 @@ class ReferenceEngine:
             are logged once at INFO and recorded in the result's provenance.
         """
         check_launch_domain(self.cross_sections, source.max_energy)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -360,6 +378,7 @@ class ReferenceEngine:
                 scoring_mode=scoring_mode,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
                 msc_model=msc_model,
                 progress=progress,
                 concurrent_batches=concurrent_batches,
@@ -411,6 +430,7 @@ class ReferenceEngine:
                     deposit_weight=deposit_weight,
                     step_energy_fraction=step_energy_fraction,
                     deposit_resolution_cm=deposit_resolution_cm,
+                    matching_voxel_tolerance=matching_voxel_tolerance,
                     msc_model=msc_model,
                     field=self.magnetic_field,
                     exterior_safety=self._exterior_safety(),
@@ -432,7 +452,14 @@ class ReferenceEngine:
             n_batches=n_batches,
             scoring_mode=scoring_mode,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching_voxel_tolerance,
             ),
         )
 
@@ -451,6 +478,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
@@ -539,6 +567,8 @@ class ReferenceEngine:
             ``scoring_grid`` is finer than the transport grid, which for a Dij is
             unusual — the dose grid is normally the memory lever and therefore
             coarser, where the default ``None`` is both correct and cheaper.
+        matching_voxel_tolerance
+            When a chord crosses a face uncut, as in :meth:`run`.
         progress
             Optional callback, as in :meth:`run`. Ticks once per completed batch
             (``n_batches`` ticks total), each covering
@@ -565,6 +595,7 @@ class ReferenceEngine:
             (default) tallies nothing and costs nothing.
         """
         check_launch_domain(self.cross_sections, source.max_energy)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
         truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if n_histories_per_beamlet < 1:
             raise ValueError(
@@ -603,6 +634,7 @@ class ReferenceEngine:
                 scoring_mode=scoring_mode,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
                 msc_model=msc_model,
                 progress=progress,
                 physics=physics,
@@ -627,7 +659,14 @@ class ReferenceEngine:
             truncation_mode=truncation_mode,
             seed=seed,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching_voxel_tolerance,
             ),
         )
         energy_emitted = 0.0
@@ -666,6 +705,7 @@ class ReferenceEngine:
                         deposit_weight=deposit_weight,
                         step_energy_fraction=step_energy_fraction,
                         deposit_resolution_cm=deposit_resolution_cm,
+                        matching_voxel_tolerance=matching_voxel_tolerance,
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),

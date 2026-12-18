@@ -49,6 +49,10 @@ Geant4's step limits).
    bookkeeping error, and it is the number to re-check if the shipped fraction is ever
    changed (AGENTS.md section 8).
 
+A fourth check holds the matching-voxel rule (docs/decisions.md, "Chords across matching
+voxels") at the edge of a nonzero tolerance: a density step just inside it, which a hinge
+chord walks across, and one just outside it, which cuts the chord as before.
+
 **Which path.** These cavities are sealed in water, so they are not exterior air and the
 shipped default leaves them on the current stepping with no opt-out needed; the gates above
 are gates of that stepping, and it is pinned explicitly. Gates 1, 2 and 3 are also run, with the
@@ -75,6 +79,7 @@ from pyradmc.backends.results import TransportResult
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.exterior import EXTERIOR_AIR_DENSITY_MAX, ExteriorAirMap
 from pyradmc.geometry.field import MagneticField
+from pyradmc.transport.electron import MATCHING_VOXEL_TOLERANCE
 from tests.conftest import SEED
 from tests.fano_fixtures import FanoElectronSource, fano_phantom
 
@@ -114,6 +119,7 @@ def _gap_to_wall(
     step_energy_fraction: float | None = None,
     n_histories: int | None = None,
     long_steps: bool = False,
+    matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
 ) -> tuple[float, float, float]:
     """(gap/wall ratio, its sigma, upstream/downstream wall ratio) on CUDA.
 
@@ -148,6 +154,7 @@ def _gap_to_wall(
         seed=SEED,
         ecut=ECUT_INSTRUMENT,
         step_energy_fraction=step_energy_fraction,
+        matching_voxel_tolerance=matching_voxel_tolerance,
     )
     wall_up, s_up = _region_dose(result, core, upstream)
     in_gap, s_gap = _region_dose(result, CAVITY, gap)
@@ -262,3 +269,39 @@ def _gate_3(gap_cm: float, energy: float, *, long_steps: bool) -> None:
         ratios[b] = ratio
     moved = ratios[1.5] / ratios[0.0] - 1.0
     assert abs(moved) < CONVERGED_GATE, f"the field moved the converged ratio by {moved:+.4f}"
+
+
+MATCH_TOLERANCE = 0.05  # one nonzero matching_voxel_tolerance, the largest scanned
+MATCH_GATE = 0.01  # |gap/wall - 1|, field-free and at 1.5 T
+
+
+@pytest.mark.parametrize(
+    "gap_density", [0.96, 0.94], ids=["step-below-tolerance", "step-above-tolerance"]
+)
+def test_a_density_step_near_the_matching_tolerance_keeps_fano(gap_density: float) -> None:
+    """Fano across a density step just inside and just outside the matching tolerance.
+
+    With ``matching_voxel_tolerance`` 0.05 a 4 % step (gap at 0.96) is a matching face:
+    a hinge chord walks across it and charges its loss and deflection with the medium
+    it started in; a 6 % step (0.94) is an interface and keeps the second-leg rule.
+    The first is the approximation the tolerance buys; the second must be the rule
+    before it. Both are held to the field-free gate at a tenth of the wall density,
+    1 %, field-free and at 1.5 T, on the 0.2 cm gap (the thinnest, where the most
+    of the cavity's path is a chord continued from the wall), at 1 MeV. Predeclared
+    before the first run: a continued chord misjudges its loss by the density step,
+    4 %, on the part of the cavity's path it walks past the face, a fraction of the
+    path near the interface; the ratio should move by well under 1 %.
+    """
+    _needs_cuda()
+    report = []
+    for b in (0.0, 1.5):
+        fld = None if b == 0.0 else MagneticField.uniform((b, 0.0, 0.0))
+        ratio, sigma, walls = _gap_to_wall(
+            THIN_GAP_CM, gap_density, 1.0, fld, matching_voxel_tolerance=MATCH_TOLERANCE
+        )
+        report.append(f"B={b} T: gap/wall={ratio:.4f} +- {sigma:.4f}, up/down walls={walls:.4f}")
+        where = f"{report[-1]} (gap {THIN_GAP_CM} cm, rho {gap_density}, tolerance 0.05)"
+        assert sigma < MATCH_GATE / 3.0, f"statistics too poor to gate at {MATCH_GATE}: {where}"
+        assert abs(walls - 1.0) < FIELD_GATE, f"walls differ: {where}"
+        assert abs(ratio - 1.0) < MATCH_GATE, f"Fano violated: {where}"
+    print("\n".join(report))
