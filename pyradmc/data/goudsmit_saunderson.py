@@ -2347,8 +2347,8 @@ def build_gs_material_grid(
 
     Costs: one eta block per distinct law instead of one shared window, so memory
     and a cold build scale with the number of distinct present compositions
-    (about 22 MB of float64 rows and 30 s of 16-thread build per material for a
-    20 MeV window; float32 halves the device copy).
+    (about 22 MB of float64 rows and 80 s of 16-thread build per law for a 20 MeV
+    water window, against 37 s for the spin-free grid; float32 halves the device copy).
     """
     from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES, _GS_THETA2_MIN
 

@@ -808,6 +808,44 @@ These outlive the work that produced them. Each is a live constraint, not histor
   against EGS4 covers the EPICS tables as well as the analytic set
   (`tests/validation/test_ranges_and_pdd.py`); a table change that moves electron
   ranges must pass both.
+- **A source's GS shape and its scattering power come from the same elastic data; the
+  tabulated shape carries the McKinley-Feshbach spin factor (maintainer decision,
+  2026-12-18).** EEDL's elastic angular distribution is screened Rutherford (Moliere
+  eta) times `R = 1 - beta^2 s^2 + pi alpha Z beta s (1 - s)`, `s = sin(theta/2)`, and
+  its transport moment is 0.93-0.95 of screened Rutherford's for H, C and O. Until
+  2026-12-18 the GS tables kept the spin-free shape and were scaled to that lower
+  moment, which shrank the core as well as the tail: the tabulated set's foil
+  theta_1/e read about 2.8 % narrower than the analytic set's (docs/decisions.md,
+  "Spin factor in the tabulated GS shape"). The rule: the moment is the compiled
+  `scattering_power`, unchanged; the shape is the source's own law
+  (`CrossSectionSource.elastic_spin_factor`, `None` for screened Rutherford), and the
+  GS identity `Lambda = <theta^2>/(2 G_1(law))` keeps the first moment exact. Never
+  scale one law's shape to another law's moment. The analytic set stays screened
+  Rutherford with its own moment.
+  - **Named approximation: the McKinley-Feshbach factor itself** (first Born order in
+    `alpha Z`). Against EEDL at its 10 and 21.25 MeV nodes, for H, C and O, it holds
+    within 0.8 % to 90 degrees and 3.8 % at 150, and the moment within 0.16 %
+    (`tests/validation/test_gs_spin_eedl.py`). It does not hold at Ca (EEDL 3-5 % above
+    at 45-90 degrees) and not at all at W (EEDL's moment 1.11-1.26 of screened
+    Rutherford's, the factor 1.04-1.05): a high-Z material needs a different shape
+    before it is used for electron dose on the tabulated set. Between EEDL's angular
+    nodes (0.256 to 10 MeV) the factor is what carries the shape.
+  - A compound's law is exact for the factor: nuclei with `R` at strength `n Z^2`,
+    atomic electrons spin-free at `n Z` (as their moment is computed), which is one
+    factor with `a = f beta^2`, `b = pi alpha f Zbar beta`, `f = sum n Z^2 / sum
+    n Z (Z + 1)`, `Zbar = sum n Z^3 / sum n Z^2` (`McKinleyFeshbachLaw`). `beta` is
+    the material's energy at each node's eta (Moliere's map inverted). Two shortcuts
+    were measured and rejected: `beta = 1` (moment 3.6 % off at 0.3 MeV, 0.9 % at 1
+    MeV), and one canonical (water) law for every material (theta_1/e 0.40 % off for
+    cortical bone, 0.58 % for Be). So each material with a distinct composition has
+    its own GS grid: one persistent file per law, and on Warp one block of eta
+    columns per law in the uploaded grid, reached through a `log_eta` row shifted by
+    whole nodes (`build_gs_material_grid`; no `Tables` field, no kernel change).
+  - Cost: a cold build per distinct present composition (82 s with 16 workers for a
+    20 MeV water window, against 37 s spin-free), and device memory for one block per
+    law (about 11 MB float32 each at 20 MeV). CUDA wall time: 1.00 on one material,
+    1.03 on water/bone/lung slabs (three blocks). The screened-
+    Rutherford grid, its cache file and the analytic set are bit-identical to before.
 - **The flattened inverse-range tables continue each material's row above its own top
   range; they never clamp there.** The tables share one log-range grid whose top node
   is the longest material's range at `e_max`, so every other material's top range lies

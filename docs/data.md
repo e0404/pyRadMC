@@ -156,6 +156,16 @@ Builds made through build_gs_grid with explicit grid-constant overrides remain
 in memory. A
 cache write failure in either backend logs a warning and retains the tables in memory.
 
+The tabulated (EPICS) source shapes its tables with EEDL's spin factor, one law per
+material composition (see the
+[decision](decisions.md#spin-factor-in-the-tabulated-gs-shape-2026-12-18)). Each law
+has its own file beside the screened-Rutherford one, keyed by the same identity plus
+the law's construction version and composition; the analytic source's file is
+unchanged. A first tabulated run therefore builds one grid per distinct material
+present: for a 20 MeV window, 82 s with 16 workers for water alone (37 s for the
+spin-free grid) and 254 s for water, cortical bone and lung, 22 MB per law on disk.
+Warp uploads one block of eta columns per law.
+
 **Nothing evicts a superseded identity.** A changed construction version, build
 constant or NumPy feature release writes a new file and leaves the previous one in
 place, so the directory accumulates one grid per identity a machine has ever used.
