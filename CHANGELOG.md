@@ -20,9 +20,11 @@ result bit-wise, statistically unchanged. The clinical GS construction change be
 moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
 random stream of every electron and positron on both backends. The thin-target emission
 over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
-stream of every substep that walks its plan untouched. Hinge chords across matching
-voxels (`Fixed`) move every electron dose on a grid with equal neighbouring voxels, on
-both backends; a grid where no two neighbours match is unchanged bit for bit.
+stream of every substep that walks its plan untouched. The spin factor in the
+tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) set;
+the analytic set is bit-identical. Hinge chords across matching voxels (`Fixed`) move
+every electron dose on a grid with equal neighbouring voxels, on both backends; a grid
+where no two neighbours match is unchanged bit for bit.
 
 ### Added
 
@@ -424,6 +426,26 @@ both backends; a grid where no two neighbours match is unchanged bit for bit.
   (the lattice residual on both loops, Warp against the reference, and the rule's
   identity without a matching neighbour) and
   `tests/validation/test_fano_magnetic.py`.
+- **The tabulated set's multiple-scattering shape carries EEDL's spin factor (moves
+  every electron dose on the tabulated set; both backends; analytic set
+  bit-identical).** EEDL's elastic distribution is screened Rutherford times the
+  McKinley-Feshbach factor, which removes large angles only; the Goudsmit-Saunderson
+  tables kept the spin-free shape and were scaled to EEDL's lower moment, which
+  narrowed the core too. The tables are now built with the factor
+  (`CrossSectionSource.elastic_spin_factor`, one law per material composition), the
+  scattering power unchanged. Thin-foil theta_1/e (Ross et al. 2008) widened by 2.4
+  to 2.8 % and now sits within 0.4 % of the analytic set's (Be 13 MeV -6.1 to -3.5 %
+  of the measurement, C 20 MeV -8.4 to -6.2 %). Pencil beams against TOPAS (R50
+  shift): 6 MeV +0.17 to +0.04 mm and 15 MeV +0.76 to +0.53 mm on a big voxel, 6 MeV
+  -0.08 to -0.17 mm and 15 MeV +0.39 to +0.37 mm on 2.5 mm voxels; the last 5 mm
+  beyond R50 at 6 MeV went from 1.025 to 1.000 of TOPAS on the big voxel and from
+  0.981 to 0.956 on 2.5 mm voxels (the open voxel-lattice residual). A first
+  tabulated run builds and caches one GS grid per distinct material present
+  (20 MeV window, 16 workers: 82 s for water against 37 s spin-free; 22 MB per
+  law). Warm CUDA wall time is unchanged on one material and 2.7 % longer on
+  water/bone/lung slabs. Recorded in docs/decisions.md ("Spin factor in the
+  tabulated GS shape"); stated approximation in AGENTS.md section 8.
+
 - **A thin-target photon is emitted in proportion to the path its substep walks
   (moves every thin-target electron dose; both backends).** The emission probability
   is linear in the path, but it was decided for the planned substep. When a voxel face

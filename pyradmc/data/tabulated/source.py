@@ -26,6 +26,7 @@ import math
 
 import numpy as np
 
+from pyradmc.data.goudsmit_saunderson import McKinleyFeshbachLaw
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
 from pyradmc.data.materials import MATERIALS, WATER
 from pyradmc.data.tables import lookup_loglinear_2d
@@ -97,6 +98,7 @@ class TabulatedCrossSections(CrossSectionSource):
                 raise ValueError(f"non-positive density {density} for material {material}")
 
         self._data = data
+        self._spin_laws: tuple[McKinleyFeshbachLaw, ...] | None = None
         self._geometry_densities = tuple(geometry_densities)
         self._photon_energies = np.asarray(data.photon_energies, dtype=np.float64)
         self._electron_energies = np.asarray(data.electron_energies, dtype=np.float64)
@@ -236,6 +238,29 @@ class TabulatedCrossSections(CrossSectionSource):
         """Class-II multiple-scattering power at the compiled cut, rad^2 cm^2/g."""
         self._check_delta_cut(delta_cut)
         return self._electron_lookup("scattering_power", energy, material)
+
+    def elastic_spin_factor(self, material: int) -> McKinleyFeshbachLaw:
+        """Return the McKinley-Feshbach factor of EEDL's elastic shape, every material.
+
+        EEDL's elastic angular distribution is screened Rutherford times the spin
+        factor (within 0.8 % to 90 degrees, 3.8 % at 150, for H, C and O at 10 and
+        21 MeV; ``tests/validation/test_gs_spin_eedl.py``), and the compiled
+        :meth:`scattering_power` is that distribution's transport moment. Shaping
+        the Goudsmit-Saunderson tables with the same factor keeps shape and moment
+        from one source: scaling a spin-free shape to the spin-reduced moment
+        narrowed the core by about 3 % (``docs/decisions.md``, "Spin factor in the
+        tabulated GS shape"). Between EEDL's angular grids (0.256 to 10 MeV) the
+        factor is what carries the shape.
+        """
+        if not 0 <= material < self.n_materials:
+            raise ValueError(f"material index {material} beyond this source")
+        laws = self._spin_laws
+        if laws is None:
+            laws = tuple(
+                McKinleyFeshbachLaw(MATERIALS[m].composition) for m in range(self.n_materials)
+            )
+            self._spin_laws = laws
+        return laws[material]
 
     # -- sub-grid product integration (AGENTS.md 2.7) -----------------------
 

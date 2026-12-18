@@ -329,6 +329,10 @@ class Tables:
     asked for ``msc_model="gs"``; a Gaussian run uploads a 1-element placeholder
     the kernel never reads (the branch is on the launch parameter, not the
     data). ``log_eta`` is always present — it is part of the flattened source.
+    It is the GS grid's key and read by nothing else, so when the source gives
+    materials their own single-scattering laws it is uploaded shifted, each
+    material's row by a whole number of nodes into its law's block of the grid
+    (:func:`pyradmc.data.goudsmit_saunderson.build_gs_material_grid`).
 
     ``brems_model``, ``pair_model`` and ``positron_model`` carry the run's
     resolved physics models as the codes of :data:`KERNEL_PHYSICS_CODES`. They

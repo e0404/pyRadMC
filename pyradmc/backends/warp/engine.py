@@ -5885,17 +5885,31 @@ class WarpEngine:
         tab.n_points = host.n_points
         tab.n_coherent = host.n_coherent
         if gs_host is not None:
+            grid = gs_host.grid
             gs_key = ("gs", ecut, e_max)
             gs_values = _lru_get(state.table_arrays, gs_key)
             if gs_values is None:
-                gs_values = wp.array(gs_host.values.astype(np.float32), dtype=float, device=device)
+                gs_values = wp.array(grid.values.astype(np.float32), dtype=float, device=device)
                 _lru_put(state.table_arrays, gs_key, gs_values, 2 * _TABLES_RESIDENT)
             tab.gs_values = gs_values
-            tab.gs_ix0 = gs_host.ix0
-            tab.gs_iy0 = gs_host.iy0
-            tab.gs_n_eta = gs_host.values.shape[0]
-            tab.gs_n_theta2 = gs_host.values.shape[1]
-            tab.gs_n_u = gs_host.n_u
+            tab.gs_ix0 = grid.ix0
+            tab.gs_iy0 = grid.iy0
+            tab.gs_n_eta = grid.values.shape[0]
+            tab.gs_n_theta2 = grid.values.shape[1]
+            tab.gs_n_u = grid.n_u
+            if gs_host.log_eta is not None:
+                # Per-material laws: the grid stacks one block per law, and the
+                # kernel reaches a material's block through its shifted log_eta
+                # (build_gs_material_grid). log_eta is read by GS alone, so the
+                # shifted row replaces the field here: no new field, no new read.
+                eta_key = ("gs-log-eta", ecut, e_max)
+                log_eta = _lru_get(state.table_arrays, eta_key)
+                if log_eta is None:
+                    log_eta = wp.array(
+                        gs_host.log_eta.astype(np.float32), dtype=float, device=device
+                    )
+                    _lru_put(state.table_arrays, eta_key, log_eta, 2 * _TABLES_RESIDENT)
+                tab.log_eta = log_eta
         else:
             # Placeholder the kernel never reads: the branch is on the launch
             # flag, but a wp.struct must carry a valid array on every field.
@@ -6146,14 +6160,22 @@ class WarpEngine:
         window covers exactly the keys the kernel's lookups can produce for
         the materials present in this engine's voxel map; the fixed build seed
         makes every node bit-identical to the reference backend's lazy cache.
+
+        Each present material's single-scattering law comes from the source
+        (``elastic_spin_factor``); with none, this is the one screened-Rutherford
+        grid it always was, keyed by the tables' own ``log_eta``.
         """
-        from pyradmc.data.goudsmit_saunderson import build_gs_grid, gs_window_from_tables
+        from pyradmc.data.goudsmit_saunderson import build_gs_material_grid
 
         key = ("gs", ecut, e_max)
         with self._table_cache_lock:
             gs_host = self._table_cache.get(key)
             if gs_host is None:
                 present = np.unique(self.grid.material).astype(int).tolist()
-                gs_host = build_gs_grid(*gs_window_from_tables(host, present))
+                laws = [self.cross_sections.elastic_spin_factor(m) for m in present]
+                by_material = [None] * host.log_eta.shape[0]
+                for m, law in zip(present, laws, strict=True):
+                    by_material[m] = law
+                gs_host = build_gs_material_grid(host, present, by_material)
                 self._table_cache[key] = gs_host
         return gs_host

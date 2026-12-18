@@ -33,17 +33,33 @@ SEEDS = tuple(20261210 + 104729 * k for k in range(16))
 HISTORIES = 2_000_000
 
 
-def _version_two_planar(eta: float, theta2: float) -> bool:
-    """Historical construction switch, a test instrument only."""
+def _version_two_planar(eta: float, theta2: float, spin: object = None) -> bool:
+    """Historical construction switch, a test instrument only (spin-free law only)."""
+    assert spin is None
     lam = max(0.5 * theta2 / gs.first_transport_moment(eta), gs._SERIES_MIN_LAMBDA)
     return math.exp(-lam * float(gs.cached_moments(eta)[-1])) - math.exp(-lam) > gs._SERIES_CUTOFF
 
 
-def _version_two_tail(eta: float, theta2: float, n_u: int = 512) -> float:
+def _version_two_tail(eta: float, theta2: float, n_u: int = 512, spin: object = None) -> float:
     """Historical atom on legacy nodes, preserving the original VHEE tail."""
+    assert spin is None
     if not _version_two_planar(eta, theta2):
         return 0.0
     return gs._planar_table_and_tail(eta, 0.5 * theta2 / gs.first_transport_moment(eta), n_u)[1]
+
+
+class _SpinFreeTabulated(TabulatedCrossSections):
+    """The tabulated source on the screened-Rutherford shape it had on 2026-12-10.
+
+    The measured change is the construction's (version 2 to 3) on that law; the
+    spin-factor shape (2026-12-18) is a separate change, measured in
+    docs/decisions.md ("Spin factor in the tabulated GS shape"). Both arms here
+    therefore keep the spin-free law, as when the amount was recorded.
+    """
+
+    def elastic_spin_factor(self, material: int) -> None:  # type: ignore[override]
+        del material
+        return None
 
 
 def test_clinical_tables_move_the_prebone_dose_by_the_measured_amount(tmp_path: Path) -> None:
@@ -83,7 +99,7 @@ def test_clinical_tables_move_the_prebone_dose_by_the_measured_amount(tmp_path: 
             if mode == "version_two":
                 patch.setattr(gs, "uses_planar_construction", _version_two_planar)
                 patch.setattr(gs, "gs_widest_bin_tail", _version_two_tail)
-            xs = TabulatedCrossSections(data, geometry_densities=grid.max_density_by_material())
+            xs = _SpinFreeTabulated(data, geometry_densities=grid.max_density_by_material())
             engine = WarpEngine(grid=grid, cross_sections=xs, device="cuda:0")
             samples = []
             for seed in SEEDS:

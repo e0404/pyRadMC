@@ -75,8 +75,10 @@ class TestFirstMomentAnchoring:
         """
         import pyradmc.data.goudsmit_saunderson as gs
 
-        monkeypatch.setattr(gs, "uses_planar_construction", lambda eta, theta2: False)
-        monkeypatch.setattr(gs, "_gs_raw_cosines", lambda eta, theta2, n_mu: np.ones(512))
+        monkeypatch.setattr(gs, "uses_planar_construction", lambda eta, theta2, spin=None: False)
+        monkeypatch.setattr(
+            gs, "_gs_raw_cosines", lambda eta, theta2, n_mu, spin=None: np.ones(512)
+        )
         monkeypatch.setattr(gs, "_node_cache", {})
         monkeypatch.setattr(gs, "_legacy_tail_cache", {})
         row = gs.gs_node_row(1e-5, 1e-12)
