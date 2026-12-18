@@ -32,7 +32,7 @@ if sys.argv[2] == 'uncached':
         return gs.gs_node_row(
             math.exp(i / _GS_BINS_PER_LOG), math.exp(j / _GS_BINS_PER_LOG), n_u=_GS_TABLE_NODES
         )
-    gs.gs_grid_nodes = lambda i, j: (row(i, j), row(i+1, j), row(i, j+1), row(i+1, j+1))
+    gs.gs_grid_nodes = lambda i, j, law=None: (row(i, j), row(i+1, j), row(i, j+1), row(i+1, j+1))
 elif sys.argv[2] == 'read':
     def refuse(*args: object, **kwargs: object) -> None:
         raise AssertionError('a warm reference dose must not rebuild any node')

@@ -5549,3 +5549,136 @@ the fix ran; 1.10 at 1 MeV failed it). `tests/validation/test_ranges_and_pdd.py:
 test_epics_electron_r50_matches_egs4_broad_beam`: the R50 gate through the compiled
 tables at 3, 5, 8 and 10 MeV, same 4 % tolerance as the analytic gate; before the fix
 3 and 5 MeV failed (-5.3 %, -4.5 %).
+
+## Spin factor in the tabulated GS shape, 2026-12-18
+
+**Finding.** EEDL's elastic angular distribution (MF=26/MT=525) is screened
+Rutherford with Moliere's eta times the McKinley-Feshbach spin factor
+`R = 1 - beta^2 s^2 + pi alpha Z beta s (1 - s)`, `s = sin(theta/2)`. At its 10 and
+21.25 MeV nodes, normalized at 0.5 degrees, EEDL over screened Rutherford against `R`:
+
+| O, 10 MeV | 2 deg | 10 | 20 | 45 | 90 | 150 |
+|---|---|---|---|---|---|---|
+| EEDL / SR | 1.002 | 1.014 | 0.997 | 0.900 | 0.543 | 0.073 |
+| `R` | 1.002 | 1.006 | 0.995 | 0.896 | 0.538 | 0.072 |
+
+For H, C and O the factor holds within 0.8 % to 90 degrees and 3.8 % at 150, and the
+moment on the tabulated range within 0.16 %. It does not hold at Ca (EEDL 3-5 % above
+at 45-90 degrees) nor at W. Spin removes large angles only, and lowers the nuclear
+transport moment to 0.93-0.95 of screened Rutherford's, which is what the compiled
+scattering power carries.
+
+The GS tables kept the spin-free screened-Rutherford shape and were scaled to that
+lower moment. That shrinks the whole distribution, core included. Thin foils show it
+(Ross et al. 2008, Med. Phys. 35, 4121; foil-only theta_1/e, reference loop, against
+the measurement): the tabulated arm was 2.6 to 3.0 % narrower than the analytic arm,
+whose screened-Rutherford shape goes with its own moment.
+
+**Change.** On the tabulated source the single-scattering law behind the GS tables is
+screened Rutherford times the spin factor, and the moment stays the compiled
+scattering power: `Lambda = <theta^2> / (2 G_1(law))`, so the first moment is exact as
+before and the law sets only the shape. `CrossSectionSource.elastic_spin_factor`
+returns the law (`None` on the interface, so the analytic set is untouched).
+
+- *Compound law.* Nuclei scatter with `R` at strength `n Z^2`; atomic electrons stay
+  spin-free at `n Z`, as the soft electron moment in the compiled power is. The
+  mixture is exactly one factor with `a = f beta^2`, `b = pi alpha f Zbar beta`,
+  `f = sum n Z^2 / sum n Z (Z + 1)`, `Zbar = sum n Z^3 / sum n Z^2`. `beta` at a grid
+  node is the material's energy at that node's eta (Moliere's map, inverted).
+- *Moments.* `G_1` and the normalization in closed form, `G_l` to order 1024 by
+  quadrature in `ln(1 - mu + 2 eta)`; both pinned against independent quadrature
+  (`tests/unit/test_gs_spin_factor.py`).
+- *Nodes.* The three existing constructions take the law. The Legendre series uses its
+  moments; legacy composition draws single scatters by thinning with `R / R_max`;
+  the planar (Hankel) construction adds the transform of `R - 1` on the disk in closed
+  form (Bessel integrals, relative error below eta) and, past 180 degrees, `R` held at
+  `1 - a`. Without that continuation the jump of the density at the disk's edge rang
+  through the transform and the planar first moment was 1.5e-4 off at Lambda 5000;
+  with it, the spin-law planar nodes are as accurate as the spin-free ones (planar
+  boundary quantiles within the existing 0.5 %, bin means within 1e-3 of the converged
+  series).
+- *Per-material grids.* `beta` and `Zbar` make the shape depend on the material, not
+  on eta alone. One canonical (water) law for every material was measured: theta_1/e
+  of a single step off by 0.40 % for cortical bone and 0.58 % for Be, above the 0.3 %
+  allowed for an unnamed approximation, so each composition gets its own grid.
+  `beta = 1` was also measured: the moment 3.6 % off at 0.3 MeV. The reference sampler
+  keys rows by material; Warp stacks one block of eta columns per law into the one
+  uploaded grid, with one node of margin on either side of each block, and uploads
+  `log_eta` with each material's row shifted by whole nodes into its block
+  (`build_gs_material_grid`). The kernel and the `Tables` field list are unchanged.
+- *Cache.* A law grid is keyed on the screened-Rutherford identity plus a spin
+  construction version (1) and the law's composition, one file per law. The
+  screened-Rutherford key is unchanged and its file is reused. The compiled table
+  format (version 4) does not change: nothing compiled moved.
+
+**Cost.** Cold builds, 20 MeV window, 16 workers: water 82 s (the spin-free grid
+37 s), water with cortical bone and lung 254 s (spin-free, one shared window, 36 s);
+22 MB of float64 rows per law on disk, the device copy half that. A planar spin node
+costs about three times a spin-free one (the closed-form correction, with ``q - P_1``
+summed as a series, in Bessel and Struve functions or asymptotically, and by
+quadrature only for 8 < q < 40). Warm runs load each law's file as before. The fast
+tier on a cold cache pays one build per composition it transports. Warm CUDA wall
+time (RTX A6000, 3.2e7 histories, new and old interleaved over three rounds, ratio of
+the medians): 12 MeV electron field on 2.5 mm water 0.996; 6 MV photons on the perf
+tier's CT thorax 0.995; the same field on the analytic set, whose code did not change,
+1.006 (noise; one round of each of these two was disturbed by another GPU user and is
+discarded by the median); water, cortical-bone and lung slabs 1.027 (three GS blocks
+read in place of one).
+
+**Effect, foils** (theta_1/e foil only, against Ross's measurement; reference loop,
+1e6 histories at the default fraction, 2e5 at 0.02; "before" is the EEDL moment on
+the spin-free shape, the shipped tabulated arm until now):
+
+| | Be 13 MeV | Be 20 | C 13 | C 20 |
+|---|---|---|---|---|
+| tabulated, before | -6.1 % | -4.2 % | -10.0 % | -8.4 % |
+| tabulated, after | -3.5 % | -1.9 % | -7.5 % | -6.2 % |
+| analytic | -3.1 % | -1.6 % | -7.2 % | -6.0 % |
+| tabulated before / after / analytic, f = 0.02 | -5.1 / -2.9 / -2.5 | -3.9 / -1.6 / -1.4 | -9.2 / -6.9 / -6.7 | -8.2 / -5.6 / -5.4 |
+| EGSnrc (Ross) | -0.3 % | +0.7 % | -4.3 % | -3.1 % |
+
+The tabulated core now sits 0.2 to 0.4 % inside the analytic one (statistical sigma
+about 0.2 %), the residual being EEDL's moment against the spin factor's own. Both
+arms remain about 3 % narrower than EGSnrc on these foils; that is not the shape and
+is not addressed here.
+
+**Effect, clinical pencil against TOPAS** (Warp CUDA, 3e7 histories, default
+fraction; R50 shift in mm, then the ratio to TOPAS in four depth windows: first cm,
+before R80, R80 to R50, R50 to R50 + 5 mm):
+
+| | 6 MeV big voxel | 6 MeV 2.5 mm cell | 15 MeV big voxel | 15 MeV 2.5 mm cell |
+|---|---|---|---|---|
+| before | +0.17; 1.004 / 0.987 / 1.007 / 1.025 | -0.08; 1.009 / 0.992 / 0.989 / 0.981 | +0.76; 1.002 / 0.985 / 1.015 / 1.054 | +0.39; 1.004 / 0.986 / 1.010 / 1.042 |
+| after | +0.04; 1.003 / 0.996 / 1.000 / 1.000 | -0.17; 1.009 / 1.003 / 0.984 / 0.956 | +0.53; 1.001 / 0.990 / 1.012 / 1.038 | +0.37; 1.001 / 0.994 / 1.011 / 1.029 |
+| analytic power, big voxel (2026-12-17) | -0.11 | - | +0.24 | - |
+
+On the big voxel every window moved toward TOPAS. The 6 MeV 2.5 mm cell's falloff tail
+moved away (0.981 to 0.956): that configuration carries the open voxel-lattice
+residual of the default fraction ("Voxel-lattice artefacts under coarse transport
+voxels"), which the wider core now exposes rather than offsets.
+
+**Pinned.** `tests/unit/test_gs_spin_factor.py` (moments, compound law, planar
+correction, every node construction against the spin law's own oracle);
+`tests/unit/test_gs_material_grid.py` (law grids, cache identity, the stacked grid's
+shifted lookup, float32 edges); `tests/integration/test_gs_material_grid_warp.py` (the
+engine's wiring); `tests/unit/test_gs_tabulated_core.py` (tabulated against analytic
+median deflection, band 0.6 % declared before the fix, which read 0.970; and the ratio
+against the exact GS series within 0.25 %); `tests/validation/test_gs_spin_eedl.py`
+(EEDL against the factor); `tests/validation/test_gs_tabulated_core_eedl.py` (compiled
+EEDL water, 10 and 20 MeV, within 1 % of the analytic core; before the change 0.968 to
+0.972, after 0.993 to 0.997).
+
+**Band widened for wide cores (maintainer decision 2026-12-18).** The declared 0.6 %
+band of `test_tabulated_core_matches_the_analytic_core` failed at 6 MeV over 1.5 cm
+(0.9922). That core is 24 degrees wide (median deflection) and the spin factor acts on
+it directly: the exact GS series at equal collision count gives 0.9933, so the band's
+premise (spin acts on large angles only) does not hold there. The band is 1 % for
+cores whose median deflection exceeds 20 degrees and stays 0.6 % below; set after the
+reading, not before it.
+
+Also open, not addressed: both arms remain about 3 % narrower than EGSnrc on the
+Ross foils. One candidate, not quantified: the soft electron-electron part of the
+scattering power is the Moller moment below the cut, but its shape in the GS law is
+the full screened-Rutherford one at strength `n Z`, which may undercount collisions.
+A cold GS cache (a fresh CI runner) now builds one grid per transported composition
+on the tabulated set.
