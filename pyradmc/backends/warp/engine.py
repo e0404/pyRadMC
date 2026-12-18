@@ -104,7 +104,11 @@ from pyradmc.scoring.dij import (
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.electron import default_step_energy_fraction
+from pyradmc.transport.electron import (
+    MATCHING_VOXEL_TOLERANCE,
+    check_matching_voxel_tolerance,
+    default_step_energy_fraction,
+)
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
 __all__ = ["DeviceDijResult", "WarpEngine"]
@@ -1494,6 +1498,7 @@ class WarpEngine:
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
         devices: Sequence[str] | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
@@ -1512,6 +1517,7 @@ class WarpEngine:
             step_energy_fraction=step_energy_fraction,
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
@@ -1675,6 +1681,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -1719,6 +1726,13 @@ class WarpEngine:
         ``"gaussian"`` hinge survives as the paired-comparison test
         instrument. ``step_energy_fraction=None`` resolves to the selected
         model's validated fraction.
+
+        ``matching_voxel_tolerance`` decides, as in the reference loop, when an
+        electron's hinge chord crosses a face uncut: into a voxel of the same
+        material whose density is within that fraction of the substep's
+        (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`, default 0,
+        identical voxels only; negative matches nothing, the rule before
+        2026-12-18). It travels to the electron kernel as one ``float`` argument.
 
         ``physics`` selects the physics model per process exactly as on the
         reference engine: ``"auto"`` (default, the certified path) or a
@@ -1774,6 +1788,8 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        matching_tolerance = float(matching_voxel_tolerance)
         # ``primary_kind`` decides the kind only for the in-kernel mono beams; every
         # other route takes it per record, where an unset kind is a photon.
         kinds = run_primary_kinds(source, primary_kind if in_kernel else "photon")
@@ -1806,6 +1822,7 @@ class WarpEngine:
                 scoring_mode=scoring_mode,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
                 msc_model=msc_model,
                 progress=progress,
                 concurrent_batches=concurrent_batches,
@@ -1952,6 +1969,7 @@ class WarpEngine:
                 ecut=ecut,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution=deposit_resolution,
+                matching_tolerance=matching_tolerance,
                 msc_model_gs=msc_model_gs,
                 transport_electrons=transport_electrons,
                 dose_to_water=dose_to_water,
@@ -2014,6 +2032,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2042,6 +2061,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2072,6 +2092,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2103,6 +2124,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2133,6 +2155,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2162,6 +2185,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2198,6 +2222,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -2281,7 +2306,14 @@ class WarpEngine:
             n_batches=n_batches,
             scoring_mode=scoring_mode,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching_voxel_tolerance=matching_voxel_tolerance,
             ),
         )
 
@@ -2301,6 +2333,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
@@ -2469,6 +2502,7 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             msc_model=msc_model,
             devices=devices,
             concurrent_batches=concurrent_batches,
@@ -2520,6 +2554,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
@@ -2615,6 +2650,7 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             msc_model=msc_model,
             devices=devices,
             concurrent_batches=concurrent_batches,
@@ -2686,6 +2722,7 @@ class WarpEngine:
         scoring_mode: str,
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
+        matching_voxel_tolerance: float,
         msc_model: str,
         devices: Sequence[str] | None,
         concurrent_batches: int,
@@ -2727,6 +2764,8 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        matching_tolerance = float(matching_voxel_tolerance)
         # A beamlet source declares its kinds (undeclared: photons). The tables are
         # built to the run's energy ceiling, as in run().
         kinds = run_primary_kinds(source, "photon")
@@ -2756,6 +2795,7 @@ class WarpEngine:
                 scoring_mode=scoring_mode,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
                 msc_model=msc_model,
                 devices=devices,
                 concurrent_batches=concurrent_batches,
@@ -2871,6 +2911,7 @@ class WarpEngine:
             deposit_resolution_cm,
             resolved,
             devices=device_list,
+            matching_voxel_tolerance=matching_voxel_tolerance,
         )
 
         emitter = ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet)
@@ -2884,6 +2925,7 @@ class WarpEngine:
             ecut=ecut,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution=deposit_resolution,
+            matching_tolerance=matching_tolerance,
             msc_model_gs=msc_model_gs,
             physics=resolved,
             table_energy=table_energy,
@@ -2994,6 +3036,7 @@ class WarpEngine:
         ecut: float,
         step_energy_fraction: float,
         deposit_resolution: float,
+        matching_tolerance: float,
         msc_model_gs: int,
         physics: ResolvedPhysics,
         table_energy: float,
@@ -3142,6 +3185,7 @@ class WarpEngine:
             ecut=ecut,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution=deposit_resolution,
+            matching_tolerance=matching_tolerance,
             msc_model_gs=msc_model_gs,
             transport_electrons=transport_electrons,
             dose_to_water=dose_to_water,
@@ -3490,6 +3534,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3536,6 +3581,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -3574,6 +3620,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -3612,6 +3659,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -3649,6 +3697,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -3684,6 +3733,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3942,6 +3992,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3975,6 +4026,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -4074,6 +4126,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4118,6 +4171,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4149,6 +4203,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4224,6 +4279,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4256,6 +4312,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4346,6 +4403,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4377,6 +4435,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4440,6 +4499,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4470,6 +4530,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4518,6 +4579,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4548,6 +4610,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4634,6 +4697,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4672,6 +4736,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4737,6 +4802,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -4809,6 +4875,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4895,6 +4962,7 @@ class WarpEngine:
                     ecut,
                     step_energy_fraction,
                     deposit_resolution,
+                    matching_tolerance,
                     msc_model_gs,
                     dose_to_water,
                 ],
@@ -5099,6 +5167,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -5157,6 +5226,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -5211,6 +5281,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -5292,6 +5363,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -5330,6 +5402,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -5397,6 +5470,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -5434,6 +5508,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -5493,6 +5568,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -5529,6 +5605,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -5619,6 +5696,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
