@@ -707,9 +707,13 @@ These outlive the work that produced them. Each is a live constraint, not histor
     one is the maintainer's decision, from the noisy-density scan in the record (at
     0 a CT-like noisy grid gets the old residual back, since no face matches).
   - A negative tolerance is the old rule bit for bit, a test instrument only.
-  - Open: the CUDA default path runs 1.8 to 2.2 times slower; the electron kernel
-    went from 231 registers to 255 and spills (docs/decisions.md). Not mergeable
-    until that is resolved.
+  - Open: on CUDA the field-free path runs 1.3 to 1.4 times slower and a run in a
+    field 2.2 to 2.4 times (docs/decisions.md, performance). The field code is
+    compiled only into a kernel of its own, selected for a nonzero field; the
+    field-free kernel's remaining cost is the deposit split at crossed faces. The
+    kernel's register allocation is sensitive to the loop's shape: measure any
+    restructuring, several were slower. Not mergeable until the maintainer accepts
+    the cost or it is resolved.
   - Any change to the rule needs the Fano gates (`test_fano_magnetic.py`, including
     the case at the edge of a nonzero tolerance), `test_fano_vhee.py`, the
     interface-spike and air-gap checks, and the lattice test

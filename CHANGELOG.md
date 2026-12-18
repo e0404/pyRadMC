@@ -421,7 +421,12 @@ where no two neighbours match is unchanged bit for bit.
   cost of charging a continued chord at a density up to that fraction off, which
   the maintainer chooses from the scan in docs/decisions.md ("Chords across matching
   voxels"). Fano at a density step just inside and outside a tolerance of 0.05: gap
-  over wall within 0.0011. CUDA default path, this change over the code before it (interleaved, two clean rounds): 2.10 (6 MeV electrons, 2.5 mm), 2.21 (15 MeV), 1.98 (6 MeV photons) and 1.81 (200 MeV electrons) times the run time; the electron kernel now spills registers. Not yet acceptable, open (docs/decisions.md). Pinned in
+  over wall within 0.0011. CUDA, this change over the code before it
+  (interleaved, two rounds): 1.29 to 1.31 (6 MeV electrons, 2.5 mm), 1.37 to 1.38
+  (15 MeV), 1.31 (6 MeV photons) and 1.35 (200 MeV electrons) times the run time
+  without a field, 2.21 to 2.43 in a 1.5 T field; the field code is now compiled only
+  into a kernel of its own, which a nonzero field selects. Not yet acceptable, open
+  (docs/decisions.md). Pinned in
   `tests/unit/test_matching_voxels.py`, `tests/integration/test_matching_voxel_lattice.py`
   (the lattice residual on both loops, Warp against the reference, and the rule's
   identity without a matching neighbour) and

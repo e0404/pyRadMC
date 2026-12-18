@@ -5910,29 +5910,66 @@ maintainer):
   0.99427, 0.99993, 0.99693; recorded 0.9975 +- 0.0006 before). The other VHEE and
   magnetic Fano gates pass, including the new case at the edge of a tolerance.
 
-**Performance: open, and the change is not ready to merge on it.** CUDA default path,
-this branch over 860d650, interleaved, a warm-up and the minimum of two timed runs per
-case, no other process on the GPU (round 1 discarded: another process was on it).
-10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons, 6 MeV photons, 3e7
-histories) and a 3 x 3 cm 200 MeV electron field (3e6):
+**Performance: reduced, still open.** CUDA, this branch over vhee-integration 0628491,
+interleaved, a warm-up and the minimum of two timed runs per case, nothing else on the
+GPU, RTX 4070, 2026-12-18. 10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons,
+6 MeV photons, 3e7 histories), a 3 x 3 cm 200 MeV electron field (3e6), and the two
+electron fields again in a uniform 1.5 T field; two rounds:
 
-| | 6 MeV e- | 15 MeV e- | 6 MeV photons | 200 MeV e- |
-|---|---|---|---|---|
-| before (s) | 0.578 / 0.574 | 1.304 / 1.301 | 0.332 / 0.330 | 0.860 / 0.859 |
-| after (s) | 1.214 / 1.211 | 2.887 / 2.876 | 0.657 / 0.657 | 1.554 / 1.553 |
-| ratio | 2.10 / 2.11 | 2.21 / 2.21 | 1.98 / 1.99 | 1.81 / 1.81 |
+| | 6 MeV e- | 15 MeV e- | 6 MeV photons | 200 MeV e- | 6 MeV e-, 1.5 T | 15 MeV e-, 1.5 T |
+|---|---|---|---|---|---|---|
+| before (s) | 0.571 / 0.581 | 1.288 / 1.293 | 0.328 / 0.331 | 0.852 / 0.859 | 0.747 / 0.737 | 1.636 / 1.637 |
+| after (s) | 0.751 / 0.748 | 1.767 / 1.779 | 0.428 / 0.434 | 1.153 / 1.158 | 1.652 / 1.657 | 3.978 / 3.976 |
+| ratio | 1.31 / 1.29 | 1.37 / 1.38 | 1.31 / 1.31 | 1.35 / 1.35 | 2.21 / 2.25 | 2.43 / 2.43 |
+| tolerance -1 | 1.06 / 1.06 | 1.09 / 1.09 | 1.07 / 1.05 | 1.07 / 1.06 | | |
 
-Where it goes (6 MeV electrons / photons): with the rule switched off (tolerance -1)
-the new kernel already takes 1.49 / 1.51 times the old: that is code, not work. The
-electron kernel used 231 registers and no local memory; it now uses 255 and spills
-296 bytes. Removing any one new site in a scratch copy cuts the spill: the emission
-probe's walk to 208 bytes, the field's first-chord walk to 144, the two deposit walks
-to 80. The rule itself (tolerance 0 over -1) adds 1.40 / 1.30: the extra pieces a
-crossing chord files, each an atomic on the dose grid and the ledger. A scratch
-prototype that files the pieces during the cut's own walk, so a chord is walked once
-(the share of a piece is the uncut chord's loss per length, the last piece the
-remainder), spills 104 bytes and runs at 1.70 / 1.59 times the old; it was not taken
-into the branch (both loops would change, and it does not close the gap). What would:
-a kernel without the field's first-chord code when the run has no field, and the probe
-sharing the second chord's walk; both are kernel-structure decisions for the
-maintainer (AGENTS.md section 8 on kernel size).
+(The first form of the change, before the measures below, ran at 2.10, 2.21, 1.98 and
+1.81 field-free.) Registers per thread and local (spilled) bytes of the electron
+kernel, thin-target / screened Bethe-Heitler, read from the loaded CUDA functions:
+
+| kernel | field-free run | run in a field |
+|---|---|---|
+| before (one kernel for both) | 231, 0 / 233, 0 | 231, 0 / 233, 0 |
+| first form of the change | 255, 296 / 255, 208 | the same kernel |
+| now | 226, 0 / 210, 0 | 255, 264 / 255, 344 |
+| before, field code compiled out (reference point) | 128, 0 / 150, 0 | |
+
+What was done, none of it changing what a run computes:
+
+- The field code is compiled only into a kernel of its own (``make_electron_kernel``
+  ``field=True``), which the engine selects for a field that is nonzero somewhere. A
+  field-free run, and one in an all-zero field, take a kernel with none of it. Alone,
+  this takes the field-free kernel from 255 registers and 296 spilled bytes to 218 and
+  none.
+- The chord deposit's split is one call of the deposit in one loop, not three calls:
+  the deposit is inlined at each call site.
+- In the field-free kernel the second chord's cut is computed once, before the
+  emission, and the emission's probe takes it: without a field the probe's chord is
+  the second chord (same start, direction, length and face limit; an emission changes
+  none of them) and the cut is a pure function. The field kernel keeps the order of the
+  reference loop, which computes both.
+
+Where the rest goes (6 MeV electrons, field-free; scratch variants of the kernel, not
+physical except the first): with the rule off (tolerance -1) the kernel is at 1.06, so
+the code itself now costs little; the rule's work is the rest. Filing a walked chord
+whole instead of split, with its walk still done, runs at 1.11 (0.641 s); with the
+split's deposit executed once per chord but still inside the loop, at 1.26 (0.722 s);
+the split as it is, at 1.31 (0.75 s). So the split costs about a fifth of the run time:
+roughly a third of that is the second walk of the chord's faces, two thirds the deposit
+sitting inside a loop whose trip count differs between the threads of a warp (a walked
+chord is about 30 % of second chords at 6 MeV on 2.5 mm). Without the split, the walks
+of the cut alone cost nothing measurable (0.579 s).
+
+Tried and not taken, each slower than the above (6 MeV electrons): a kernel compiled
+without the deposit resolution's piece loop (0.82 s; 232 registers); the first piece
+filed outside the loop and the rest in it (0.93 s; 242 registers); the cut's walk
+handing its second face to the deposit, so a chord that crossed one face is not walked
+twice (0.96 s; 255 registers, 8 bytes spilled); a register cap by ``__launch_bounds__``
+(128 registers: 1.11 s, 376 bytes spilled). The compiler's allocation for this kernel
+is sensitive to the shape of the loop, more than to the work in it.
+
+Open: 1.3 to 1.4 times the run time without a field, above the 1.1 asked for, and 2.2
+to 2.4 in a field, where the kernel holds both the field's walks and the split and
+spills. The field-free cost is the dose split at every face a chord crosses into a
+matching voxel, which is what keeps that voxel's loss in it; what is left to try is a
+change in how that split is filed, for the maintainer.
