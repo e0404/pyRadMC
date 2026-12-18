@@ -5549,3 +5549,257 @@ the fix ran; 1.10 at 1 MeV failed it). `tests/validation/test_ranges_and_pdd.py:
 test_epics_electron_r50_matches_egs4_broad_beam`: the R50 gate through the compiled
 tables at 3, 5, 8 and 10 MeV, same 4 % tolerance as the analytic gate; before the fix
 3 and 5 MeV failed (-5.3 %, -4.5 %).
+
+## Chords across matching voxels, 2026-12-18
+
+**Decision (maintainer, 2026-12-18): option 4 of "Cut-chord residual at clinical
+energies", generalised.** A hinge chord is not cut at a voxel face when the voxel on
+the other side matches the substep's medium: the same material index, and a density
+within a relative tolerance `matching_voxel_tolerance` (default 0, exact identity).
+Beamlets and sources are untouched, the step fraction stays 0.2, and where the
+neighbour does not match the second-leg rule stands as it was (it closed the Fano
+test at air contrast and the interface spike). The default tolerance above 0 is the
+maintainer's to choose; the scan below is what to choose it from.
+
+**Scheme.** Both loops, statement for statement.
+
+- `pyradmc.geometry.grid` (compiled for Warp): `voxels_match` compares a voxel's
+  material and density against `(rho, mat)` with the relative tolerance;
+  `chord_voxel_step` steps a voxel index across the face a chord leaves by and
+  returns the distance to the next face along the chord, from the chord's start (so
+  no error accumulates along it); `chord_face_cut` returns where a chord is cut,
+  with the face's axis, and the distance to the first face. A chord that reaches
+  its first face walks on into every voxel that matches, and is cut at the first
+  face whose next voxel does not match, or that leaves the grid. Edges and corners
+  are crossed only through matching voxels: every voxel entered is checked.
+- What stays as before: a face-limited chord ending within a nudge short of its face
+  is stretched onto it and cut, matching or not (the substep was capped there). A
+  chord walked on that ends within a nudge past the last face it crossed is cut on
+  that face instead, so a float32 end point cannot round back onto the face and stall
+  the particle; the path given up is below the nudge and the next substep charges
+  it in the matching voxel. The air region of an air gap keeps its surface as the
+  face, and exterior long steps have no face; the rule is between grid voxels only.
+- Matching is against the substep's medium, not the previous voxel's: a chord never
+  drifts across a gradient of small steps.
+- The substep cap at the next face along the start direction is unchanged, as is the
+  nudge. Under a field the same rule replaces the first chord's field cut: a bent
+  first chord continues into a matching voxel, and the hinge may then sit there. It
+  is clean: the chord's turn, path and loss are the chord's own, and nothing in the
+  first chord's handling depended on the hinge being in the start voxel.
+- Deposit: a chord that crossed faces is filed piece by piece
+  (`transport.electron.deposit_chord`, kernel `_deposit_chord`). Each piece between
+  two faces takes the chord's loss in proportion to its length, the last piece the
+  remainder, and each piece goes through the usual `deposit_spread` (its midpoint, or
+  its `deposit_resolution_cm` pieces). No energy moves across a face whatever the
+  resolution. A chord that crossed no face is one `deposit_spread`, as before.
+- The carried flight and the walked emission: an uncut chord is walked in full and
+  spends its flight and its emission on its full length; the emission probe computes
+  the cut with the same `chord_face_cut`. A pending event that fires lands where the
+  chord ended, in a matching voxel.
+- A negative tolerance matches nothing, which is the rule before, bit for bit
+  (checked on 2000 random chords and on whole runs on a checkerboard of densities,
+  both loops). The option is plumbed like the other transport options (`run`,
+  `run_dij`, `run_dij_device`, provenance `matching_voxel_tolerance`).
+
+**Named approximations.** A chord walked into a matching voxel is charged at the
+substep's start medium; at tolerance 0 that is the voxel's own, so there is no
+approximation in a homogeneous region. At a tolerance above 0 the loss and
+deflection in the neighbour are off by up to the tolerance. Under a non-uniform
+(nearest-cell) field map a continued chord keeps the field sampled at the substep's
+start; that extends the existing "field sampled once per substep" approximation by at
+most one chord.
+
+**Lattice residual at tolerance 0** (Warp CUDA, EPICS tables, 3e7 histories per arm,
+water 40 x 40 cm lateral, energy within r < 19.5 cm per 1 mm,
+`deposit_resolution_cm=0.05`; truth: one 13.3 cm voxel around the axis, same code).
+Before is 860d650, after the change; the same seeds per configuration. Windows on the
+truth's R80 and R50; ratios to the truth, R shifts in mm, statistical sigma about
+0.001 in the ratios and 0.002 to 0.013 mm in the shifts.
+
+| | 0 to 1 cm | pre-R80 | R80 to R50 | R50 + 5 mm | dR80 | dR50 |
+|---|---|---|---|---|---|---|
+| 6 MeV, 2.5 mm, corner, before | 1.021 | 1.004 | 0.959 | 0.918 | -0.53 | -0.39 |
+| after | 1.000 | 1.002 | 1.002 | 0.997 | -0.04 | -0.01 |
+| 6 MeV, 2.5 mm, centre, before | 1.003 | 1.007 | 0.990 | 0.965 | -0.21 | -0.17 |
+| after | 1.000 | 1.002 | 1.002 | 0.996 | -0.03 | -0.02 |
+| 6 MeV, 2.5 mm, cell, before | 1.006 | 1.006 | 0.985 | 0.958 | -0.26 | -0.21 |
+| after | 1.000 | 1.002 | 1.002 | 0.997 | -0.03 | -0.02 |
+| 6 MeV, 5 mm, corner, before | 1.033 | 1.001 | 0.939 | 0.896 | -0.72 | -0.52 |
+| after | 1.000 | 1.001 | 1.002 | 0.999 | -0.00 | +0.00 |
+| 6 MeV, 5 mm, centre, before | 1.003 | 1.003 | 0.994 | 0.981 | -0.12 | -0.09 |
+| after | 1.000 | 1.001 | 1.002 | 0.998 | -0.01 | -0.00 |
+| 6 MeV, 5 mm, cell, before | 1.007 | 1.004 | 0.984 | 0.967 | -0.22 | -0.16 |
+| after | 1.000 | 1.001 | 1.002 | 0.999 | -0.00 | +0.00 |
+| 15 MeV, 2.5 mm, corner, before | 1.004 | 1.001 | 0.992 | 0.978 | -0.52 | -0.28 |
+| after | 1.001 | 1.002 | 1.006 | 1.007 | +0.00 | +0.03 |
+| 15 MeV, 2.5 mm, centre, before | 1.001 | 1.004 | 1.001 | 0.991 | -0.24 | -0.14 |
+| after | 1.001 | 1.002 | 1.006 | 1.007 | -0.01 | +0.03 |
+| 15 MeV, 2.5 mm, cell, before | 1.001 | 1.004 | 0.999 | 0.989 | -0.30 | -0.16 |
+| after | 1.001 | 1.002 | 1.005 | 1.007 | -0.01 | +0.03 |
+| 15 MeV, 5 mm, corner, before | 1.005 | 0.999 | 0.983 | 0.963 | -0.90 | -0.50 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+| 15 MeV, 5 mm, centre, before | 1.001 | 1.004 | 0.998 | 0.988 | -0.32 | -0.22 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+| 15 MeV, 5 mm, cell, before | 1.001 | 1.003 | 0.996 | 0.985 | -0.43 | -0.26 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+
+The beam position no longer matters: corner, centre and cell agree to 0.001 after.
+What is left is common to all three and is step-size convergence, not the lattice:
+the face still caps the substep, so a lattice run takes shorter substeps than the big
+voxel. The big voxel at step fraction 0.02 against 0.2 reads 0.999 / 1.002 / 1.003 /
+0.997 in the four windows at 6 MeV and 1.002 / 1.003 / 1.006 / 1.009 at 15 MeV, the
+lattice's residual in sign and size.
+
+**Noisy-density water, tolerance scan.** Water, 2.5 mm voxels, 10 x 10 cm lateral,
+per-voxel density `1 + s N(0, 1)` (fixed seed, clipped at 4 sigma), s = 1 % and 3 %.
+Two beams: a 2 x 2 cm parallel field with its edges on faces, and a zero-width pencil
+on a voxel corner; dose on the transport grid; Warp CUDA, EPICS tables, 3e7 histories
+per arm (truths 6e7). The truth asked for is the same density field at step fraction
+0.02 and tolerance 0. At tolerance 0 almost no face of a noisy field matches, so that
+truth still carries the old rule's lattice bias at the short step: against the same
+field at 0.02 with every voxel matching (tolerance 1), it reads 0.982 / 0.990 in the
+corner pencil's R50 + 5 mm and -0.06 / -0.10 mm in its R50 (6 / 15 MeV), 0.999 in the
+field's falloff. Both truths are given; the second is the better reference for the
+lattice question, the first is the one asked for.
+
+Against the truth asked for (f = 0.02, tolerance 0):
+
+| E, spread | quantity | old rule | 0 | 0.005 | 0.01 | 0.02 | 0.05 |
+|---|---|---|---|---|---|---|---|
+| 6 MeV, 1 % | field R80-R50 | 0.983 | 0.983 | 0.988 | 0.992 | 0.997 | 1.000 |
+| | field dR50 mm | -0.16 | -0.16 | -0.11 | -0.07 | -0.02 | +0.01 |
+| | pencil R50+5mm | 0.931 | 0.931 | 0.944 | 0.994 | 1.013 | 1.021 |
+| | pencil dR50 mm | -0.31 | -0.31 | -0.25 | -0.04 | +0.03 | +0.05 |
+| 6 MeV, 3 % | field R80-R50 | 0.983 | 0.983 | 0.985 | 0.987 | 0.989 | 0.997 |
+| | field dR50 mm | -0.16 | -0.15 | -0.14 | -0.12 | -0.10 | -0.03 |
+| | pencil R50+5mm | 0.934 | 0.934 | 0.939 | 0.944 | 0.985 | 1.007 |
+| | pencil dR50 mm | -0.26 | -0.26 | -0.24 | -0.22 | -0.07 | +0.01 |
+| 15 MeV, 1 % | field R80-R50 | 0.993 | 0.993 | 0.995 | 0.997 | 0.999 | 1.001 |
+| | field dR50 mm | -0.17 | -0.17 | -0.11 | -0.07 | -0.00 | +0.02 |
+| | pencil R50+5mm | 0.976 | 0.976 | 0.983 | 0.992 | 0.999 | 1.007 |
+| | pencil dR50 mm | -0.22 | -0.22 | -0.17 | -0.07 | +0.00 | +0.08 |
+| 15 MeV, 3 % | field R80-R50 | 0.992 | 0.992 | 0.993 | 0.994 | 0.995 | 0.998 |
+| | field dR50 mm | -0.17 | -0.18 | -0.15 | -0.13 | -0.10 | -0.03 |
+| | pencil R50+5mm | 0.975 | 0.975 | 0.977 | 0.979 | 0.987 | 0.996 |
+| | pencil dR50 mm | -0.24 | -0.23 | -0.22 | -0.19 | -0.11 | -0.03 |
+
+Against the all-matching truth (f = 0.02, tolerance 1):
+
+| E, spread | quantity | old rule | 0 | 0.005 | 0.01 | 0.02 | 0.05 |
+|---|---|---|---|---|---|---|---|
+| 6 MeV, 1 % | field R80-R50 | 0.982 | 0.982 | 0.986 | 0.991 | 0.996 | 0.999 |
+| | field dR50 mm | -0.17 | -0.17 | -0.12 | -0.08 | -0.03 | -0.00 |
+| | pencil R50+5mm | 0.914 | 0.914 | 0.927 | 0.976 | 0.994 | 1.002 |
+| | pencil dR50 mm | -0.37 | -0.36 | -0.31 | -0.10 | -0.03 | -0.01 |
+| 6 MeV, 3 % | field R80-R50 | 0.982 | 0.982 | 0.983 | 0.985 | 0.988 | 0.995 |
+| | field dR50 mm | -0.17 | -0.16 | -0.15 | -0.13 | -0.11 | -0.04 |
+| | pencil R50+5mm | 0.918 | 0.918 | 0.923 | 0.927 | 0.967 | 0.989 |
+| | pencil dR50 mm | -0.32 | -0.32 | -0.30 | -0.28 | -0.13 | -0.05 |
+| 15 MeV, 1 % | field R80-R50 | 0.991 | 0.991 | 0.993 | 0.995 | 0.997 | 0.999 |
+| | field dR50 mm | -0.20 | -0.21 | -0.15 | -0.11 | -0.04 | -0.02 |
+| | pencil R50+5mm | 0.966 | 0.966 | 0.972 | 0.982 | 0.989 | 0.996 |
+| | pencil dR50 mm | -0.33 | -0.33 | -0.27 | -0.18 | -0.11 | -0.03 |
+| 15 MeV, 3 % | field R80-R50 | 0.991 | 0.991 | 0.992 | 0.992 | 0.994 | 0.997 |
+| | field dR50 mm | -0.21 | -0.21 | -0.19 | -0.17 | -0.14 | -0.06 |
+| | pencil R50+5mm | 0.966 | 0.967 | 0.968 | 0.971 | 0.978 | 0.987 |
+| | pencil dR50 mm | -0.33 | -0.33 | -0.31 | -0.29 | -0.21 | -0.13 |
+
+Statistical sigma: 0.001 to 0.002 in the ratios, 0.001 to 0.004 mm in the shifts.
+Voxel dose in the field (voxels above half the truth's maximum, against the
+all-matching truth): the mean moves from +0.21 % (old rule and tolerance 0) to
++0.08 / +0.10 % at 0.05 (6 MeV, 1 / 3 %), and stays within 0.04 % at 15 MeV; the rms
+difference beyond the statistics falls from 0.55 % to 0.13 % (6 MeV, 1 %) and from
+0.18 % to 0.01 to 0.03 % (15 MeV); the statistical rms is 0.18 %. At 100 MeV (20 cm
+depth, windows 0 to 2, 2 to 10, 10 to 20 cm) every tolerance, the old rule included,
+is within 0.05 % of either truth in every window and in the voxel mean, and 0.1 % in
+the central falloff region: the lattice does not show there.
+
+Reading. With tolerance 0 a noisy density field gets the old rule back, as it must:
+no face matches. The residual follows the share of faces that match, roughly
+`P(|d rho| <= delta rho)` with `d rho` the difference of two voxels: at 1 % spread a
+tolerance of 0.02 matches about 84 % of faces and leaves 0.4 % (field) and 0.6 %
+(corner pencil) in the falloff at 6 MeV against the all-matching truth; 0.05 matches
+nearly all and leaves 0.1 to 0.2 %. At 3 % spread 0.05 matches about 76 % and leaves 0.5 % (field) and 1 % (pencil)
+at 6 MeV. What a positive tolerance costs is bounded by the Fano case below: a chord
+charged at a density 4 % off for the path it walks past the face moved the cavity dose
+by under 0.1 %.
+
+**Interfaces.**
+- Fano at the edge of a nonzero tolerance (new,
+  `tests/validation/test_fano_magnetic.py::test_a_density_step_near_the_matching_tolerance_keeps_fano`):
+  tolerance 0.05, a 0.2 cm cavity at 0.96 (matching) and 0.94 (not), 1 MeV, 4e7
+  histories, predeclared gate 1 %. Gap over wall 1.0006 / 1.0002 (0.96; 0 / 1.5 T) and
+  1.0011 / 1.0006 (0.94), sigma 0.0009.
+- Interface spike (the measurement of `tests/integration/test_boundary_truncation.py`,
+  reference loop, 3e4 electrons, a five-fold density step): interface voxel over its
+  neighbours 0.985 before, 0.980 after; with a tolerance of 4, which makes the step a
+  matching face, 1.015, still far below the 1.95 the uncapped substep gave: the cap
+  at the face stays.
+- Air gap: `tests/integration/test_air_gap_transport.py::TestWarp::test_matches_the_reference[spot-through-air]`
+  fails at the shipped seed on CPU and CUDA, p = 0.004 against alpha 0.01. It is a
+  flake, not a bias: over 32 seeds `SEED + 104729 k` at the test's statistics the
+  code before fails 1 (k = 19, p = 6e-4) and the code after 2 (k = 0 and 19), median
+  p 0.63 and 0.75; at 8 times the reference histories the shipped seed gives
+  p = 0.04 and the next 0.61; the energy deposited per history agrees, 12.071(31)
+  reference against 12.072(3) Warp (16 runs each), and the depth profiles agree
+  (chi-squared 6.7 on 10). The seed is the maintainer's call (as on 2026-12-16); it
+  is not moved here.
+
+**Fast-tier tests the change moves** (not changed here; each a maintainer call by
+the rules of AGENTS.md section 2.4 and CLAUDE.md):
+- `tests/physics/test_exterior_helix.py::test_pitch_is_preserved_over_long_steps`:
+  the last three substep starts sit 0.209 % off the gyration radius against an
+  `rtol` of 0.2 % (before: at most 0.160 %). They are ordinary substeps near the
+  grid's z face, where the safety is 0, on an orbit whose axis is a voxel edge.
+  Before, the first chord's field cut at those faces shortened the chords and the
+  normal nudge reset the drift; now the chords run their gyration-capped length and
+  the radius drifts by the documented chord error (end point within `s theta^2/24`
+  of the arc, about 1e-4 of the radius per substep here). Long steps are untouched.
+- `tests/integration/test_split_transport.py::TestVarianceReduction`: the
+  high-dose region holds 199 voxels against the precondition `> 200`; the variance
+  ratio the test exists for is 0.679 against its bound 0.85 (0.681 / 0.685 with the
+  threshold at 0.29 / 0.31 of the peak). The region size flaps with the stream, as
+  the test's own comment records.
+- The air-gap reference comparison above.
+
+**Validation-tier gates the change moves** (not changed here; open for the
+maintainer):
+- `tests/validation/test_ranges_and_pdd.py::test_epics_electron_r50_matches_egs4_broad_beam[3.0]`:
+  R50 1.142 +- 0.011 cm against EGS4's 1.097, ratio 1.041 against the 4 % gate (it read
+  1.020(7) after the angular-gap fix of 2026-12-17). The fixture is the extreme
+  lattice: 2 cm lateral voxels and z slabs of 1.5 CSDA ranges over 60, 0.04 cm at
+  3 MeV, every one a face the old rule cut each crossing chord at. The 2 points it
+  gained are the lattice residual this change removes; the analytic-set R50 gate and
+  the other energies (5, 8, 10 MeV) pass.
+- `tests/validation/test_fano_vhee.py::test_photon_free_gap_converges_with_the_substep[50.0-air]`:
+  0.99678 +- 0.00106, inside the 0.75 % gate, but the seed standard error is over the
+  `SEM_LIMIT` of 0.001 the gate requires before it gates (seeds 0.99812, 0.99466,
+  0.99427, 0.99993, 0.99693; recorded 0.9975 +- 0.0006 before). The other VHEE and
+  magnetic Fano gates pass, including the new case at the edge of a tolerance.
+
+**Performance: open, and the change is not ready to merge on it.** CUDA default path,
+this branch over 860d650, interleaved, a warm-up and the minimum of two timed runs per
+case, no other process on the GPU (round 1 discarded: another process was on it).
+10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons, 6 MeV photons, 3e7
+histories) and a 3 x 3 cm 200 MeV electron field (3e6):
+
+| | 6 MeV e- | 15 MeV e- | 6 MeV photons | 200 MeV e- |
+|---|---|---|---|---|
+| before (s) | 0.578 / 0.574 | 1.304 / 1.301 | 0.332 / 0.330 | 0.860 / 0.859 |
+| after (s) | 1.214 / 1.211 | 2.887 / 2.876 | 0.657 / 0.657 | 1.554 / 1.553 |
+| ratio | 2.10 / 2.11 | 2.21 / 2.21 | 1.98 / 1.99 | 1.81 / 1.81 |
+
+Where it goes (6 MeV electrons / photons): with the rule switched off (tolerance -1)
+the new kernel already takes 1.49 / 1.51 times the old: that is code, not work. The
+electron kernel used 231 registers and no local memory; it now uses 255 and spills
+296 bytes. Removing any one new site in a scratch copy cuts the spill: the emission
+probe's walk to 208 bytes, the field's first-chord walk to 144, the two deposit walks
+to 80. The rule itself (tolerance 0 over -1) adds 1.40 / 1.30: the extra pieces a
+crossing chord files, each an atomic on the dose grid and the ledger. A scratch
+prototype that files the pieces during the cut's own walk, so a chord is walked once
+(the share of a piece is the uncut chord's loss per length, the last piece the
+remainder), spills 104 bytes and runs at 1.70 / 1.59 times the old; it was not taken
+into the branch (both loops would change, and it does not close the gap). What would:
+a kernel without the field's first-chord code when the run has no field, and the probe
+sharing the second chord's walk; both are kernel-structure decisions for the
+maintainer (AGENTS.md section 8 on kernel size).

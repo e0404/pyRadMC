@@ -20,7 +20,9 @@ result bit-wise, statistically unchanged. The clinical GS construction change be
 moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
 random stream of every electron and positron on both backends. The thin-target emission
 over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
-stream of every substep that walks its plan untouched.
+stream of every substep that walks its plan untouched. Hinge chords across matching
+voxels (`Fixed`) move every electron dose on a grid with equal neighbouring voxels, on
+both backends; a grid where no two neighbours match is unchanged bit for bit.
 
 ### Added
 
@@ -394,6 +396,34 @@ stream of every substep that walks its plan untouched.
 
 ### Fixed
 
+- **A hinge chord is no longer cut at a voxel face into a matching voxel (moves
+  electron dose on every grid with equal neighbours; both backends; maintainer
+  decision 2026-12-18).** The random hinge sets its deflection for the planned
+  substep, and a chord cut at a face walked less than that plan. On a regular lattice
+  the cut is systematic: in water at the default step fraction a zero-width pencil on
+  a voxel corner read 0.918 / 0.896 of a run with no faces just past R50 at 6 MeV on
+  2.5 / 5 mm voxels (R50 -0.39 / -0.52 mm), 0.978 / 0.963 at 15 MeV (-0.28 /
+  -0.50 mm); a pencil on a centre and a beam uniform over a cell 0.958 to 0.991
+  (R50 -0.09 to -0.26 mm). Now a chord walks on into every voxel of the substep's
+  material whose density is within the new `matching_voxel_tolerance` (relative;
+  `run`, `run_dij`, `run_dij_device`, both engines, in the provenance) and is cut at
+  the first face whose next voxel does not match or that leaves the grid; its loss is
+  split at each face crossed. The default tolerance is 0, exact identity: no
+  approximation in a homogeneous region. After the fix, the same runs read 0.996 to
+  0.999 (6 MeV) and 1.005 to 1.007 (15 MeV), R50 within 0.03 mm, the same for every
+  beam position; the remainder is the step-size convergence of the face cap. The rest
+  stands: the substep cap at the face, a non-matching face cuts as before, the air
+  region and exterior air are unchanged, and under a field the same rule takes the
+  first chord's cut. On a CT-like grid of noisy densities no face matches at
+  tolerance 0 and the old residual remains; a tolerance above 0 removes it at the
+  cost of charging a continued chord at a density up to that fraction off, which
+  the maintainer chooses from the scan in docs/decisions.md ("Chords across matching
+  voxels"). Fano at a density step just inside and outside a tolerance of 0.05: gap
+  over wall within 0.0011. CUDA default path, this change over the code before it (interleaved, two clean rounds): 2.10 (6 MeV electrons, 2.5 mm), 2.21 (15 MeV), 1.98 (6 MeV photons) and 1.81 (200 MeV electrons) times the run time; the electron kernel now spills registers. Not yet acceptable, open (docs/decisions.md). Pinned in
+  `tests/unit/test_matching_voxels.py`, `tests/integration/test_matching_voxel_lattice.py`
+  (the lattice residual on both loops, Warp against the reference, and the rule's
+  identity without a matching neighbour) and
+  `tests/validation/test_fano_magnetic.py`.
 - **A thin-target photon is emitted in proportion to the path its substep walks
   (moves every thin-target electron dose; both backends).** The emission probability
   is linear in the path, but it was decided for the planned substep. When a voxel face

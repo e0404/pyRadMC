@@ -686,26 +686,34 @@ These outlive the work that produced them. Each is a live constraint, not histor
   (`tests/integration/test_thin_target_emission.py`, which also checks the Warp
   kernel against the reference on escaped energy). docs/decisions.md, "Thin-target
   emission over the walked path".
-- **The hinge deflection is still set for the planned substep, not the walked one, and
-  this is open.** A maintainer decision is pending, between a near-face step limit
-  (option 3) and a smaller step fraction. Its scope was measured on Warp and
-  spot-checked on the reference (docs/decisions.md, "Cut-chord residual at clinical
-  energies", and its correction in "Thin-target emission over the walked path"):
-  - It hits a zero-width beam on a voxel corner hardest. Edge over centre in the
-    distal falloff, measured before the emission fix:
-    - 0.91 at 15 MeV on 1 cm voxels (the emission fix takes back about 2 points);
-    - 0.97 to 0.98 at 15 to 20 MeV on 2 to 2.5 mm;
-    - 0.93 to 0.94 at 6 MeV on 2 to 2.5 mm, with up to +2.6 % before the peak;
-    - under 1 % at 50 MeV.
-  - It is not edge-only. Against a run with one large voxel, a pencil on a voxel
-    centre and spots of sigma 1 to 2 mm also read low in the falloff on 2 to 2.5 mm
-    voxels at the default fraction: about 0.92 to 0.93 at 6 MeV (2.5 to 3.0 cm) and
-    0.93 at 15 MeV (7 to 8 cm). A spot within 0.3 % of the centre is not within
-    0.3 % of the truth. The step fraction shrinks it: at 6 MeV on 2.5 mm a centre
-    pencil reads 0.954 at f = 0.2, 0.988 at 0.05 and 0.997 at 0.02 in the last
-    falloff bin.
-  - Until it is decided, any fixture with an electron beam on mm voxels at the
-    default fraction carries this residual in the falloff.
+- **A hinge chord is not cut at a face into a matching voxel (maintainer decision
+  2026-12-18).** The deflection is set for the planned substep, so a chord cut short at
+  a face on a regular lattice deflected too much per path walked: a pencil on a voxel
+  corner read 8 to 10 % low just past R50 on 2.5 to 5 mm voxels at 6 MeV, 2 to 4 % at
+  15 MeV, and a pencil on a centre or a broad field 1 to 4 %. Now a chord walks on
+  into every voxel of the substep's material whose density is within
+  `matching_voxel_tolerance` (relative) of the substep's, and is cut at the first
+  face whose next voxel does not match or that leaves the grid
+  (`geometry.grid.chord_face_cut`); its loss is split at each face it crossed
+  (`transport.electron.deposit_chord`). The same rule takes the field's first-chord
+  cut. The substep cap, the nudge, the near-face stretch and the air region's
+  surface are unchanged, and a non-matching face cuts exactly as before (the rule
+  that closed the Fano test at air contrast). In homogeneous water the position
+  dependence is gone (corner, centre and cell within 0.001), and what remains,
+  -0.4 to +0.7 % in the falloff, is the step-size convergence the face cap gives
+  (docs/decisions.md, "Chords across matching voxels").
+  - The default tolerance is 0, exact identity, and accuracy-defining. Any value
+    above 0 charges a continued chord at a density up to that fraction off; choosing
+    one is the maintainer's decision, from the noisy-density scan in the record (at
+    0 a CT-like noisy grid gets the old residual back, since no face matches).
+  - A negative tolerance is the old rule bit for bit, a test instrument only.
+  - Open: the CUDA default path runs 1.8 to 2.2 times slower; the electron kernel
+    went from 231 registers to 255 and spills (docs/decisions.md). Not mergeable
+    until that is resolved.
+  - Any change to the rule needs the Fano gates (`test_fano_magnetic.py`, including
+    the case at the edge of a nonzero tolerance), `test_fano_vhee.py`, the
+    interface-spike and air-gap checks, and the lattice test
+    (`tests/integration/test_matching_voxel_lattice.py`), on both loops.
 - **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
   widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
   planar construction if its 1024-order series is unconverged at
