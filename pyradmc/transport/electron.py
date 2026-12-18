@@ -503,26 +503,39 @@ def deposit_chord(
     Host side of the kernel's ``_deposit_chord`` (statement for statement); the
     callback is what keeps this out of :mod:`pyradmc.geometry`.
     """
-    if length <= first:
-        return file_piece(x, y, z, length, amount)
-    axis = voxel_face_axis(x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape)
-    # point_axis_index, as the kernel; the grid's voxel_index stays the substep's lookup.
-    ix = point_axis_index(x, grid.origin[0], grid.spacing[0], grid.shape[0])
-    iy = point_axis_index(y, grid.origin[1], grid.spacing[1], grid.shape[1])
-    iz = point_axis_index(z, grid.origin[2], grid.spacing[2], grid.shape[2])
+    # One file_piece call in one loop, as the kernel: there each call is inlined, and
+    # the kernel's size costs registers (docs/decisions.md, "Chords across matching
+    # voxels", performance). A chord that crosses no face makes one pass with the
+    # whole chord: x + ux * 0.0 is x, length - 0.0 is length and the share is amount,
+    # so it is filed exactly as before.
+    axis = 0
+    ix = iy = iz = 0
+    if length > first:
+        axis = voxel_face_axis(x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape)
+        # point_axis_index, as the kernel; the grid's voxel_index stays the substep's.
+        ix = point_axis_index(x, grid.origin[0], grid.spacing[0], grid.shape[0])
+        iy = point_axis_index(y, grid.origin[1], grid.spacing[1], grid.shape[1])
+        iz = point_axis_index(z, grid.origin[2], grid.spacing[2], grid.shape[2])
     escaped = 0.0
     left = amount
     start = 0.0
     t = first
-    while t < length:
-        share = amount * ((t - start) / length)
-        escaped += file_piece(x + ux * start, y + uy * start, z + uz * start, t - start, share)
-        left -= share
-        start = t
-        ix, iy, iz, t, axis = chord_voxel_step(
-            x, y, z, ux, uy, uz, ix, iy, iz, axis, *grid.origin, *grid.spacing
-        )
-    escaped += file_piece(x + ux * start, y + uy * start, z + uz * start, length - start, left)
+    done = False
+    while not done:
+        end = length
+        share = left
+        if t < length:
+            end = t
+            share = amount * ((t - start) / length)
+        else:
+            done = True
+        escaped += file_piece(x + ux * start, y + uy * start, z + uz * start, end - start, share)
+        if not done:
+            left -= share
+            start = t
+            ix, iy, iz, t, axis = chord_voxel_step(
+                x, y, z, ux, uy, uz, ix, iy, iz, axis, *grid.origin, *grid.spacing
+            )
     return escaped
 
 

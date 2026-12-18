@@ -32,6 +32,7 @@ This module is Warp backend code: exempt from ``mypy --strict`` (AGENTS.md 5).
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -2953,7 +2954,9 @@ class WarpEngine:
             codes = _kernel_physics_codes(resolved)
             model_kernels = (
                 kernels.make_photon_kernel(codes["pair"]),
-                kernels.make_electron_kernel(codes["bremsstrahlung"], codes["positron"]),
+                kernels.make_electron_kernel(
+                    codes["bremsstrahlung"], codes["positron"], field=self._field_kernel
+                ),
             )
             for d in device_list:
                 wp.load_module(kernels, device=d)
@@ -6104,7 +6107,22 @@ class WarpEngine:
     def _kernels_for(self, tab: Tables, device: str) -> tuple[wp.Kernel, wp.Kernel]:
         """Return the ``(photon, electron)`` kernels compiled for a resident ``tab``'s models."""
         air_gap = int(self._model_entry(tab, device)[3])
-        return kernels.photon_kernel_for(tab, air_gap), kernels.electron_kernel_for(tab, air_gap)
+        return kernels.photon_kernel_for(tab, air_gap), kernels.electron_kernel_for(
+            tab, air_gap, self._field_kernel
+        )
+
+    @functools.cached_property
+    def _field_kernel(self) -> bool:
+        """Whether the electron kernel compiled with the field code is the one to run.
+
+        Only for a field that is nonzero somewhere: a kernel without the field code
+        computes what the field kernel computes for a zero field, whose substeps never
+        set ``has_field`` (:func:`~pyradmc.backends.warp.kernels.make_electron_kernel`).
+        Cached: the field is immutable for the engine's lifetime, and a map is scanned
+        once.
+        """
+        b = self.magnetic_field
+        return b is not None and b.max_magnitude > 0.0
 
     def _bethe_heitler_host(self, host, ecut: float, pcut: float, e_max: float):
         """Return the screened Bethe-Heitler tables for these tables, built once.

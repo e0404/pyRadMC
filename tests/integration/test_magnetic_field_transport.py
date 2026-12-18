@@ -186,6 +186,25 @@ class TestWarp:
         assert on.provenance is not None
         assert on.provenance.magnetic_field == TRANSVERSE.provenance
 
+    def test_only_a_nonzero_field_selects_the_field_kernel(self, device: str) -> None:
+        """The field code is compiled into its own kernel (kernels.make_electron_kernel).
+
+        A run without a field, and one with a field that is zero everywhere, take the
+        default kernel, which holds none of it: that is what keeps the zero field
+        bit-identical above. A nonzero field takes the field kernel.
+        """
+        from pyradmc.backends.warp import kernels
+
+        assert not _warp(device, None)._field_kernel
+        assert not _warp(device, ZERO)._field_kernel
+        assert _warp(device, TRANSVERSE)._field_kernel
+        default = kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET)
+        assert default is kernels.electron_kernel
+        in_field = kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET, field=True)
+        assert in_field is not default
+        assert in_field.module is not default.module
+        assert in_field is kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET, field=True)
+
     def test_a_map_that_does_not_cover_the_grid_is_refused(self, device: str) -> None:
         from pyradmc.backends.warp.engine import WarpEngine
 

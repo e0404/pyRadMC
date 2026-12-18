@@ -879,38 +879,44 @@ def _deposit_chord(
     taking its share of ``amount`` in proportion to its length and the last the
     remainder, so no energy moves across a face.
     """
-    if length <= first:
-        _deposit_spread(
-            edep, escaped, deposited, unscored, gi, si, base, x, y, z, ux, uy, uz,
-            length, amount, weight, factor, dose_to_water, resolution,
+    # One _deposit_spread call site in one loop: the function is inlined per call
+    # site, and the earlier three-call form cost the kernel registers it spilled.
+    axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    ix = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    iy = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    iz = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    if length > first:
+        axis = voxel_face_axis(
+            x, y, z, ux, uy, uz,
+            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
         )  # fmt: skip
-        return
-    axis = voxel_face_axis(
-        x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz
-    )
-    ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-    iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-    iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
     left = amount
     start = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
     t = first
-    while t < length:
-        share = amount * ((t - start) / length)
+    done = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    while done == 0:
+        end = length
+        share = left
+        if t < length:
+            end = t
+            share = amount * ((t - start) / length)
+        else:
+            done = 1
         _deposit_spread(
             edep, escaped, deposited, unscored, gi, si, base,
             x + ux * start, y + uy * start, z + uz * start, ux, uy, uz,
-            t - start, share, weight, factor, dose_to_water, resolution,
+            end - start, share, weight, factor, dose_to_water, resolution,
         )  # fmt: skip
-        left = left - share
-        start = t
-        ix, iy, iz, t, axis = chord_voxel_step(
-            x, y, z, ux, uy, uz, ix, iy, iz, axis, gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz
-        )
-    _deposit_spread(
-        edep, escaped, deposited, unscored, gi, si, base,
-        x + ux * start, y + uy * start, z + uz * start, ux, uy, uz,
-        length - start, left, weight, factor, dose_to_water, resolution,
-    )  # fmt: skip
+        if done == 0:
+            left = left - share
+            start = t
+            ix, iy, iz, t, axis = chord_voxel_step(
+                x, y, z, ux, uy, uz, ix, iy, iz, axis,
+                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+            )  # fmt: skip
 
 
 @wp.func
@@ -2549,7 +2555,7 @@ class ElectronModelTables:
     air_max_substep: float
 
 
-_ELECTRON_KERNELS: dict[tuple[int, int, int], wp.Kernel] = {}
+_ELECTRON_KERNELS: dict[tuple[int, int, int, bool], wp.Kernel] = {}
 
 _AIR_BISECTION_STEPS = 40  # halves the float32 log-energy bracket to its last bit
 
@@ -2588,6 +2594,7 @@ def make_electron_kernel(
     brems_model: int,
     positron_model: int = POSITRON_MOLLER_AT_REST,
     air_gap_model: int = AIR_GAP_VACUUM,
+    field: bool = False,
 ) -> wp.Kernel:
     """Compile-time specialisation of the electron kernel on its physics models (cached).
 
@@ -2630,8 +2637,21 @@ def make_electron_kernel(
     the body reads it through ``wp.static`` at its marked sites, and
     :func:`electron_kernel_for` passes it on. :func:`make_photon_kernel` is the
     same shape for pair production.
+
+    ``field`` is the fourth key, and not a physics model: whether the run has a
+    magnetic field that is nonzero somewhere (:func:`electron_kernel_for`). A
+    kernel compiled without it holds none of the field code (the sampling, the
+    chord rotations, the field's first-chord cut, the exterior long steps); the
+    engine selects it for a field-free run and for an all-zero field, whose
+    substeps never set ``has_field`` and therefore compute exactly what the
+    field-free kernel computes. A kernel compiled with it lives in a module of
+    its own, like a non-default model. Measured on CUDA (RTX 4070, 2026-12-18):
+    the field code alone held the default kernel at 231 registers, and 128
+    without it; the matching-voxel rule's walks then fit in the room it leaves,
+    226 registers and nothing spilled where one kernel for both spilled 296 bytes
+    (docs/decisions.md, "Chords across matching voxels").
     """
-    key = (brems_model, positron_model, air_gap_model)
+    key = (brems_model, positron_model, air_gap_model, bool(field))
     cached = _ELECTRON_KERNELS.get(key)
     if cached is not None:
         return cached
@@ -2645,12 +2665,14 @@ def make_electron_kernel(
     in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT
     analytic_air = air_gap_model == AIR_GAP_ANALYTIC
     transport_air = air_gap_model == AIR_GAP_TRANSPORT
-    if key == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM):
+    with_field = bool(field)
+    default_models = key[:3] == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM)
+    if default_models and not with_field:
         decorate = wp.kernel
-        model_type: type = int  # placeholder: the default kernel takes no model data
     else:
         decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
-        model_type = ElectronModelTables
+    # The default models take no model data, with or without a field.
+    model_type: type = int if default_models else ElectronModelTables
 
     def electron_kernel(  # Warp kernel body: compiled from its AST, never run as Python
         gi: GridInfo,
@@ -2886,38 +2908,41 @@ def make_electron_kernel(
             # --- magnetic field at the substep start (mirror of the reference loop) --
             # b_mode == FIELD_NONE is the field-free world: nothing below executes, so
             # the kernel's arithmetic and random stream are those of the pre-field code.
+            # A kernel compiled without a field does not hold this block, and every
+            # ``if has_field`` below is dead code in it (make_electron_kernel).
             has_field = False
             b_mag = 0.0
             b_ux = 0.0
             b_uy = 0.0
             b_uz = 0.0
-            if gi.b_mode != FIELD_NONE:
-                bx, by, bz = field_at(
-                    gi.b_values,
-                    gi.b_mode,
-                    gi.b0x,
-                    gi.b0y,
-                    gi.b0z,
-                    gi.b_ox,
-                    gi.b_oy,
-                    gi.b_oz,
-                    gi.b_sx,
-                    gi.b_sy,
-                    gi.b_sz,
-                    gi.b_nx,
-                    gi.b_ny,
-                    gi.b_nz,
-                    x,
-                    y,
-                    z,
-                )
-                b2 = bx * bx + by * by + bz * bz
-                if b2 > 0.0:
-                    b_mag = math.sqrt(b2)
-                    b_ux = bx / b_mag
-                    b_uy = by / b_mag
-                    b_uz = bz / b_mag
-                    has_field = True
+            if wp.static(with_field):  # noqa: SIM102 - resolved at compile time
+                if gi.b_mode != FIELD_NONE:
+                    bx, by, bz = field_at(
+                        gi.b_values,
+                        gi.b_mode,
+                        gi.b0x,
+                        gi.b0y,
+                        gi.b0z,
+                        gi.b_ox,
+                        gi.b_oy,
+                        gi.b_oz,
+                        gi.b_sx,
+                        gi.b_sy,
+                        gi.b_sz,
+                        gi.b_nx,
+                        gi.b_ny,
+                        gi.b_nz,
+                        x,
+                        y,
+                        z,
+                    )
+                    b2 = bx * bx + by * by + bz * bz
+                    if b2 > 0.0:
+                        b_mag = math.sqrt(b2)
+                        b_ux = bx / b_mag
+                        b_uy = by / b_mag
+                        b_uz = bz / b_mag
+                        has_field = True
 
             if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
                 if in_air:
@@ -3392,6 +3417,46 @@ def make_electron_kernel(
             phi = 2.0 * math.pi * uniform(state)
             ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
+            # The second chord's cut. Without a field the emission's probe below walks
+            # the second chord itself (same start, direction, length and face limit;
+            # an emission changes none of them), so the kernel compiled without one
+            # walks it once, here, for both. chord_face_cut and air_region_distance are
+            # pure: only the order differs from the field kernel and the reference loop,
+            # which cut after the emission (under a field the photon's energy bends the
+            # chord) and compute the probe's cut on their own, to the same value.
+            s2_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+            cut_axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+            s2_first = float(_INFINITY_CM)  # a dynamic Warp variable
+            if wp.static(not with_field):
+                if wp.static(transport_air):
+                    if in_air:
+                        s2_face = air_region_distance(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
+                        cut_axis = air_region_face_axis(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
+                        if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                            s2_cut = s2_face
+                    else:
+                        s2_cut, cut_axis, s2_first = chord_face_cut(
+                            x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                            density, material, rho, mat, matching_tolerance,
+                        )  # fmt: skip
+                else:
+                    s2_cut, cut_axis, s2_first = chord_face_cut(
+                        x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                        density, material, rho, mat, matching_tolerance,
+                    )  # fmt: skip
+
             # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
             # is decided over the path the substep walks; a uniform above the most it
             # can walk (its plan plus a nudge) cannot emit, and otherwise the second
@@ -3407,32 +3472,40 @@ def make_electron_kernel(
                     ):
                         walked = path
                         if exterior <= 0.0:
-                            probe_ux = ux
-                            probe_uy = uy
-                            probe_uz = uz
-                            if has_field:
-                                probe_half = 0.5 * lorentz_rotation_angle(
-                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                                )
-                                probe_ux, probe_uy, probe_uz = rotate_about_axis(
-                                    ux, uy, uz, b_ux, b_uy, b_uz, probe_half
-                                )
-                            # The probe cuts where the second chord will be cut: at the
-                            # air region's surface in air, else at the first face into a
-                            # voxel that does not match (mirror of the reference loop).
-                            probe_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
-                            if wp.static(transport_air):
-                                if in_air:
-                                    probe_face = air_region_distance(
-                                        x, y, z, probe_ux, probe_uy, probe_uz,
-                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                                    )  # fmt: skip
-                                    if s2 >= probe_face or (
-                                        face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
-                                    ):
-                                        probe_cut = probe_face
+                            if wp.static(with_field):
+                                probe_ux = ux
+                                probe_uy = uy
+                                probe_uz = uz
+                                if has_field:
+                                    probe_half = 0.5 * lorentz_rotation_angle(
+                                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                    )
+                                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                    )
+                                # The probe cuts where the second chord will be cut: at the
+                                # air region's surface in air, else at the first face into a
+                                # voxel that does not match (mirror of the reference loop).
+                                probe_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+                                if wp.static(transport_air):
+                                    if in_air:
+                                        probe_face = air_region_distance(
+                                            x, y, z, probe_ux, probe_uy, probe_uz,
+                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                        )  # fmt: skip
+                                        if s2 >= probe_face or (
+                                            face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                                        ):
+                                            probe_cut = probe_face
+                                    else:
+                                        probe_cut, _probe_axis, _probe_first = chord_face_cut(
+                                            x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
+                                            BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
+                                            gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                            density, material, rho, mat, matching_tolerance,
+                                        )  # fmt: skip
                                 else:
                                     probe_cut, _probe_axis, _probe_first = chord_face_cut(
                                         x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
@@ -3441,12 +3514,7 @@ def make_electron_kernel(
                                         density, material, rho, mat, matching_tolerance,
                                     )  # fmt: skip
                             else:
-                                probe_cut, _probe_axis, _probe_first = chord_face_cut(
-                                    x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
-                                    BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
-                                    gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                                    density, material, rho, mat, matching_tolerance,
-                                )  # fmt: skip
+                                probe_cut = s2_cut
                             if probe_cut >= 0.0:
                                 walked = s1 + carried + probe_cut
                         if emit_draw < walked_emission_probability(emit_probability, walked, path):
@@ -3493,40 +3561,42 @@ def make_electron_kernel(
             cx = ux
             cy = uy
             cz = uz
-            s2_first = float(_INFINITY_CM)  # a dynamic Warp variable
             if exterior > 0.0:
                 cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
             else:
-                s2_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
-                cut_axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
-                if wp.static(transport_air):
-                    if in_air:
-                        s2_face = air_region_distance(
-                            x, y, z, ux, uy, uz,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                        )  # fmt: skip
-                        cut_axis = air_region_face_axis(
-                            x, y, z, ux, uy, uz,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                        )  # fmt: skip
-                        if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                            s2_cut = s2_face
+                # Under a field the chord is cut here, rotated by the energy left after
+                # the emission; without one it was cut before the emission (above).
+                if wp.static(with_field):
+                    if wp.static(transport_air):
+                        if in_air:
+                            s2_face = air_region_distance(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                            cut_axis = air_region_face_axis(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                            if s2 >= s2_face or (
+                                face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM
+                            ):
+                                s2_cut = s2_face
+                        else:
+                            s2_cut, cut_axis, s2_first = chord_face_cut(
+                                x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                density, material, rho, mat, matching_tolerance,
+                            )  # fmt: skip
                     else:
                         s2_cut, cut_axis, s2_first = chord_face_cut(
                             x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
                             gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
                             density, material, rho, mat, matching_tolerance,
                         )  # fmt: skip
-                else:
-                    s2_cut, cut_axis, s2_first = chord_face_cut(
-                        x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
-                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                        density, material, rho, mat, matching_tolerance,
-                    )  # fmt: skip
                 if s2_cut >= 0.0:
                     # A face-limited substep ends on its face unless the hinge turned the
                     # particle away by more than a nudge; the exact test alone leaves a
@@ -3815,16 +3885,19 @@ electron_kernel = make_electron_kernel(BREMS_THIN_TARGET, POSITRON_MOLLER_AT_RES
 """The electron kernel of the default physics models; see :func:`make_electron_kernel`."""
 
 
-def electron_kernel_for(tab: Tables, air_gap_model: int) -> wp.Kernel:
+def electron_kernel_for(tab: Tables, air_gap_model: int, field: bool = False) -> wp.Kernel:
     """Return the electron kernel compiled for the models ``tab`` was built under.
 
     The ``Tables`` struct carries the run's process model codes (stamped by the
     engine when it uploads the tables), so the kernel and the model data it reads
     are chosen from the same record. The air-gap model's code rides on the host
     instead, in the engine's record of the resident struct (see :class:`Tables`).
-    Called on the host, before a launch.
+    ``field`` is whether the run's magnetic field is nonzero anywhere; the engine
+    decides it from the field it uploads. Called on the host, before a launch.
     """
-    return make_electron_kernel(int(tab.brems_model), int(tab.positron_model), int(air_gap_model))
+    return make_electron_kernel(
+        int(tab.brems_model), int(tab.positron_model), int(air_gap_model), field
+    )
 
 
 @wp.kernel
