@@ -156,6 +156,7 @@ from pyradmc.geometry.grid import (
     chord_voxel_step,
     distance_to_voxel_boundary,
     nudge_across_face,
+    point_axis_index,
     slab_entry_distance,
     voxel_face_axis,
 )
@@ -505,7 +506,10 @@ def deposit_chord(
     if length <= first:
         return file_piece(x, y, z, length, amount)
     axis = voxel_face_axis(x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape)
-    ix, iy, iz = grid.voxel_index(x, y, z)
+    # point_axis_index, as the kernel; the grid's voxel_index stays the substep's lookup.
+    ix = point_axis_index(x, grid.origin[0], grid.spacing[0], grid.shape[0])
+    iy = point_axis_index(y, grid.origin[1], grid.spacing[1], grid.shape[1])
+    iz = point_axis_index(z, grid.origin[2], grid.spacing[2], grid.shape[2])
     escaped = 0.0
     left = amount
     start = 0.0
