@@ -67,6 +67,7 @@ GS nodes, 2026-12-10", for the measured dose change and remaining limitations.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import logging
 import math
 import os
@@ -88,7 +89,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GSGridTables",
+    "GSMaterialGrid",
+    "McKinleyFeshbachLaw",
     "build_gs_grid",
+    "build_gs_material_grid",
     "cached_moments",
     "first_transport_moment",
     "gs_cumulative",
@@ -102,6 +106,9 @@ __all__ = [
     "nuclear_scattering_power",
     "screened_rutherford_cos_theta",
     "screened_rutherford_moments",
+    "spin_first_transport_moment",
+    "spin_mean_factor",
+    "spin_screened_rutherford_moments",
     "subthreshold_moller_scattering_power",
     "transport_moment_scattering_power",
     "uses_planar_construction",
@@ -482,6 +489,180 @@ def screened_rutherford_moments(eta: float, l_max: int) -> np.ndarray:
     return moments
 
 
+SpinCoefficients = tuple[float, float]
+"""``(a, b)`` of the McKinley-Feshbach factor ``R = 1 - a s^2 + b s (1 - s)``."""
+
+
+def _spin_integrals(eta: float, a: float, b: float) -> tuple[float, float]:
+    r"""``(N, M)``: integrals of ``R / (y + 2 eta)^2`` and of ``y`` times it, ``y in [0, 2]``.
+
+    With ``c = 2 eta``, ``s = sqrt(y/2)`` and ``U = sqrt(2/c)``, every piece is
+    elementary:
+
+    .. math::
+
+        \int_0^2 \frac{dy}{(y+c)^2} = \frac{2}{c(2+c)}, \quad
+        \int_0^2 \frac{y\,dy}{(y+c)^2} = \ln\frac{2+c}{c} - \frac{2}{2+c}, \quad
+        \int_0^2 \frac{\sqrt{y}\,dy}{(y+c)^2} =
+            \frac{\arctan U - U/(1+U^2)}{\sqrt{c}}, \quad\ldots
+    """
+    c = 2.0 * eta
+    u = math.sqrt(2.0 / c)
+    atan = math.atan(u)
+    log = math.log1p(2.0 / c)
+    i0 = 2.0 / (c * (2.0 + c))
+    i1 = log - 2.0 / (2.0 + c)
+    i2 = 2.0 - 2.0 * c * log + c * c * i0
+    j_half = (atan - u / (1.0 + u * u)) / math.sqrt(c)
+    j_three_halves = 2.0 * math.sqrt(c) * (u - 1.5 * atan + 0.5 * u / (1.0 + u * u))
+    root_half = math.sqrt(0.5)
+    norm = i0 + b * root_half * j_half - 0.5 * (a + b) * i1
+    moment = i1 + b * root_half * j_three_halves - 0.5 * (a + b) * i2
+    return norm, moment
+
+
+def spin_first_transport_moment(eta: float, a: float, b: float) -> float:
+    r"""Closed-form ``G_1 = <1 - mu>`` of screened Rutherford times the spin factor.
+
+    The single-scattering law is
+    ``d sigma / d mu ~ R(s) / (1 - mu + 2 eta)^2`` with the McKinley-Feshbach factor
+    ``R = 1 - a s^2 + b s (1 - s)``, ``s = sin(theta/2) = sqrt((1 - mu)/2)``;
+    ``a = b = 0`` is :func:`first_transport_moment`. McKinley & Feshbach, Phys. Rev.
+    74, 1759 (1948), doi:10.1103/PhysRev.74.1759. The ratio of ``N`` and ``M`` in
+    :func:`_spin_integrals`; their leading terms are ``1/c`` and ``ln(1/c)``, so the
+    quotient loses nothing to cancellation.
+    """
+    norm, moment = _spin_integrals(eta, a, b)
+    return moment / norm
+
+
+def spin_mean_factor(eta: float, a: float, b: float) -> float:
+    """``<R>`` over the spin-free screened-Rutherford law: total spin over spin-free."""
+    return _spin_integrals(eta, a, b)[0] / _spin_integrals(eta, 0.0, 0.0)[0]
+
+
+def spin_screened_rutherford_moments(eta: float, a: float, b: float, l_max: int) -> np.ndarray:
+    r"""Legendre moments ``G_l`` of screened Rutherford times the spin factor.
+
+    The quadrature of :func:`screened_rutherford_moments` (uniform in
+    ``t = ln((xi + eta)/eta)``, ``xi`` the spin-free CDF variable), each node
+    weighted by ``R(mu) / <R>``: the measure of the spin-free law times the density
+    ratio, normalized in closed form (:func:`spin_mean_factor`). ``R`` has a
+    square-root edge only at ``mu = 1``, where ``s -> 0`` and the term it
+    multiplies vanishes. ``1 - P_l`` is summed directly rather than as a
+    difference of sums, which keeps ``G_1`` accurate where it is ``1e-8``.
+    """
+    if eta <= 0.0:
+        raise ValueError(f"screening parameter must be positive, got {eta}")
+    if l_max < 0:
+        raise ValueError(f"l_max must be non-negative, got {l_max}")
+    t_max = np.log((1.0 + eta) / eta)
+    t = (np.arange(_QUADRATURE_POINTS) + 0.5) * (t_max / _QUADRATURE_POINTS)
+    exp_t = np.exp(t)
+    xi = eta * (exp_t - 1.0)
+    one_minus_mu = 2.0 * eta * (1.0 - xi) / (xi + eta)
+    mu = 1.0 - one_minus_mu
+    s = np.sqrt(0.5 * one_minus_mu)
+    factor = (1.0 - a * s * s + b * s * (1.0 - s)) / spin_mean_factor(eta, a, b)
+    weight = eta * exp_t * (t_max / _QUADRATURE_POINTS) * factor
+
+    moments = np.empty(l_max + 1)
+    moments[0] = 0.0
+    # D_l = 1 - P_l(mu) by its own recurrence in y = 1 - mu, which follows from
+    # Bonnet's: D_{l+1} = ((2l+1) y + (2l+1)(1-y) D_l - l D_{l-1}) / (l+1). No
+    # cancellation where y is 1e-9 and 1 - P_l would be a difference of ones.
+    d_prev = np.zeros_like(mu)
+    d_curr = one_minus_mu.copy()
+    for ell in range(1, l_max + 1):
+        moments[ell] = float(np.dot(d_curr, weight))
+        d_prev, d_curr = (
+            d_curr,
+            ((2 * ell + 1) * (one_minus_mu + mu * d_curr) - ell * d_prev) / (ell + 1),
+        )
+    return moments
+
+
+@dataclass(frozen=True)
+class McKinleyFeshbachLaw:
+    r"""Screened Rutherford times the McKinley-Feshbach spin factor, for one material.
+
+    Per element the nuclear law is screened Rutherford times
+
+    .. math:: R_Z = 1 - \beta^2 s^2 + \pi\alpha Z\beta\, s(1 - s),
+        \qquad s = \sin(\theta/2),
+
+    McKinley & Feshbach's first Born correction to Mott scattering, Phys. Rev. 74,
+    1759 (1948), doi:10.1103/PhysRev.74.1759. The atomic electrons keep the
+    spin-free unit-charge law, the one their (subthreshold Moller) moment is
+    computed with. Under the single compound screening parameter of
+    :func:`moliere_screening`, the strength-weighted mixture (``n_i Z_i^2`` with
+    ``R_Z``, ``n_i Z_i`` with 1) is exactly one factor
+
+    .. math:: R = 1 - a s^2 + b s(1 - s), \quad a = f\beta^2, \quad
+        b = \pi\alpha f \bar Z \beta,
+
+    with ``f = sum n Z^2 / sum n Z (Z + 1)`` and
+    ``Zbar = sum n Z^3 / sum n Z^2``: no approximation beyond the factor itself.
+
+    **Stated approximation: the McKinley-Feshbach factor.** First order in
+    ``alpha Z``. Against EEDL's elastic angular distributions at 10 and 21.25 MeV it
+    holds within 1 % to 90 degrees and 4 % at 150 degrees for H, C and O, and the
+    transport moment within 0.5 % (``tests/validation/test_gs_spin_eedl.py``); for Ca
+    it is 3-5 % low at 45-90 degrees. It is not Mott scattering for high Z: for
+    tungsten EEDL's moment is 1.11-1.26 times screened Rutherford's, the factor's
+    1.04-1.05.
+
+    A node of the Goudsmit-Saunderson grid is keyed on ``eta``; the material's own
+    energy at that ``eta`` (``moliere_screening`` is monotone in energy) fixes
+    ``beta``, so a law's nodes are exact for that material and no other.
+    """
+
+    composition: tuple[tuple[int, float], ...]
+
+    @property
+    def identity(self) -> str:
+        """Cache identity: the composition, exactly as given."""
+        return f"mckinley-feshbach:{self.composition!r}"
+
+    def strength(self) -> tuple[float, float]:
+        """``(f, Zbar)``: the nuclear share of ``Z(Z+1)`` and its ``Z^3/Z^2`` mean."""
+        from pyradmc.data.materials import STANDARD_ATOMIC_WEIGHT
+
+        nuclear = electrons = cubic = 0.0
+        for z, fraction in self.composition:
+            atoms = fraction / STANDARD_ATOMIC_WEIGHT[z]
+            nuclear += atoms * z * z
+            electrons += atoms * z
+            cubic += atoms * z**3
+        return nuclear / (nuclear + electrons), cubic / nuclear
+
+    def energy_at(self, eta: float) -> float:
+        """Kinetic energy (MeV) at which this material's Moliere ``eta`` equals ``eta``.
+
+        Bisection in ``ln E`` over 1 eV to 10 TeV, a fixed 200 halvings: monotone,
+        deterministic, and exact to the last bit of the bracket.
+        """
+        lo, hi = math.log(1.0e-6), math.log(1.0e7)
+        for _ in range(200):
+            mid = 0.5 * (lo + hi)
+            if mid in (lo, hi):
+                break
+            if moliere_screening(self.composition, math.exp(mid)) > eta:
+                lo = mid
+            else:
+                hi = mid
+        return math.exp(0.5 * (lo + hi))
+
+    def coefficients(self, eta: float) -> SpinCoefficients:
+        """Return ``(a, b)`` of the factor at this material's energy for ``eta``."""
+        energy = self.energy_at(eta)
+        beta = math.sqrt(energy * (energy + 2.0 * _ELECTRON_MASS_MEV)) / (
+            energy + _ELECTRON_MASS_MEV
+        )
+        share, z_bar = self.strength()
+        return share * beta * beta, math.pi * _FINE_STRUCTURE * share * z_bar * beta
+
+
 def gs_cumulative(lam: float, moments: np.ndarray, mu: np.ndarray) -> np.ndarray:
     r"""Cumulative GS angular distribution ``F(mu)`` over a path of ``lam`` MFPs.
 
@@ -602,7 +783,44 @@ def _compose(cos_a: np.ndarray, cos_b: np.ndarray, rng: np.random.Generator) -> 
     return composed
 
 
-def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> np.ndarray:
+def _single_scatter_cosines(
+    eta: float, k: int, rng: np.random.Generator, spin: SpinCoefficients | None
+) -> np.ndarray:
+    """``k`` single-scatter cosines from screened Rutherford, times the spin factor if given.
+
+    The spin law is drawn by thinning: a screened-Rutherford candidate is kept with
+    probability ``R(s) / R_max``, ``R_max = 1 + b^2 / (4 (a + b))`` the factor's
+    maximum on ``s in [0, 1]``; a rejected lane draws again. Exact, and with
+    ``spin=None`` the draw is the spin-free one, uniform for uniform.
+    """
+    xi = rng.random(k)
+    inverse = xi / (2.0 * eta * (1.0 + eta)) + 1.0 / (2.0 + 2.0 * eta)
+    single: np.ndarray = 1.0 + 2.0 * eta - 1.0 / inverse
+    if spin is None:
+        return single
+    a, b = spin
+    r_max = 1.0 + b * b / (4.0 * (a + b)) if a + b > 0.0 else 1.0
+    pending = np.ones(k, dtype=bool)
+    while True:
+        lanes = np.flatnonzero(pending)
+        s = np.sqrt(eta * (1.0 - xi[lanes]) / (xi[lanes] + eta))
+        keep = rng.random(lanes.size) * r_max < 1.0 - a * s * s + b * s * (1.0 - s)
+        pending[lanes[keep]] = False
+        if not pending.any():
+            return single
+        lanes = np.flatnonzero(pending)
+        xi[lanes] = rng.random(lanes.size)
+        inverse = xi[lanes] / (2.0 * eta * (1.0 + eta)) + 1.0 / (2.0 + 2.0 * eta)
+        single[lanes] = 1.0 + 2.0 * eta - 1.0 / inverse
+
+
+def _mc_gs_cosines(
+    eta: float,
+    lam: float,
+    n: int,
+    rng: np.random.Generator,
+    spin: SpinCoefficients | None = None,
+) -> np.ndarray:
     r"""Sample net deflection cosines by explicit composition of single scatters.
 
     This is the *definition* of the Goudsmit-Saunderson distribution — a Poisson
@@ -646,9 +864,7 @@ def _mc_gs_cosines(eta: float, lam: float, n: int, rng: np.random.Generator) -> 
         if k == 0:
             break
         # Vectorized over the active lanes; the scalar form is the same algebra.
-        xi = rng.random(k)
-        inverse = xi / (2.0 * eta * (1.0 + eta)) + 1.0 / (2.0 + 2.0 * eta)
-        single = 1.0 + 2.0 * eta - 1.0 / inverse
+        single = _single_scatter_cosines(eta, k, rng, spin)
         cos_acc[active] = _compose(cos_acc[active], single, rng)
 
     for _ in range(doublings):
@@ -688,6 +904,28 @@ def cached_moments(eta: float) -> np.ndarray:
         moments = screened_rutherford_moments(eta, l_max=_MOMENT_L_MAX)
         _moment_cache[eta] = moments
     return moments
+
+
+_spin_moment_cache: dict[tuple[float, float, float], np.ndarray] = {}
+
+
+def law_moments(eta: float, spin: SpinCoefficients | None) -> np.ndarray:
+    """Legendre moments to the shared order for either single-scattering law, memoized."""
+    if spin is None:
+        return cached_moments(eta)
+    key = (eta, *spin)
+    moments = _spin_moment_cache.get(key)
+    if moments is None:
+        moments = spin_screened_rutherford_moments(eta, spin[0], spin[1], l_max=_MOMENT_L_MAX)
+        _spin_moment_cache[key] = moments
+    return moments
+
+
+def law_first_transport_moment(eta: float, spin: SpinCoefficients | None) -> float:
+    """Closed-form ``G_1`` of either law: the anchor ``Lambda = <theta^2> / (2 G_1)``."""
+    if spin is None:
+        return first_transport_moment(eta)
+    return spin_first_transport_moment(eta, spin[0], spin[1])
 
 
 # -- the planar construction (VHEE and bounded clinical composition) --------------
@@ -762,6 +1000,230 @@ def _one_minus_unit_chi(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     return out
 
 
+def _bessel_f1(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""Return ``int_0^z (1 - J_0(u)) / u^2 du``, series below ``z = 0.01``.
+
+    Closed form ``-(1 - J_0(z))/z + int_0^z J_0 - J_1(z)``.
+    """
+    from scipy.special import itj0y0, j0, j1
+
+    out = np.empty_like(z)
+    small = z < 1.0e-2
+    zs = z[small]
+    total = np.zeros_like(zs)
+    for k in range(1, 8):
+        total -= (-1.0) ** k * zs ** (2 * k - 1) / (4.0**k * math.factorial(k) ** 2 * (2 * k - 1))
+    out[small] = total
+    zl = z[~small]
+    out[~small] = -(1.0 - j0(zl)) / zl + itj0y0(zl)[0] - j1(zl)
+    return out
+
+
+def _bessel_f2(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """``int_0^z (1 - J_0(u)) / u du`` (Zhang & Jin's ``it2j0y0``)."""
+    from scipy.special import it2j0y0
+
+    out: npt.NDArray[np.float64] = it2j0y0(z)[0]
+    return out
+
+
+def _bessel_g3(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""``int_z^inf (1 - J_0(u)) / u^3 du = (1-J_0)/(2z^2) + (E_0(z) + J_1(z)/z)/4``.
+
+    ``E_0(z) = int_z^inf J_0(u)/u du = F_2(z) - ln(z/2) - gamma``, by parts twice.
+    """
+    from scipy.special import j0, j1
+
+    e0 = _bessel_f2(z) - np.log(0.5 * z) - np.euler_gamma
+    out: npt.NDArray[np.float64] = (1.0 - j0(z)) / (2.0 * z * z) + 0.25 * (e0 + j1(z) / z)
+    return out
+
+
+def _log_k0_subtracted(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""``int_0^inf (1 - J_0(qx)) / (x (1 + x^2)) dx = ln(q/2) + gamma + K_0(q)``.
+
+    From ``int_0^inf J_1(qx)/(1 + x^2) dx = 1/q - K_1(q)``, integrated in ``q``.
+    Below ``q = 1/2`` the ascending series of ``K_0`` (Abramowitz & Stegun 9.6.13)
+    cancels the logarithm term by term.
+    """
+    from scipy.special import k0
+
+    out = np.empty_like(q)
+    small = q < 0.5
+    qs = q[small]
+    z = 0.25 * qs * qs
+    log_term = np.log(0.5 * qs) + np.euler_gamma
+    one_minus_i0 = np.zeros_like(qs)
+    series = np.zeros_like(qs)
+    term = np.ones_like(qs)
+    harmonic = 0.0
+    for k in range(1, 25):  # (q^2/4)^k/(k!)^2 < 1e-40 by k = 25 for q < 1/2
+        term = term * z / (k * k)
+        harmonic += 1.0 / k
+        one_minus_i0 -= term
+        series += term * harmonic
+    out[small] = log_term * one_minus_i0 + series
+    ql = q[~small]
+    out[~small] = np.log(0.5 * ql) + np.euler_gamma + k0(ql)
+    return out
+
+
+_P1_NODES, _P1_WEIGHTS = np.polynomial.legendre.leggauss(24)
+_P1_EDGES = np.concatenate(([0.0], np.geomspace(1.0e-14, 0.5 * math.pi, 50)))
+
+
+def _hankel_p1_quadrature(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""Return ``P_1(q) = int_0^inf x^2 / (1 + x^2)^2 (1 - J_0(qx)) dx`` by quadrature.
+
+    With ``J_0(z) = (2/pi) int_0^{pi/2} cos(z sin psi) d psi`` and the cosine
+    transform ``int_0^inf x^2 cos(kx) / (1 + x^2)^2 dx = (pi/4)(1 - k) e^{-k}``,
+
+    .. math:: P_1(q) = \frac12 \int_0^{\pi/2}
+        \bigl[1 - (1 - k) e^{-k}\bigr]_{k = q \sin\psi} d\psi,
+
+    a smooth positive integrand, summed by Gauss-Legendre on panels geometric in
+    ``psi`` (the integrand turns over at ``psi ~ 1/q``). 1200 points per ``q``:
+    :func:`_hankel_q_minus_p1` uses it only where neither series serves.
+    """
+    total = np.zeros_like(q)
+    for lo, hi in itertools.pairwise(_P1_EDGES):
+        psi = 0.5 * (hi - lo) * _P1_NODES + 0.5 * (hi + lo)
+        k = q[:, None] * np.sin(psi)[None, :]
+        total += (-np.expm1(-k) + k * np.exp(-k)) @ (0.5 * (hi - lo) * _P1_WEIGHTS)
+    out: npt.NDArray[np.float64] = 0.5 * total
+    return out
+
+
+_P1_SERIES_MAX: float = 0.5
+_P1_CLOSED_MAX: float = 8.0
+_P1_ASYMPTOTIC_MIN: float = 40.0
+_P1_ASYMPTOTIC = np.array(
+    [m * math.comb(2 * m, m) * math.factorial(2 * m) / 4.0**m for m in range(1, 15)]
+)
+"""``m a_m`` of ``P_1 = pi/4 + sum_m m a_m q^-(2m+1)``, ``a_m = C(2m, m) (2m)! / 4^m``."""
+
+
+def _hankel_q_minus_p1(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""Return ``q - P_1(q)`` (:func:`_hankel_p1_quadrature`), without its cancellation.
+
+    With ``A = int_0^{pi/2} e^{-q sin psi} d psi = (pi/2)(I_0 - L_0)`` and
+    ``B = -A' = 1 - (pi/2)(I_1 - L_1)`` (modified Bessel and Struve functions),
+    ``P_1 = (pi/2 - A + q B)/2``, and the constant and linear terms of the power
+    series cancel exactly:
+
+    .. math:: q - P_1 = \frac{\pi}{4} \sum_{j \ge 1}
+        \Bigl[\frac{(2j+1) z^{2j}}{(j!)^2}
+        - \frac{(2j+2) z^{2j+1}}{\Gamma(j+3/2)^2}\Bigr], \qquad z = q/2,
+
+    ``3 pi q^2/16 - 2 q^3/9 + ...``, summed to ``q = 1/2``. From there to ``q = 8``
+    the same expression in closed form, ``(pi/4)(I_0 - L_0 + q (I_1 - L_1) - 1) +
+    q/2``: its cancellation costs at most 1e-13 there (``I_0(8) = 427``). Above
+    ``q = 40`` the Laplace expansion of ``A`` at ``sin psi = 0`` (the other end
+    adds ``O(e^{-q})``) gives ``P_1 = pi/4 + sum_m m a_m q^{-(2m+1)}``, its
+    fourteenth term below 1e-17. Between 8 and 40, the quadrature. Agrees with the
+    quadrature to 1e-12 relative; every branch is a few vectorized calls, so the
+    planar spin nodes keep scaling across the grid's build threads.
+    """
+    from scipy.special import gamma, iv, modstruve
+
+    out = np.empty_like(q)
+    small = q <= _P1_SERIES_MAX
+    closed = (q > _P1_SERIES_MAX) & (q <= _P1_CLOSED_MAX)
+    large = q >= _P1_ASYMPTOTIC_MIN
+    middle = ~(small | closed | large)
+
+    z = 0.5 * q[small]
+    z2 = z * z
+    even = z2.copy()  # z^(2j) / (j!)^2 at j = 1
+    odd = z2 * z / gamma(2.5) ** 2  # z^(2j+1) / Gamma(j + 3/2)^2 at j = 1
+    total = np.zeros_like(z)
+    for j in range(1, 13):  # term 13 below 1e-29 of the first for z <= 1/4
+        total += (2 * j + 1) * even - (2 * j + 2) * odd
+        even = even * z2 / (j + 1) ** 2
+        odd = odd * z2 / (j + 1.5) ** 2
+    out[small] = 0.25 * math.pi * total
+
+    qc = q[closed]
+    bessel_struve = iv(0, qc) - modstruve(0, qc) + qc * (iv(1, qc) - modstruve(1, qc))
+    out[closed] = 0.25 * math.pi * (bessel_struve - 1.0) + 0.5 * qc
+
+    ql = q[large]
+    inverse_square = 1.0 / (ql * ql)
+    power = 1.0 / ql
+    tail = np.zeros_like(ql)
+    for coefficient in _P1_ASYMPTOTIC:
+        power = power * inverse_square
+        tail += coefficient * power
+    out[large] = ql - 0.25 * math.pi - tail
+
+    out[middle] = q[middle] - _hankel_p1_quadrature(q[middle])
+    return out
+
+
+def _planar_spin_correction(
+    q: npt.NDArray[np.float64], eta: float, a: float, b: float
+) -> npt.NDArray[np.float64]:
+    r"""``C(q)``: the spin factor's addition to ``1 - chi(q)`` of one planar scatter.
+
+    In the chord variable ``x = sin(theta/2)/sqrt(eta)`` the single-scatter law on
+    the disk ``x <= x_m = 1/sqrt(eta)`` (180 degrees) is ``(1/pi)(1+x^2)^-2 R(x)``,
+    and ``R - 1 = c_1 x - c_2 x^2`` with ``c_1 = b sqrt(eta)``,
+    ``c_2 = (a + b) eta``. Its contribution to the planar ``1 - chi`` is
+
+    .. math::
+
+        C(q) = \int_0^{x_m} \frac{2x\,(R - 1)}{(1+x^2)^2}\,(1 - J_0(qx))\,dx
+             = 2c_1 I_2(q) - 2c_2 I_3(q),
+
+    reduced with ``x^2/(1+x^2)^2 = x^{-2} - (2x^2+1)/(x^2(1+x^2)^2)`` and
+    ``x^3/(1+x^2)^2 = x^{-1} - (1+x^2)^{-1}x^{-1} - x(1+x^2)^{-2}`` to the
+    non-oscillatory ``P_1`` (:func:`_hankel_q_minus_p1`), the Bessel integrals
+    :func:`_bessel_f1`, :func:`_bessel_f2`, :func:`_bessel_g3`, and the closed forms
+    :func:`_log_k0_subtracted` and ``1 - q K_1(q)``:
+
+    .. math::
+
+        I_2 = q F_1(q x_m) - (q - P_1(q)), \qquad
+        I_3 = F_2(q x_m) - D(q) - \tfrac12 (1 - qK_1(q)) + 2q^2 G_3(q x_m).
+
+    The parts beyond ``x_m`` are kept to ``x^-3`` (the leading term of each tail);
+    what is dropped is relative ``O(eta)`` of ``C``, pinned against direct
+    quadrature in ``tests/unit/test_gs_spin_factor.py``.
+
+    This is the correction on the disk alone, which ends in a jump: ``R - 1 = -a``
+    at 180 degrees. :func:`_planar_cumulative` continues it past the disk (see
+    there); the continuation is :func:`_planar_spin_continuation`.
+    """
+    x_m = 1.0 / math.sqrt(eta)
+    c1 = b * math.sqrt(eta)
+    c2 = (a + b) * eta
+    qx = q * x_m
+    i2 = q * _bessel_f1(qx) - _hankel_q_minus_p1(q)
+    i3 = (
+        _bessel_f2(qx)
+        - _log_k0_subtracted(q)
+        - 0.5 * _one_minus_unit_chi(q)
+        + 2.0 * q * q * _bessel_g3(qx)
+    )
+    out: npt.NDArray[np.float64] = 2.0 * c1 * i2 - 2.0 * c2 * i3
+    return out
+
+
+def _planar_spin_continuation(
+    q: npt.NDArray[np.float64], eta: float, a: float
+) -> npt.NDArray[np.float64]:
+    r"""Return the continuation of the spin correction past the disk.
+
+    ``-a int_{x_m}^inf 2x/(1+x^2)^2 (1 - J_0(qx)) dx = -2a q^2 G_3(q x_m) + O(a eta^2)``:
+    the spin factor held at its 180-degree value ``1 - a`` beyond the disk. Its
+    density meets the disk's at ``x_m``, so the jump that would ring through the
+    transform as ``J_1(q x_m)`` (undersampled where ``q x_m`` reaches 1e3, and
+    measured as a 1e-4 error in the first moment) leaves only a kink.
+    """
+    out: npt.NDArray[np.float64] = -2.0 * a * q * q * _bessel_g3(q / math.sqrt(eta))
+    return out
+
+
 def _hankel_exceedance_transform(
     h: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
     s_min: float,
@@ -806,7 +1268,7 @@ def _hankel_exceedance_transform(
 
 
 def _planar_cumulative(
-    eta: float, lam: float
+    eta: float, lam: float, spin: SpinCoefficients | None = None
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     r"""Planar Goudsmit-Saunderson CDF over a path of ``lam`` elastic mean free paths.
 
@@ -850,13 +1312,41 @@ def _planar_cumulative(
     first order in it. At the original VHEE nodes this fraction is at most 1e-5.
     The wider clinical domain is bounded and checked against the spherical
     series by uses_planar_construction and its boundary tests.
+
+    **With the spin factor** (``spin = (a, b)``) the law on the disk is the
+    screened-Rutherford one times ``R``, normalized by ``<R>``
+    (:func:`spin_mean_factor`). Its Levy measure is the extended screened-Rutherford
+    one at rate ``Lambda' = Lambda (1 + eta) / <R>`` plus ``Lambda'`` times the
+    signed correction ``R - 1``: on the disk the McKinley-Feshbach factor
+    (:func:`_planar_spin_correction`), beyond it ``R`` held at its 180-degree value
+    ``1 - a`` (:func:`_planar_spin_continuation`), so that the measure has no jump at
+    the disk's edge. The continuation, like the screened-Rutherford one, lies beyond
+    180 degrees and is conditioned out with it, exactly to first order in
+    ``Lambda eta``. The measure stays positive (``R >= 1 - a >= 0``), its total is
+    ``M = Lambda' (1 + (<R> - 1 - a eta)/(1 + eta))`` and the unscattered fraction
+    ``e^{-M}``. The correction is ``O(q^2)`` without a logarithm at small ``q``, so
+    the subtracted tail keeps its form with ``c = 1 - e^{-M}`` and
+    ``beta^2 = Lambda'/c``; ``spin=None`` is that construction with no correction.
     """
-    lam_p = lam * (1.0 + eta)
-    c = -math.expm1(-lam_p)
+    if spin is None:
+        lam_p = lam * (1.0 + eta)
+        mass = lam_p
+    else:
+        mean_factor = spin_mean_factor(eta, spin[0], spin[1])
+        lam_p = lam * (1.0 + eta) / mean_factor
+        mass = lam_p * (1.0 + (mean_factor - 1.0 - spin[0] * eta) / (1.0 + eta))
+    c = -math.expm1(-mass)
     beta = math.sqrt(lam_p / c)
 
     def subtracted(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        one_minus_phi = -np.expm1(-lam_p * _one_minus_unit_chi(q))
+        exponent = _one_minus_unit_chi(q)
+        if spin is not None:
+            exponent = (
+                exponent
+                + _planar_spin_correction(q, eta, spin[0], spin[1])
+                + _planar_spin_continuation(q, eta, spin[0])
+            )
+        one_minus_phi = -np.expm1(-lam_p * exponent)
         return one_minus_phi - c * _one_minus_unit_chi(beta * q)
 
     s_min = math.log(_PLANAR_Q_MIN / beta)
@@ -877,7 +1367,7 @@ def _planar_cumulative(
     f_max = 1.0 - float(exceedance(np.array([x_max]), np.array([rem_max]))[0])
     cdf = (1.0 - exceed) / f_max
     y = np.concatenate(([0.0, 0.0], 2.0 * eta * x[inside] ** 2, [2.0]))
-    cumulative = np.concatenate(([0.0, math.exp(-lam_p) / f_max], cdf, [1.0]))
+    cumulative = np.concatenate(([0.0, math.exp(-mass) / f_max], cdf, [1.0]))
     # Numerical guard, not physics: the transform's 1e-15 absolute noise must not
     # hand the condensation a CDF outside [0, 1] or a decreasing step.
     np.clip(cumulative, 0.0, 1.0, out=cumulative)
@@ -951,7 +1441,9 @@ def _widest_bin_tail_parameter(mean: float, lower_edge: float, y_max: float) -> 
     return t
 
 
-def uses_planar_construction(eta: float, theta2: float) -> bool:
+def uses_planar_construction(
+    eta: float, theta2: float, spin: SpinCoefficients | None = None
+) -> bool:
     r"""Whether a node uses planar composition of screened-Rutherford chords.
 
     The original VHEE criterion is retained: use the planar law if the last
@@ -964,32 +1456,38 @@ def uses_planar_construction(eta: float, theta2: float) -> bool:
     to 0.75% and the normalized median/p90/p99 errors to 0.5%. Wider-angle
     composition and converged series nodes retain their legacy bin means.
     Selection depends on the node, never the source energy or run options.
+    With the spin factor, ``Lambda`` and the series test are the spin law's own.
 
     Goudsmit & Saunderson, Phys. Rev. 57 (1940) 24,
     doi:10.1103/PhysRev.57.24; see the independent spherical comparison in
     tests/unit/test_gs_clinical_table.py and the 2026-12-10 decision record.
     """
-    lam = 0.5 * theta2 / first_transport_moment(eta)
+    lam = 0.5 * theta2 / law_first_transport_moment(eta, spin)
     if lam < _SERIES_MIN_LAMBDA and theta2 <= _CLINICAL_PLANAR_THETA2_MAX:
         return True
     lam_series = max(lam, _SERIES_MIN_LAMBDA)
-    g_last = float(cached_moments(eta)[-1])
+    g_last = float(law_moments(eta, spin)[-1])
     return math.exp(-lam_series * g_last) - math.exp(-lam_series) > _SERIES_CUTOFF
 
 
-_planar_cache: dict[tuple[float, float, int], tuple[npt.NDArray[np.float64], float]] = {}
+_planar_cache: dict[tuple[float, ...], tuple[npt.NDArray[np.float64], float]] = {}
 """Memo of planar nodes: the unit-mean table and the widest-bin parameter."""
 
 
+def _spin_key(spin: SpinCoefficients | None) -> tuple[float, ...]:
+    """Cache-key suffix of a node's law: empty for the spin-free law, so its keys stay."""
+    return () if spin is None else spin
+
+
 def _planar_table_and_tail(
-    eta: float, lam: float, n_u: int
+    eta: float, lam: float, n_u: int, spin: SpinCoefficients | None = None
 ) -> tuple[npt.NDArray[np.float64], float]:
     """Unit-mean scaled-deflection table (widest first) and widest-bin ``t``."""
-    key = (eta, lam, n_u)
+    key = (eta, lam, n_u, *_spin_key(spin))
     cached = _planar_cache.get(key)
     if cached is not None:
         return cached
-    y, cdf = _planar_cumulative(eta, lam)
+    y, cdf = _planar_cumulative(eta, lam, spin)
     means = _conditional_bin_means(y, cdf, n_u)
     mean = float(means.mean())
     if not mean > 0.0:  # cannot occur for lam > 0; the legacy guard's limit
@@ -1004,7 +1502,7 @@ def _planar_table_and_tail(
     return result
 
 
-_node_cache: dict[tuple[float, float, int, int, int], np.ndarray] = {}
+_node_cache: dict[tuple[float, ...], np.ndarray] = {}
 """Process-wide memo of built node tables, keyed on the node parameters and the
 build sample count. A node's value is a pure function of that key (fixed build
 seed), so sharing across sources is exact — without this, every
@@ -1023,7 +1521,11 @@ _GS_TABLE_MU_BINS: int = 4096
 
 
 def gs_scaled_deflection_table(
-    eta: float, theta2: float, n_u: int = 512, n_mu: int = _GS_TABLE_MU_BINS
+    eta: float,
+    theta2: float,
+    n_u: int = 512,
+    n_mu: int = _GS_TABLE_MU_BINS,
+    spin: SpinCoefficients | None = None,
 ) -> np.ndarray:
     r"""Tabulate the scaled deflection ``w = (1 - mu) / <1 - mu>`` in ``n_u`` bins.
 
@@ -1063,6 +1565,11 @@ def gs_scaled_deflection_table(
     ``<theta^2>`` is tail-dominated for a heavy-tailed law, so anchoring on it
     amplifies precisely the least well represented part of the distribution.
 
+    **The single-scattering law** is screened Rutherford, or with ``spin = (a, b)``
+    screened Rutherford times the McKinley-Feshbach factor
+    (:class:`McKinleyFeshbachLaw`); ``Lambda`` is then ``<theta^2> / (2 G_1)`` of
+    that law, so the anchor is unchanged and only the shape follows the law.
+
     Returns
     -------
     ndarray
@@ -1070,34 +1577,35 @@ def gs_scaled_deflection_table(
         from the widest deflection to the most forward. **Read-only and shared**
         (see :data:`_node_cache`); a consumer that needs to mutate must copy.
     """
-    if uses_planar_construction(eta, theta2):
-        return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[0]
+    if uses_planar_construction(eta, theta2, spin):
+        lam = 0.5 * theta2 / law_first_transport_moment(eta, spin)
+        return _planar_table_and_tail(eta, lam, n_u, spin)[0]
 
-    key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES)
+    key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES, *_spin_key(spin))
     cached = _node_cache.get(key)
     if cached is not None:
         return cached
-    return _legacy_table_and_tail(eta, theta2, n_u, n_mu)[0]
+    return _legacy_table_and_tail(eta, theta2, n_u, n_mu, spin)[0]
 
 
-_legacy_tail_cache: dict[tuple[float, float, int, int, int], float] = {}
+_legacy_tail_cache: dict[tuple[float, ...], float] = {}
 
 
 def _legacy_table_and_tail(
-    eta: float, theta2: float, n_u: int, n_mu: int
+    eta: float, theta2: float, n_u: int, n_mu: int, spin: SpinCoefficients | None = None
 ) -> tuple[np.ndarray, float]:
     """Legacy bin means and their normalized, backscatter-capped tail fit.
 
     Build both from the same raw sample. The cap uses the exact transport anchor,
     since normalizing a noisy raw mean otherwise moves the backscatter limit.
     """
-    key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES)
+    key = (eta, theta2, n_u, n_mu, _RAW_SAMPLES, *_spin_key(spin))
     cached = _node_cache.get(key)
     tail = _legacy_tail_cache.get(key)
     if cached is not None and tail is not None:
         return cached, tail
 
-    raw = _gs_raw_cosines(eta, theta2, n_mu)
+    raw = _gs_raw_cosines(eta, theta2, n_mu, spin)
     # Equal-probability bins; entry i is the conditional mean of 1 - mu over bin i.
     one_minus_mu = (1.0 - raw).reshape(n_u, raw.size // n_u).mean(axis=1)
     mean = float(one_minus_mu.mean())
@@ -1128,7 +1636,9 @@ def _legacy_table_and_tail(
     return normalized, tail
 
 
-def gs_widest_bin_tail(eta: float, theta2: float, n_u: int = 512) -> float:
+def gs_widest_bin_tail(
+    eta: float, theta2: float, n_u: int = 512, spin: SpinCoefficients | None = None
+) -> float:
     r"""Return the node's widest-bin parameter t, zero if no tail can be fitted.
 
     **Stated approximation.** Replace the widest equal-probability bin's atom
@@ -1149,18 +1659,21 @@ def gs_widest_bin_tail(eta: float, theta2: float, n_u: int = 512) -> float:
     entry of each grid row; neither the row format nor the sampler changes.
     Goudsmit & Saunderson, doi:10.1103/PhysRev.57.24.
     """
-    if uses_planar_construction(eta, theta2):
-        return _planar_table_and_tail(eta, 0.5 * theta2 / first_transport_moment(eta), n_u)[1]
-    return _legacy_table_and_tail(eta, theta2, n_u, _GS_TABLE_MU_BINS)[1]
+    if uses_planar_construction(eta, theta2, spin):
+        lam = 0.5 * theta2 / law_first_transport_moment(eta, spin)
+        return _planar_table_and_tail(eta, lam, n_u, spin)[1]
+    return _legacy_table_and_tail(eta, theta2, n_u, _GS_TABLE_MU_BINS, spin)[1]
 
 
-def gs_node_row(eta: float, theta2: float, n_u: int = 512) -> npt.NDArray[np.float64]:
+def gs_node_row(
+    eta: float, theta2: float, n_u: int = 512, spin: SpinCoefficients | None = None
+) -> npt.NDArray[np.float64]:
     """One grid row: the ``n_u`` scaled-deflection entries, then the widest-bin ``t``.
 
     Fresh (writable) array; :func:`_fill_rectangle` copies it into the grid.
     """
-    table = gs_scaled_deflection_table(eta, theta2, n_u=n_u, n_mu=_GS_TABLE_MU_BINS)
-    return np.concatenate((table, [gs_widest_bin_tail(eta, theta2, n_u)]))
+    table = gs_scaled_deflection_table(eta, theta2, n_u=n_u, n_mu=_GS_TABLE_MU_BINS, spin=spin)
+    return np.concatenate((table, [gs_widest_bin_tail(eta, theta2, n_u, spin)]))
 
 
 _RAW_SAMPLES: int = 1 << 19
@@ -1171,7 +1684,9 @@ A multiple of any ``n_u`` the sampler uses, so the bin averages in
 """
 
 
-def _gs_raw_cosines(eta: float, theta2: float, n_mu: int) -> np.ndarray:
+def _gs_raw_cosines(
+    eta: float, theta2: float, n_mu: int, spin: SpinCoefficients | None = None
+) -> np.ndarray:
     """Equally weighted deflection cosines for one ``(eta, <theta^2>)`` pair.
 
     Ascending, one per equal-probability slot, so the caller can condense them
@@ -1180,19 +1695,19 @@ def _gs_raw_cosines(eta: float, theta2: float, n_mu: int) -> np.ndarray:
     reconstruction cannot represent a lightly scattered distribution, and the
     series elsewhere, where it is accurate and far cheaper.
     """
-    g1 = first_transport_moment(eta)
+    g1 = law_first_transport_moment(eta, spin)
     lam = 0.5 * theta2 / g1
 
     if lam < _SERIES_MIN_LAMBDA:
         rng = np.random.default_rng(_MC_TABLE_SEED)
-        return np.sort(_mc_gs_cosines(eta, lam, _RAW_SAMPLES, rng))
+        return np.sort(_mc_gs_cosines(eta, lam, _RAW_SAMPLES, rng, spin))
 
     # Log grid in 1 - mu: the deflection spans decades and a uniform mu grid
     # would leave the peak — where the probability is — unresolved.
     one_minus_mu = np.geomspace(1.0e-12, 2.0, n_mu)
     mu_grid = np.clip(1.0 - one_minus_mu, -1.0, 1.0)[::-1]
     mu_grid[0], mu_grid[-1] = -1.0, 1.0
-    cdf = gs_cumulative(lam, cached_moments(eta), mu_grid)
+    cdf = gs_cumulative(lam, law_moments(eta, spin), mu_grid)
     # Midpoint sampling of the inverse CDF gives equally weighted representatives
     # without an extreme order statistic at either end.
     u = (np.arange(_RAW_SAMPLES) + 0.5) / _RAW_SAMPLES
@@ -1263,6 +1778,10 @@ class GSGridTables:
         Equal-probability bins per table.
     bins_per_log
         Grid nodes per natural log in both axes.
+    law
+        The single-scattering law the nodes are built with: ``None`` for screened
+        Rutherford, else the spin law whose coefficients each node takes at its
+        own eta (:meth:`McKinleyFeshbachLaw.coefficients`).
     """
 
     values: npt.NDArray[np.float64]
@@ -1270,9 +1789,20 @@ class GSGridTables:
     iy0: int
     n_u: int
     bins_per_log: float
+    law: McKinleyFeshbachLaw | None = None
 
 
-_grid_cache: dict[tuple[int, int, int, int, int, float, int, int], GSGridTables] = {}
+def _law_key(law: McKinleyFeshbachLaw | None) -> tuple[str, ...]:
+    """Key suffix of a law: empty for screened Rutherford, so its keys are unchanged."""
+    return () if law is None else (law.identity,)
+
+
+def _law_spin(law: McKinleyFeshbachLaw | None, eta: float) -> SpinCoefficients | None:
+    """Return the law's coefficients at a node's eta, or None for screened Rutherford."""
+    return None if law is None else law.coefficients(eta)
+
+
+_grid_cache: dict[tuple[int | float | str, ...], GSGridTables] = {}
 _grid_cache_lock = threading.Lock()
 
 
@@ -1289,12 +1819,21 @@ rows gained the widest-bin parameter and the planar construction replaced the
 nodes at VHEE screening; its legacy nodes were bit-identical to version 1.
 Version 3 (2026-12-10) adds bounded planar clinical composition and fits a
 widest-bin law to remaining legacy nodes. Version-2 grids cannot be reused.
+A grid built with a spin law (:class:`McKinleyFeshbachLaw`) is keyed on this plus
+:data:`_GS_SPIN_CONSTRUCTION_VERSION` and the law's identity, in its own file; the
+screened-Rutherford key is unchanged by the law's existence.
 Nothing else invalidates
 the cache — node values are pure functions of
 the node coordinates and this algorithm, so materials, geometries, cutoffs,
 sources and even the screening/scattering-power *data* only move the requested
 window, which the cache handles by extension, not rebuild.
 """
+
+_GS_SPIN_CONSTRUCTION_VERSION: int = 1
+"""Version of the spin-law node construction (2026-12-18: the McKinley-Feshbach
+factor in the moments, the thinned single scatters and the planar correction with
+its continuation past 180 degrees). Bump it when any of those change; it keys only
+law grids, so the screened-Rutherford cache is never invalidated by it."""
 
 _GS_GRID_CACHE_DIR: Path = Path.home() / ".cache" / "pyradmc" / "gs-grid"
 """Default home of the persistent grid, beside the EPICS library cache."""
@@ -1304,20 +1843,21 @@ _lazy_grid_cache: dict[Path, GSGridTables] = {}
 """Reference windows, guarded by ``_grid_cache_lock`` along with disk writes."""
 
 
-_row_cache: dict[tuple[float, float, int, int, int], npt.NDArray[np.float64]] = {}
+_row_cache: dict[tuple[float | int | str, ...], npt.NDArray[np.float64]] = {}
 """Process-wide memo of grid rows (table plus widest-bin parameter) read from the
-persistent grid, keyed like :data:`_node_cache` but separate from it: a row is one
-entry longer than the table that key returns."""
+persistent grid, keyed like :data:`_node_cache` (plus the law's identity) but
+separate from it: a row is one entry longer than the table that key returns."""
 
 
 def _memo_grid_node(grid: GSGridTables, ix: int, iy: int) -> npt.NDArray[np.float64]:
     """Share an owned node row without pinning obsolete grid allocations."""
-    key = (
+    key: tuple[float | int | str, ...] = (
         math.exp(ix / grid.bins_per_log),
         math.exp(iy / grid.bins_per_log),
         grid.n_u,
         _GS_TABLE_MU_BINS,
         _RAW_SAMPLES,
+        *_law_key(grid.law),
     )
     row = _row_cache.get(key)
     if row is None:
@@ -1327,15 +1867,18 @@ def _memo_grid_node(grid: GSGridTables, ix: int, iy: int) -> npt.NDArray[np.floa
     return row
 
 
-def gs_grid_node(ix: int, iy: int) -> npt.NDArray[np.float64]:
+def gs_grid_node(
+    ix: int, iy: int, law: McKinleyFeshbachLaw | None = None
+) -> npt.NDArray[np.float64]:
     """Read one immutable node, extending the shared persistent rectangle."""
     with _grid_cache_lock:
-        return _memo_grid_node(_reference_grid(ix, ix, iy, iy), ix, iy)
+        return _memo_grid_node(_reference_grid(ix, ix, iy, iy, law), ix, iy)
 
 
 def gs_grid_nodes(
     ix: int,
     iy: int,
+    law: McKinleyFeshbachLaw | None = None,
 ) -> tuple[
     npt.NDArray[np.float64],
     npt.NDArray[np.float64],
@@ -1348,9 +1891,11 @@ def gs_grid_nodes(
     Cold runs grow only the containing rectangle, using the eager builder's
     column parallelism for sufficiently large extensions. The common grid
     lock serializes reads, extension and writes with device shard threads.
+    ``law`` selects the single-scattering law's grid (``None``: screened
+    Rutherford), each in its own persistent file.
     """
     with _grid_cache_lock:
-        grid = _reference_grid(ix, ix + 1, iy, iy + 1)
+        grid = _reference_grid(ix, ix + 1, iy, iy + 1, law)
         return (
             _memo_grid_node(grid, ix, iy),
             _memo_grid_node(grid, ix + 1, iy),
@@ -1359,7 +1904,9 @@ def gs_grid_nodes(
         )
 
 
-def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
+def _reference_grid(
+    ix0: int, ix1: int, iy0: int, iy1: int, law: McKinleyFeshbachLaw | None = None
+) -> GSGridTables:
     """Ensure rectangle coverage; caller must hold ``_grid_cache_lock``."""
     from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES
 
@@ -1371,13 +1918,13 @@ def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
             and iy1 < grid.iy0 + grid.values.shape[1]
         )
 
-    path = _grid_cache_file(_GS_GRID_CACHE_DIR)
+    path = _grid_cache_file(_GS_GRID_CACHE_DIR, law)
     stored = _lazy_grid_cache.get(path)
     if stored is not None and covers(stored):
         return stored
     # An eager build (or another process) may have extended the file since
     # our first read. Re-read before writing, including a coverage early-out.
-    latest = _load_grid_cache(path)
+    latest = _load_grid_cache(path, law)
     if latest is not None:
         stored = latest
         stored.values.flags.writeable = False
@@ -1389,17 +1936,19 @@ def _reference_grid(ix0: int, ix1: int, iy0: int, iy1: int) -> GSGridTables:
         ix0, iy0 = min(ix0, stored.ix0), min(iy0, stored.iy0)
         ix1 = max(ix1, stored.ix0 + stored.values.shape[0] - 1)
         iy1 = max(iy1, stored.iy0 + stored.values.shape[1] - 1)
-    values = _fill_rectangle(ix0, ix1, iy0, iy1, stored, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
-    grid = GSGridTables(values, ix0, iy0, _GS_TABLE_NODES, _GS_BINS_PER_LOG)
+    values = _fill_rectangle(ix0, ix1, iy0, iy1, stored, _GS_TABLE_NODES, _GS_BINS_PER_LOG, law=law)
+    grid = GSGridTables(values, ix0, iy0, _GS_TABLE_NODES, _GS_BINS_PER_LOG, law)
     _lazy_grid_cache[path] = grid
     _try_save_grid_cache(path, grid)
     return grid
 
 
-def _grid_cache_key() -> tuple[float | int | str, ...]:
+def _grid_cache_key(law: McKinleyFeshbachLaw | None = None) -> tuple[float | int | str, ...]:
     """Return the construction identity the persistent cache is keyed on.
 
-    Includes numpy's feature version: ``Generator`` distribution streams
+    A spin law appends :data:`_GS_SPIN_CONSTRUCTION_VERSION` and its identity;
+    screened Rutherford (``law=None``) keeps the key it always had. Includes
+    numpy's feature version: ``Generator`` distribution streams
     (``poisson``, ``permutation``) are not guaranteed stable across numpy
     feature releases, and a stale grid would silently drift bit-wise from what
     the reference backend builds in-process — one clean rebuild per numpy
@@ -1425,18 +1974,18 @@ def _grid_cache_key() -> tuple[float | int | str, ...]:
         _PLANAR_Q_MIN,
         _PLANAR_Q_MAX,
         _CLINICAL_PLANAR_THETA2_MAX,
-    )
+    ) + (() if law is None else (_GS_SPIN_CONSTRUCTION_VERSION, law.identity))
 
 
-def _grid_cache_file(cache_dir: Path) -> Path:
+def _grid_cache_file(cache_dir: Path, law: McKinleyFeshbachLaw | None = None) -> Path:
     """One file per construction identity; distinct identities never collide."""
-    digest = hashlib.sha256(repr(_grid_cache_key()).encode()).hexdigest()[:16]
+    digest = hashlib.sha256(repr(_grid_cache_key(law)).encode()).hexdigest()[:16]
     return cache_dir / f"gs-grid-{digest}.npz"
 
 
-def _load_grid_cache(path: Path) -> GSGridTables | None:
+def _load_grid_cache(path: Path, law: McKinleyFeshbachLaw | None = None) -> GSGridTables | None:
     """Read a stored grid, or None on absence, corruption, or key mismatch."""
-    key = _grid_cache_key()
+    key = _grid_cache_key(law)
     # Version 1 grids (whose older identity lacked the inverse-CDF resolution)
     # are not read: their rows lack the widest-bin parameter and their VHEE
     # nodes are the defective legacy ones. Version 2 has the same row width
@@ -1457,6 +2006,7 @@ def _load_grid_cache(path: Path) -> GSGridTables | None:
                 iy0=int(stored["iy0"]),
                 n_u=_GS_TABLE_NODES,
                 bins_per_log=_GS_BINS_PER_LOG,
+                law=law,
             )
     except Exception:  # a damaged cache entry must never take the run down
         _log.warning("unreadable GS grid cache at %s; rebuilding", path)
@@ -1478,7 +2028,7 @@ def _save_grid_cache(path: Path, grid: GSGridTables) -> None:
             values=grid.values,
             ix0=grid.ix0,
             iy0=grid.iy0,
-            key=repr(_grid_cache_key()),
+            key=repr(_grid_cache_key(grid.law)),
         )
         temporary.replace(path)
     finally:
@@ -1512,11 +2062,14 @@ def _fill_rectangle(
     nodes: int,
     bins: float,
     max_workers: int | None = None,
+    *,
+    law: McKinleyFeshbachLaw | None = None,
 ) -> npt.NDArray[np.float64]:
     """Fill a rectangle containing ``stored``, reusing its rows bit-for-bit.
 
     Both callers hold the grid lock. Workers build separate eta columns;
     deterministic nodes make scheduling independent of the returned values.
+    ``stored`` must be a grid of the same ``law``.
     """
     n_columns = ix1 - ix0 + 1
     n_rows = iy1 - iy0 + 1
@@ -1524,6 +2077,7 @@ def _fill_rectangle(
     def build_column(column: int) -> npt.NDArray[np.float64]:
         i = ix0 + column
         eta = math.exp(i / bins)
+        spin = _law_spin(law, eta)
         result = np.empty((n_rows, nodes + 1))
         for row in range(n_rows):
             j = iy0 + row
@@ -1534,7 +2088,7 @@ def _fill_rectangle(
             ):
                 result[row] = stored.values[i - stored.ix0, j - stored.iy0]
             else:
-                result[row] = gs_node_row(eta, math.exp(j / bins), n_u=nodes)
+                result[row] = gs_node_row(eta, math.exp(j / bins), n_u=nodes, spin=spin)
         return result
 
     new_cells = n_columns * n_rows
@@ -1577,6 +2131,7 @@ def build_gs_grid(
     bins_per_log: float | None = None,
     max_workers: int | None = None,
     cache_dir: Path | str | None = None,
+    law: McKinleyFeshbachLaw | None = None,
 ) -> GSGridTables:
     """Precompute every deflection table inside a reachable-key window.
 
@@ -1619,6 +2174,11 @@ def build_gs_grid(
     grid in tens of milliseconds instead of paying the ~30 s cold build once
     per run. Builds with overridden grid constants are test instruments and
     stay in-memory.
+
+    **The single-scattering law** is screened Rutherford unless ``law`` gives a
+    spin law; each law is its own grid, memoized and persisted under its own key
+    (:func:`_grid_cache_key`). A whole transport window over several laws is
+    :func:`build_gs_material_grid`.
     """
     from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES, _GS_THETA2_MIN
 
@@ -1636,7 +2196,17 @@ def build_gs_grid(
     iy_top = math.floor(math.log(theta2_max) * bins) + 1
 
     use_disk = theta2_min is None and n_u is None and bins_per_log is None
-    key = (ix0, ix_top, iy0, iy_top, nodes, bins, _RAW_SAMPLES, _GS_TABLE_MU_BINS)
+    key: tuple[int | float | str, ...] = (
+        ix0,
+        ix_top,
+        iy0,
+        iy_top,
+        nodes,
+        bins,
+        _RAW_SAMPLES,
+        _GS_TABLE_MU_BINS,
+        *_law_key(law),
+    )
     with _grid_cache_lock:
         cached = _grid_cache.get(key)
         if cached is not None:
@@ -1646,9 +2216,9 @@ def build_gs_grid(
         cache_file = None
         if use_disk:
             directory = _GS_GRID_CACHE_DIR if cache_dir is None else Path(cache_dir)
-            cache_file = _grid_cache_file(directory)
+            cache_file = _grid_cache_file(directory, law)
             started = time.perf_counter()
-            stored = _load_grid_cache(cache_file)
+            stored = _load_grid_cache(cache_file, law)
             if stored is not None:
                 s_ix_top = stored.ix0 + stored.values.shape[0] - 1
                 s_iy_top = stored.iy0 + stored.values.shape[1] - 1
@@ -1673,8 +2243,10 @@ def build_gs_grid(
                 ix_top = max(ix_top, s_ix_top)
                 iy_top = max(iy_top, s_iy_top)
 
-        values = _fill_rectangle(ix0, ix_top, iy0, iy_top, stored, nodes, bins, max_workers)
-        grid = GSGridTables(values=values, ix0=ix0, iy0=iy0, n_u=nodes, bins_per_log=bins)
+        values = _fill_rectangle(
+            ix0, ix_top, iy0, iy_top, stored, nodes, bins, max_workers, law=law
+        )
+        grid = GSGridTables(values=values, ix0=ix0, iy0=iy0, n_u=nodes, bins_per_log=bins, law=law)
         if cache_file is not None:
             _try_save_grid_cache(cache_file, grid)
         _grid_cache[key] = grid
@@ -1721,3 +2293,102 @@ def gs_window_from_tables(
         )
     )
     return float(log_eta.min()), float(log_eta.max()), ceiling
+
+
+@dataclass(frozen=True)
+class GSMaterialGrid:
+    """A transport window's grid when materials scatter with different laws.
+
+    Attributes
+    ----------
+    grid
+        The stacked grid a device uploads: one block of eta columns per distinct
+        law, consecutive along the eta axis, all on the window's common theta2
+        rows. Its ``law`` is ``None`` because it is no single law's grid, and it is
+        never persisted (each block is, as its law's own grid).
+    log_eta
+        The ``log_eta`` table a device kernel must key this grid with: each
+        material's row shifted by a whole number of nodes, so that the kernel's
+        unchanged lookup lands in that material's block. ``None`` when every
+        present material scatters with screened Rutherford: the grid is then the
+        one :func:`build_gs_grid` gives for the joint window, keyed by the tables'
+        own ``log_eta``, exactly as before laws existed.
+    """
+
+    grid: GSGridTables
+    log_eta: npt.NDArray[np.float64] | None
+
+
+def build_gs_material_grid(
+    tables: CrossSectionTables,
+    materials: Sequence[int],
+    laws: Sequence[McKinleyFeshbachLaw | None],
+) -> GSMaterialGrid:
+    r"""Build the device grid for the materials present, each with its own law.
+
+    ``laws[m]`` is material ``m``'s single-scattering law
+    (:meth:`~pyradmc.data.interface.CrossSectionSource.elastic_spin_factor`). With
+    no law anywhere this is :func:`build_gs_grid` on
+    :func:`gs_window_from_tables`, bit for bit, and no ``log_eta`` is returned.
+
+    Otherwise materials are grouped by law (materials of one composition share a
+    block) and each group gets the eta columns its own ``log_eta`` rows reach,
+    plus **one node of margin on either side**: the kernel interpolates
+    ``log_eta`` in float32, and a key a rounding below a block's lowest node must
+    still bracket two nodes of that block's law, not the neighbouring block's last
+    column. The blocks are stacked along eta, the first at its own node index, so
+    the first group's ``log_eta`` is unshifted; every other group's rows move by
+    ``shift / bins_per_log`` with ``shift`` the integer node offset of its block.
+    A constant shift commutes with the kernel's linear interpolation in energy,
+    and being a multiple of a quarter it changes the float32 key only by rounding.
+
+    Each block is its law's persistent grid (:func:`build_gs_grid` with ``law``),
+    so a later run with the same materials loads every block from disk.
+
+    Costs: one eta block per distinct law instead of one shared window, so memory
+    and a cold build scale with the number of distinct present compositions
+    (about 22 MB of float64 rows and 30 s of 16-thread build per material for a
+    20 MeV window; float32 halves the device copy).
+    """
+    from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES, _GS_THETA2_MIN
+
+    rows = sorted({int(m) for m in materials})
+    log_eta_min, log_eta_max, theta2_max = gs_window_from_tables(tables, rows)
+    if all(laws[m] is None for m in rows):
+        return GSMaterialGrid(build_gs_grid(log_eta_min, log_eta_max, theta2_max), None)
+
+    bins = _GS_BINS_PER_LOG
+    iy0 = math.floor(math.log(_GS_THETA2_MIN) * bins)
+    iy_top = math.floor(math.log(theta2_max) * bins) + 1
+    groups: dict[McKinleyFeshbachLaw | None, list[int]] = {}
+    for m in rows:
+        groups.setdefault(laws[m], []).append(m)
+
+    shifted = np.array(tables.log_eta, dtype=np.float64, copy=True)
+    blocks: list[npt.NDArray[np.float64]] = []
+    ix_base: int | None = None
+    offset = 0
+    for law, members in groups.items():
+        ix_lo = math.floor(float(tables.log_eta[members].min()) * bins) - 1
+        ix_hi = math.floor(float(tables.log_eta[members].max()) * bins) + 2
+        # Mid-node bounds, so build_gs_grid's floors give exactly [ix_lo, ix_hi].
+        grid = build_gs_grid((ix_lo + 0.5) / bins, (ix_hi - 0.5) / bins, theta2_max, law=law)
+        blocks.append(
+            grid.values[
+                ix_lo - grid.ix0 : ix_hi - grid.ix0 + 1,
+                iy0 - grid.iy0 : iy_top - grid.iy0 + 1,
+            ]
+        )
+        if ix_base is None:
+            ix_base = ix_lo
+        shift = ix_base + offset - ix_lo
+        if shift:
+            shifted[members] += shift / bins
+        offset += ix_hi - ix_lo + 1
+    assert ix_base is not None
+    values = np.ascontiguousarray(np.concatenate(blocks, axis=0))
+    values.flags.writeable = False
+    stacked = GSGridTables(
+        values=values, ix0=ix_base, iy0=iy0, n_u=_GS_TABLE_NODES, bins_per_log=bins
+    )
+    return GSMaterialGrid(stacked, shifted)
