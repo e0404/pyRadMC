@@ -50,8 +50,9 @@ Geant4's step limits).
    changed (AGENTS.md section 8).
 
 A fourth check holds the matching-voxel rule (docs/decisions.md, "Chords across matching
-voxels") at the edge of a nonzero tolerance: a density step just inside it, which a hinge
-chord walks across, and one just outside it, which cuts the chord as before.
+voxels"; an option, off by default, which this check asks for) at the edge of a nonzero
+tolerance: a density step just inside it, which a hinge chord walks across, and one just
+outside it, which cuts the chord as before. The first three run the default, the rule off.
 
 **Which path.** These cavities are sealed in water, so they are not exterior air and the
 shipped default leaves them on the current stepping with no opt-out needed; the gates above
@@ -119,7 +120,7 @@ def _gap_to_wall(
     step_energy_fraction: float | None = None,
     n_histories: int | None = None,
     long_steps: bool = False,
-    matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
+    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
 ) -> tuple[float, float, float]:
     """(gap/wall ratio, its sigma, upstream/downstream wall ratio) on CUDA.
 

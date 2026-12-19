@@ -9,7 +9,8 @@ decision 2026-12-18, "Chords across matching voxels"). These tests pin the geome
 of that rule on the host and as Warp-compiled float32 twins:
 
 - :func:`voxels_match`: same material index, and density within a relative tolerance;
-  a negative tolerance matches nothing (the rule before the decision).
+  a negative tolerance matches nothing (an instrument of the helpers only; the run
+  options refuse it and take ``None`` for the rule off).
 - :func:`chord_voxel_step`: the voxel walk of a straight chord, one face at a time,
   measured from the chord's start.
 - :func:`chord_face_cut`: where a chord is cut, if at all: at the first face whose
@@ -39,7 +40,12 @@ from pyradmc.geometry.grid import (
     voxel_face_axis,
     voxels_match,
 )
-from pyradmc.transport.electron import BOUNDARY_NUDGE_CM, deposit_chord
+from pyradmc.transport.electron import (
+    BOUNDARY_NUDGE_CM,
+    MATCHING_VOXEL_TOLERANCE,
+    check_matching_voxel_tolerance,
+    deposit_chord,
+)
 from tests.conftest import SEED
 
 NUDGE = BOUNDARY_NUDGE_CM
@@ -82,6 +88,26 @@ def _unit(rng: np.random.Generator) -> tuple[float, float, float]:
     v = rng.normal(size=3)
     v /= np.linalg.norm(v)
     return float(v[0]), float(v[1]), float(v[2])
+
+
+# --- the option -----------------------------------------------------------------------
+
+
+def test_the_rule_is_off_by_default() -> None:
+    """``None`` is the default and means the rule off (maintainer decision 2026-12-19)."""
+    assert MATCHING_VOXEL_TOLERANCE is None
+    check_matching_voxel_tolerance(None)
+
+
+@pytest.mark.parametrize("tolerance", [0.0, 0.005, 0.05, 1.0])
+def test_a_finite_nonnegative_tolerance_is_accepted(tolerance: float) -> None:
+    check_matching_voxel_tolerance(tolerance)
+
+
+@pytest.mark.parametrize("tolerance", [-1.0, -1e-12, math.nan, math.inf, -math.inf])
+def test_a_negative_or_non_finite_tolerance_is_refused(tolerance: float) -> None:
+    with pytest.raises(ValueError, match="matching_voxel_tolerance"):
+        check_matching_voxel_tolerance(tolerance)
 
 
 # --- voxels_match -------------------------------------------------------------------

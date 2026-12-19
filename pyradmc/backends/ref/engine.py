@@ -168,7 +168,7 @@ class ReferenceEngine:
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
-        matching_voxel_tolerance: float,
+        matching_voxel_tolerance: float | None,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
@@ -223,7 +223,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -297,15 +297,18 @@ class ReferenceEngine:
             where a deposit is filed — so the energy books and the transported
             histories are identical either way.
         matching_voxel_tolerance
-            Relative density tolerance under which a neighbouring voxel of the same
-            material *matches*: an electron's hinge chord is not cut at the face
-            into it, and its deposit is split at that face
-            (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`). The
-            default 0 matches identical voxels only, which removes the voxel-lattice
-            bias in homogeneous regions exactly. Accuracy-defining (AGENTS.md
-            2.8): a positive value is a measurement instrument until the
-            maintainer chooses one; a negative value matches nothing, the rule
-            before 2026-12-18, and is a test instrument (AGENTS.md 2.10).
+            The matching-voxel option
+            (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`).
+            ``None``, the default, is the rule off: every electron hinge chord is
+            cut at the first voxel face it reaches, the code before the option.
+            A tolerance ``>= 0`` switches it on: a chord is not cut at a face into
+            a voxel of the same material whose density is within that fraction of
+            the substep's (0: identical voxels only, which removes the
+            voxel-lattice bias in homogeneous regions exactly), and its deposit is
+            split at that face. Negative is refused. Accuracy-defining (AGENTS.md
+            2.8): choosing a tolerance, or switching the rule on by default, is
+            the maintainer's decision; on CUDA the rule costs about twice the run
+            time.
         step_energy_fraction
             Maximum fraction of CSDA range per electron substep; ``None``
             (default) resolves to the selected ``msc_model``'s validated
@@ -478,7 +481,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",

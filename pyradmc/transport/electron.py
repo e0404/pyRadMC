@@ -59,13 +59,14 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   a substep, as in every production code; the decoupling error is bounded by the
   gyration-angle cap :data:`LORENTZ_STEP_ANGLE_MAX`. Outside the grid there is no
   field: a charged particle born outside flies straight to the entry face.
-- **Chords across matching voxels** (maintainer decision 2026-12-18): the substep is
-  capped at the next voxel face along its start direction, but a hinge chord that
-  the deflection (or, under a field, the bend) carries across a face is cut there only
-  if the voxel beyond does not match the substep's medium: same material, density
-  within :data:`MATCHING_VOXEL_TOLERANCE` relative (0 by default, exact identity).
-  Into matching voxels the chord walks on, and is cut at the first face whose next
-  voxel does not match or that leaves the grid
+- **Chords across matching voxels**, an option, off by default (maintainer
+  decisions 2026-12-18 and 2026-12-19): the substep is capped at the next voxel face
+  along its start direction, and by default a hinge chord that the deflection (or,
+  under a field, the bend) carries across a face is cut there. With
+  ``matching_voxel_tolerance`` set, it is cut there only if the voxel beyond does
+  not match the substep's medium: same material, density within that tolerance
+  relative (0: exact identity). Into matching voxels the chord walks on, and is cut
+  at the first face whose next voxel does not match or that leaves the grid
   (:func:`~pyradmc.geometry.grid.chord_face_cut`); its loss is filed voxel by voxel
   in proportion to the path in each (:func:`deposit_chord`). Each such chord is
   charged at the substep's start medium and, under a non-uniform field map, keeps
@@ -269,15 +270,20 @@ fractions were measured to need path-length corrections that 0.20 does not.
 """
 
 
-def check_matching_voxel_tolerance(tolerance: float) -> None:
-    """Refuse a ``matching_voxel_tolerance`` that is not a finite number.
+def check_matching_voxel_tolerance(tolerance: float | None) -> None:
+    """Refuse a ``matching_voxel_tolerance`` that is neither ``None`` nor finite and >= 0.
 
-    Any finite value has a meaning (:data:`MATCHING_VOXEL_TOLERANCE`; negative matches
-    nothing); NaN would silently match nothing and infinity any density. The engines
-    call this before a run, since a kernel cannot raise.
+    ``None`` is the rule off (:data:`MATCHING_VOXEL_TOLERANCE`); a finite tolerance
+    ``>= 0`` is the rule on. A negative one would match nothing, which is the rule
+    off by another name; NaN would silently match nothing and infinity any density.
+    The engines call this before a run, since a kernel cannot raise.
     """
-    if not math.isfinite(tolerance):
-        raise ValueError(f"matching_voxel_tolerance must be finite, got {tolerance}")
+    if tolerance is None:
+        return
+    if not math.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError(
+            f"matching_voxel_tolerance must be None or a finite number >= 0, got {tolerance}"
+        )
 
 
 def default_step_energy_fraction(msc_model: str) -> float:
@@ -365,24 +371,26 @@ is shared verbatim with the Warp kernel so both backends truncate at identical
 positions; 1 micrometre is far below any voxel edge, and its short over-step is charged
 to the crossed voxel's stopping power, so it is physically consistent, not a leak."""
 
-MATCHING_VOXEL_TOLERANCE: float = 0.0
-"""Relative density tolerance under which a neighbouring voxel *matches*, default 0.
+MATCHING_VOXEL_TOLERANCE: float | None = None
+"""Default ``matching_voxel_tolerance``: ``None``, the matching-voxel rule off.
 
-A hinge chord is not cut at a voxel face into a voxel of the substep's material whose
-density is within this fraction of the substep's (:func:`~pyradmc.geometry.grid.
-chord_face_cut`; maintainer decision 2026-12-18, docs/decisions.md "Chords across
-matching voxels"). The random hinge sets its deflection for the planned substep, and
-a chord cut at a face walks less than that plan: on a regular lattice the cut is
-systematic, and a zero-width electron pencil on a voxel corner read 2 to 7 % low in
-the distal falloff at 6 to 20 MeV on 2 to 3 mm voxels. Between matching voxels there
-is no interface to stop at, so the chord is walked in full, its deposit split at the
-faces it crosses. Zero asks for the identical density and material, which is exact:
-the chord then never leaves the medium its loss was charged in. A positive value
-lets a chord carry its substep's density into a neighbour up to that fraction
-different (a CT soft-tissue grid; the measured trade-off is in the decision record),
-and is the maintainer's choice, not a default. A negative value matches nothing:
-every face cuts, the rule before 2026-12-18 bit for bit, kept as a test instrument
-(AGENTS.md 2.10). Accuracy-defining (section 2.8)."""
+With a tolerance set (``>= 0``), a hinge chord is not cut at a voxel face into a
+voxel of the substep's material whose density is within that fraction of the
+substep's (:func:`~pyradmc.geometry.grid.chord_face_cut`; maintainer decisions
+2026-12-18 and 2026-12-19, docs/decisions.md "Chords across matching voxels"). The
+random hinge sets its deflection for the planned substep, and a chord cut at a face
+walks less than that plan: on a regular lattice the cut is systematic, and a
+zero-width electron pencil on a voxel corner read 2 to 7 % low in the distal falloff
+at 6 to 20 MeV on 2 to 3 mm voxels. Between matching voxels there is no interface to
+stop at, so the chord is walked in full, its deposit split at the faces it crosses.
+Zero asks for the identical density and material, which is exact: the chord then
+never leaves the medium its loss was charged in. A positive value lets a chord carry
+its substep's density into a neighbour up to that fraction different (a CT
+soft-tissue grid; the measured trade-off is in the decision record). The rule is off
+by default because on CUDA it costs about twice the run time; the default path is the
+code before it, bit for bit. Choosing a tolerance, or switching the rule on by
+default for some runs, is the maintainer's decision. Accuracy-defining (section
+2.8)."""
 
 
 SUBSTEP_DEPOSIT_CAP = 1024
@@ -564,7 +572,7 @@ def electron_steps(
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
     air_gap: AirGap | None = None,
-    matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
+    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
 ) -> float:
     """Transport one electron or positron; secondaries go to ``spawn``.
 
@@ -645,12 +653,13 @@ def electron_steps(
     stops or leaves the box (module docstring); what it leaves in the air is
     booked as escaped. Under ``"vacuum"`` it is not read.
 
-    ``matching_voxel_tolerance`` is the relative density tolerance under which a
-    neighbouring voxel of the same material *matches* (:data:`MATCHING_VOXEL_TOLERANCE`,
-    default 0: identical density): a hinge chord is not cut at a face into a matching
-    voxel, and its deposit is split at the faces it crosses. Negative matches nothing,
-    the rule before 2026-12-18 (a test instrument). The air outside the grid and a
-    long exterior-air step are unaffected.
+    ``matching_voxel_tolerance`` switches on the matching-voxel rule
+    (:data:`MATCHING_VOXEL_TOLERANCE`; default ``None``, off): with a tolerance
+    ``>= 0``, the relative density under which a neighbouring voxel of the same
+    material *matches*, a hinge chord is not cut at a face into a matching voxel, and
+    its deposit is split at the faces it crosses. Off, every chord is cut at the
+    first face it reaches, the code before the option statement for statement. The
+    air outside the grid and a long exterior-air step are unaffected.
     """
     if msc_model not in ("gaussian", "gs"):
         raise ValueError(f"unknown msc_model {msc_model!r}; expected 'gaussian' or 'gs'")
@@ -828,7 +837,25 @@ def electron_steps(
         medium_density: float,
         medium: int,
     ) -> tuple[float, int, float]:
-        """:func:`~pyradmc.geometry.grid.chord_face_cut` against a substep's medium."""
+        """Where a chord is cut: ``(cut, axis, first)`` (negative ``cut``: not cut).
+
+        With the matching-voxel rule off (``matching_voxel_tolerance`` None) this is
+        the rule before it, the same calls as before: cut at the first face if the
+        chord reaches it, or ends within a nudge short of it when ``at_face``, and the
+        chord is filed whole (``first`` infinite). With the rule on it is
+        :func:`~pyradmc.geometry.grid.chord_face_cut` against the substep's medium.
+        The Warp kernel compiles one or the other (``make_electron_kernel``).
+        """
+        if matching_voxel_tolerance is None:
+            face = distance_to_voxel_boundary(
+                px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+            )
+            if length >= face or (at_face and face - length <= BOUNDARY_NUDGE_CM):
+                face_axis = voxel_face_axis(
+                    px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+                )
+                return face, face_axis, math.inf
+            return -1.0, 0, math.inf
         return chord_face_cut(
             px,
             py,

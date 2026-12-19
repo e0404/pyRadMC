@@ -55,7 +55,7 @@ def transport_history(
     step_energy_fraction: float | None = None,
     deposit_resolution_cm: float | None = None,
     msc_model: str = "gs",
-    matching_voxel_tolerance: float = MATCHING_VOXEL_TOLERANCE,
+    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
     field: MagneticField | None = None,
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
@@ -100,9 +100,10 @@ def transport_history(
         (default) is the single midpoint deposit. See
         :func:`~pyradmc.transport.electron.electron_steps`.
     matching_voxel_tolerance
-        Relative density tolerance under which a neighbouring voxel of the same
-        material matches, so a hinge chord is not cut at the face into it
-        (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`, default 0).
+        The matching-voxel option: ``None`` (default) off; a tolerance ``>= 0`` under
+        which a neighbouring voxel of the same material matches, so a hinge chord is
+        not cut at the face into it
+        (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`).
         See :func:`~pyradmc.transport.electron.electron_steps`, also for
         ``msc_model`` (default ``"gs"``, the shipped configuration).
     field

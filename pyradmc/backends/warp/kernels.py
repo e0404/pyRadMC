@@ -2555,7 +2555,7 @@ class ElectronModelTables:
     air_max_substep: float
 
 
-_ELECTRON_KERNELS: dict[tuple[int, int, int, bool], wp.Kernel] = {}
+_ELECTRON_KERNELS: dict[tuple[int, int, int, bool, bool], wp.Kernel] = {}
 
 _AIR_BISECTION_STEPS = 40  # halves the float32 log-energy bracket to its last bit
 
@@ -2595,6 +2595,7 @@ def make_electron_kernel(
     positron_model: int = POSITRON_MOLLER_AT_REST,
     air_gap_model: int = AIR_GAP_VACUUM,
     field: bool = False,
+    matching: bool = False,
 ) -> wp.Kernel:
     """Compile-time specialisation of the electron kernel on its physics models (cached).
 
@@ -2650,8 +2651,19 @@ def make_electron_kernel(
     kernel of its own"). A field kernel lives in a Warp module of its own, like a
     non-default model; with the default models it still takes the ``int``
     placeholder for ``model``.
+
+    The matching-voxel rule is the fifth key, an option and not a model
+    (``matching_voxel_tolerance``; docs/decisions.md, "Chords across matching
+    voxels"). ``matching=False`` compiles none of it: every chord is cut at the
+    first face it reaches and filed whole, and the kernel is the one before the
+    rule, statement for statement. ``matching=True`` walks a chord on through
+    faces into voxels that match the substep's medium to the kernel argument
+    ``matching_tolerance`` (:func:`pyradmc.geometry.grid.chord_face_cut`) and
+    splits its deposit at each face crossed (:func:`_deposit_chord`). On CUDA the
+    rule costs about twice the run time of the kernel without it, so it is off by
+    default and lives in a Warp module of its own.
     """
-    key = (brems_model, positron_model, air_gap_model, bool(field))
+    key = (brems_model, positron_model, air_gap_model, bool(field), bool(matching))
     cached = _ELECTRON_KERNELS.get(key)
     if cached is not None:
         return cached
@@ -2666,8 +2678,9 @@ def make_electron_kernel(
     analytic_air = air_gap_model == AIR_GAP_ANALYTIC
     transport_air = air_gap_model == AIR_GAP_TRANSPORT
     with_field = bool(field)
+    with_matching = bool(matching)
     default_models = key[:3] == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM)
-    if default_models and not with_field:
+    if default_models and not with_field and not with_matching:
         decorate = wp.kernel
     else:
         decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
@@ -2708,7 +2721,8 @@ def make_electron_kernel(
         (E, material) the restricted stopping power charged the loss with.
         ``matching_tolerance`` is the run's ``matching_voxel_tolerance``: a hinge
         chord is not cut at a face into a voxel that matches the substep's medium
-        (:func:`pyradmc.geometry.grid.chord_face_cut`).
+        (:func:`pyradmc.geometry.grid.chord_face_cut`). Read only by a kernel compiled
+        with the rule (``matching=True``); the others take it unread.
         """
         tid = wp.tid()
         # Blind drain rounds launch at capacity; see photon_kernel.
@@ -3252,53 +3266,144 @@ def make_electron_kernel(
 
             # Under a field each chord runs along its midpoint direction: half the
             # gyration angle before, half after (mirror of the reference loop).
-            half = 0.0
-            cut = False
-            # Distance to the first face a chord crosses, when asked: a chord walked
-            # past it into matching voxels files its deposit voxel by voxel.
-            s1_first = float(_INFINITY_CM)  # a dynamic Warp variable
-            if has_field:
-                half = 0.5 * lorentz_rotation_angle(
-                    s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
-                )
-                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-                if exterior <= 0.0:
-                    # Bent chord may reach a face sooner than the pre-rotation cap allowed:
-                    # stop there and end the substep, unless the face leads into a
-                    # matching voxel (mirror of the reference loop).
-                    s1_cut, cut_axis, s1_first = chord_face_cut(
-                        x, y, z, ux, uy, uz, s1, False, BOUNDARY_NUDGE_CM,
-                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                        density, material, rho, mat, matching_tolerance,
-                    )  # fmt: skip
-                    if s1_cut >= 0.0:
-                        d1_scale = 0.0
-                        if s1 > 0.0:
-                            d1_scale = s1_cut / s1
-                        d1 = d1 * d1_scale
-                        s1 = s1_cut
-                        cut = True
-                        axis = cut_axis
-                        # Whole turn = the cut chord's (mirror of the reference loop).
-                        half = (
-                            lorentz_rotation_angle(
-                                s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+            # The first chord: under a field its cut, then its deposit, walked on through
+            # matching voxels under the matching-voxel rule, else as before (the rule is
+            # compiled only into a kernel asked for it; make_electron_kernel).
+            if wp.static(with_matching):
+                half = 0.0
+                cut = False
+                # Distance to the first face a chord crosses, when asked: a chord walked
+                # past it into matching voxels files its deposit voxel by voxel.
+                s1_first = float(_INFINITY_CM)  # a dynamic Warp variable
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                    if exterior <= 0.0:
+                        # Bent chord may reach a face sooner than the pre-rotation cap allowed:
+                        # stop there and end the substep, unless the face leads into a
+                        # matching voxel (mirror of the reference loop).
+                        s1_cut, cut_axis, s1_first = chord_face_cut(
+                            x, y, z, ux, uy, uz, s1, False, BOUNDARY_NUDGE_CM,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                            density, material, rho, mat, matching_tolerance,
+                        )  # fmt: skip
+                        if s1_cut >= 0.0:
+                            d1_scale = 0.0
+                            if s1 > 0.0:
+                                d1_scale = s1_cut / s1
+                            d1 = d1 * d1_scale
+                            s1 = s1_cut
+                            cut = True
+                            axis = cut_axis
+                            # Whole turn = the cut chord's (mirror of the reference loop).
+                            half = (
+                                lorentz_rotation_angle(
+                                    s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                                )
+                                - half
                             )
-                            - half
+                # A long step's chord is the true helix displacement (mirror of the reference
+                # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # Walked across faces into matching voxels, the loss is split at each face
+                # (mirror of the reference loop).
+                _deposit_chord(
+                    edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
+                    s1, w * d1, w, substep_factor, dose_to_water, deposit_resolution, s1_first,
+                )  # fmt: skip
+            else:
+                half = 0.0
+                cut = False
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                    if exterior <= 0.0:
+                        # Bent chord may reach a face sooner than the pre-rotation cap allowed:
+                        # stop there and end the substep (mirror of the reference loop).
+                        s1_face = distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
                         )
-            # A long step's chord is the true helix displacement (mirror of the reference
-            # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
-            cx = ux
-            cy = uy
-            cz = uz
-            if exterior > 0.0:
-                cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            # Walked across faces into matching voxels, the loss is split at each face
-            # (mirror of the reference loop).
-            _deposit_chord(
-                edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
-                s1, w * d1, w, substep_factor, dose_to_water, deposit_resolution, s1_first,
-            )  # fmt: skip
+                        if s1 >= s1_face:
+                            d1_scale = 0.0
+                            if s1 > 0.0:
+                                d1_scale = s1_face / s1
+                            d1 = d1 * d1_scale
+                            s1 = s1_face
+                            cut = True
+                            axis = voxel_face_axis(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                            # Whole turn = the cut chord's (mirror of the reference loop).
+                            half = (
+                                lorentz_rotation_angle(
+                                    s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                                )
+                                - half
+                            )
+                # A long step's chord is the true helix displacement (mirror of the reference
+                # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                _deposit_spread(
+                    edep,
+                    escaped,
+                    deposited,
+                    unscored,
+                    gi,
+                    si,
+                    base,
+                    x,
+                    y,
+                    z,
+                    cx,
+                    cy,
+                    cz,
+                    s1,
+                    w * d1,
+                    w,
+                    substep_factor,
+                    dose_to_water,
+                    deposit_resolution,
+                )
             e -= d1
             x += cx * s1
             y += cy * s1
@@ -3416,156 +3521,18 @@ def make_electron_kernel(
             phi = 2.0 * math.pi * uniform(state)
             ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-            # The second chord's cut. Without a field the emission's probe below walks
-            # the second chord itself (same start, direction, length and face limit;
-            # an emission changes none of them), so the kernel compiled without one
-            # walks it once, here, for both. chord_face_cut and air_region_distance are
-            # pure: only the order differs from the field kernel and the reference loop,
-            # which cut after the emission (under a field the photon's energy bends the
-            # chord) and compute the probe's cut on their own, to the same value.
-            s2_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
-            cut_axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
-            s2_first = float(_INFINITY_CM)  # a dynamic Warp variable
-            if wp.static(not with_field):
-                if wp.static(transport_air):
-                    if in_air:
-                        s2_face = air_region_distance(
-                            x, y, z, ux, uy, uz,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                        )  # fmt: skip
-                        cut_axis = air_region_face_axis(
-                            x, y, z, ux, uy, uz,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                        )  # fmt: skip
-                        if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                            s2_cut = s2_face
-                    else:
-                        s2_cut, cut_axis, s2_first = chord_face_cut(
-                            x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
-                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                            density, material, rho, mat, matching_tolerance,
-                        )  # fmt: skip
-                else:
-                    s2_cut, cut_axis, s2_first = chord_face_cut(
-                        x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
-                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                        density, material, rho, mat, matching_tolerance,
-                    )  # fmt: skip
-
-            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
-            # is decided over the path the substep walks; a uniform above the most it
-            # can walk (its plan plus a nudge) cannot emit, and otherwise the second
-            # chord is probed as it will be walked without a photon (mirror of the
-            # reference loop). An emitted photon: 1/k energy, at the hinge along the
-            # post-hinge direction, capped so the second chord's planned loss stays
-            # owed. BREMS_BETHE_HEITLER has nothing here: its photon is the discrete
-            # event at the end of the substep, and this block is not part of its kernel.
-            if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
-                if e > pcut:  # noqa: SIM102 - mirrors the reference condition
-                    if emit_draw < walked_emission_probability(
-                        emit_probability, path + BOUNDARY_NUDGE_CM, path
-                    ):
-                        walked = path
-                        if exterior <= 0.0:
-                            if wp.static(with_field):
-                                probe_ux = ux
-                                probe_uy = uy
-                                probe_uz = uz
-                                if has_field:
-                                    probe_half = 0.5 * lorentz_rotation_angle(
-                                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                                    )
-                                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
-                                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
-                                    )
-                                # The probe cuts where the second chord will be cut: at the
-                                # air region's surface in air, else at the first face into a
-                                # voxel that does not match (mirror of the reference loop).
-                                probe_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
-                                if wp.static(transport_air):
-                                    if in_air:
-                                        probe_face = air_region_distance(
-                                            x, y, z, probe_ux, probe_uy, probe_uz,
-                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
-                                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
-                                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
-                                        )  # fmt: skip
-                                        if s2 >= probe_face or (
-                                            face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
-                                        ):
-                                            probe_cut = probe_face
-                                    else:
-                                        probe_cut, _probe_axis, _probe_first = chord_face_cut(
-                                            x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
-                                            BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
-                                            gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                                            density, material, rho, mat, matching_tolerance,
-                                        )  # fmt: skip
-                                else:
-                                    probe_cut, _probe_axis, _probe_first = chord_face_cut(
-                                        x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
-                                        BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
-                                        gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
-                                        density, material, rho, mat, matching_tolerance,
-                                    )  # fmt: skip
-                            else:
-                                probe_cut = s2_cut
-                            if probe_cut >= 0.0:
-                                walked = s1 + carried + probe_cut
-                        if emit_draw < walked_emission_probability(emit_probability, walked, path):
-                            e -= _thin_target_photon(
-                                q_photon,
-                                beamlet,
-                                edep,
-                                escaped,
-                                deposited,
-                                unscored,
-                                gi,
-                                si,
-                                base,
-                                tab,
-                                dose_to_water,
-                                ecut,
-                                mat,
-                                e,
-                                d2,
-                                pcut,
-                                w,
-                                x,
-                                y,
-                                z,
-                                ux,
-                                uy,
-                                uz,
-                                state,
-                            )
-
-            half = 0.0
-            if has_field:
-                half = 0.5 * lorentz_rotation_angle(
-                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
-                )
-                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            # The deflected second chord stops at the voxel face it would cross, so this
-            # voxel's energy loss never lands in the neighbour (mirror of the reference
-            # loop; the second-leg interface rule of the random hinge).
-            # A long step has no interface to stop at (mirror of the reference loop).
-            # A face into a matching voxel is no interface: the chord walks on and is cut
-            # at the first face whose next voxel does not match or leaves the grid
-            # (chord_face_cut). The air region keeps its surface as the face.
-            cx = ux
-            cy = uy
-            cz = uz
-            if exterior > 0.0:
-                cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            else:
-                # Under a field the chord is cut here, rotated by the energy left after
-                # the emission; without one it was cut before the emission (above).
-                if wp.static(with_field):
+            if wp.static(with_matching):
+                # The second chord's cut. Without a field the emission's probe below walks
+                # the second chord itself (same start, direction, length and face limit;
+                # an emission changes none of them), so the kernel compiled without one
+                # walks it once, here, for both. chord_face_cut and air_region_distance are
+                # pure: only the order differs from the field kernel and the reference loop,
+                # which cut after the emission (under a field the photon's energy bends the
+                # chord) and compute the probe's cut on their own, to the same value.
+                s2_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+                cut_axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                s2_first = float(_INFINITY_CM)  # a dynamic Warp variable
+                if wp.static(not with_field):
                     if wp.static(transport_air):
                         if in_air:
                             s2_face = air_region_distance(
@@ -3596,33 +3563,366 @@ def make_electron_kernel(
                             gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
                             density, material, rho, mat, matching_tolerance,
                         )  # fmt: skip
-                if s2_cut >= 0.0:
-                    # A face-limited substep ends on its face unless the hinge turned the
-                    # particle away by more than a nudge; the exact test alone leaves a
-                    # particle a rounding residue short of the face stuck for ever (mirror
-                    # of the reference loop).
-                    d2_scale = 0.0
-                    if s2 > 0.0:
-                        d2_scale = s2_cut / s2
-                    d2 = d2 * d2_scale
-                    s2 = s2_cut
-                    event_pending = False
-                    crossing = True
-                    axis = cut_axis
-                    if has_field:
-                        half = (
-                            lorentz_rotation_angle(
-                                s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+
+            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
+            # is decided over the path the substep walks; a uniform above the most it
+            # can walk (its plan plus a nudge) cannot emit, and otherwise the second
+            # chord is probed as it will be walked without a photon (mirror of the
+            # reference loop). An emitted photon: 1/k energy, at the hinge along the
+            # post-hinge direction, capped so the second chord's planned loss stays
+            # owed. BREMS_BETHE_HEITLER has nothing here: its photon is the discrete
+            # event at the end of the substep, and this block is not part of its kernel.
+            if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                    if emit_draw < walked_emission_probability(
+                        emit_probability, path + BOUNDARY_NUDGE_CM, path
+                    ):
+                        walked = path
+                        if exterior <= 0.0:
+                            # The probe as the rule cuts the chord, or as the first
+                            # face does (above).
+                            if wp.static(with_matching):
+                                if wp.static(with_field):
+                                    probe_ux = ux
+                                    probe_uy = uy
+                                    probe_uz = uz
+                                    if has_field:
+                                        probe_half = 0.5 * lorentz_rotation_angle(
+                                            s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                        )
+                                        probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                            ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                        )
+                                    # The probe cuts where the second chord will be cut: at the
+                                    # air region's surface in air, else at the first face into a
+                                    # voxel that does not match (mirror of the reference loop).
+                                    probe_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+                                    if wp.static(transport_air):
+                                        if in_air:
+                                            probe_face = air_region_distance(
+                                                x, y, z, probe_ux, probe_uy, probe_uz,
+                                                gi.x_lo, gi.y_lo, gi.z_lo,
+                                                gi.x_hi, gi.y_hi, gi.z_hi,
+                                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                            )  # fmt: skip
+                                            if s2 >= probe_face or (
+                                                face_limited
+                                                and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                                            ):
+                                                probe_cut = probe_face
+                                        else:
+                                            probe_cut, _probe_axis, _probe_first = chord_face_cut(
+                                                x, y, z, probe_ux, probe_uy, probe_uz,
+                                                s2, face_limited,
+                                                BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
+                                                gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                                density, material, rho, mat, matching_tolerance,
+                                            )  # fmt: skip
+                                    else:
+                                        probe_cut, _probe_axis, _probe_first = chord_face_cut(
+                                            x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
+                                            BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
+                                            gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                            density, material, rho, mat, matching_tolerance,
+                                        )  # fmt: skip
+                                else:
+                                    probe_cut = s2_cut
+                                if probe_cut >= 0.0:
+                                    walked = s1 + carried + probe_cut
+                            else:
+                                probe_ux = ux
+                                probe_uy = uy
+                                probe_uz = uz
+                                if has_field:
+                                    probe_half = 0.5 * lorentz_rotation_angle(
+                                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                    )
+                                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                    )
+                                probe_face = 0.0
+                                if wp.static(transport_air):
+                                    if in_air:
+                                        probe_face = air_region_distance(
+                                            x, y, z, probe_ux, probe_uy, probe_uz,
+                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                        )  # fmt: skip
+                                    else:
+                                        probe_face = distance_to_voxel_boundary(
+                                            x, y, z, probe_ux, probe_uy, probe_uz,
+                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                            gi.nx, gi.ny, gi.nz,
+                                        )  # fmt: skip
+                                else:
+                                    probe_face = distance_to_voxel_boundary(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                        gi.nx, gi.ny, gi.nz,
+                                    )  # fmt: skip
+                                if s2 >= probe_face or (
+                                    face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                                ):
+                                    walked = s1 + carried + probe_face
+                        if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                d2,
+                                pcut,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                state,
                             )
-                            - half
+
+            # The second chord: walked on through matching voxels and split at its faces
+            # under the matching-voxel rule; cut at the first face otherwise, the rule before
+            # it, in a kernel compiled without the rule (make_electron_kernel).
+            if wp.static(with_matching):
+                half = 0.0
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # The deflected second chord stops at the voxel face it would cross, so this
+                # voxel's energy loss never lands in the neighbour (mirror of the reference
+                # loop; the second-leg interface rule of the random hinge).
+                # A long step has no interface to stop at (mirror of the reference loop).
+                # A face into a matching voxel is no interface: the chord walks on and is cut
+                # at the first face whose next voxel does not match or leaves the grid
+                # (chord_face_cut). The air region keeps its surface as the face.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                else:
+                    # Under a field the chord is cut here, rotated by the energy left after
+                    # the emission; without one it was cut before the emission (above).
+                    if wp.static(with_field):
+                        if wp.static(transport_air):
+                            if in_air:
+                                s2_face = air_region_distance(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                                cut_axis = air_region_face_axis(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                                if s2 >= s2_face or (
+                                    face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM
+                                ):
+                                    s2_cut = s2_face
+                            else:
+                                s2_cut, cut_axis, s2_first = chord_face_cut(
+                                    x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                    gi.nx, gi.ny, gi.nz,
+                                    density, material, rho, mat, matching_tolerance,
+                                )  # fmt: skip
+                        else:
+                            s2_cut, cut_axis, s2_first = chord_face_cut(
+                                x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                density, material, rho, mat, matching_tolerance,
+                            )  # fmt: skip
+                    if s2_cut >= 0.0:
+                        # A face-limited substep ends on its face unless the hinge turned the
+                        # particle away by more than a nudge; the exact test alone leaves a
+                        # particle a rounding residue short of the face stuck for ever (mirror
+                        # of the reference loop).
+                        d2_scale = 0.0
+                        if s2 > 0.0:
+                            d2_scale = s2_cut / s2
+                        d2 = d2 * d2_scale
+                        s2 = s2_cut
+                        event_pending = False
+                        crossing = True
+                        axis = cut_axis
+                        if has_field:
+                            half = (
+                                lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                - half
+                            )
+                # Walked across faces into matching voxels, the loss is split at each face; an
+                # event still pending fires at the chord's end, in the matching voxel it
+                # reached (mirror of the reference loop).
+                _deposit_chord(
+                    edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
+                    s2, w * d2, w, substep_factor, dose_to_water, deposit_resolution, s2_first,
+                )  # fmt: skip
+            else:
+                half = 0.0
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # The deflected second chord stops at the voxel face it would cross, so this
+                # voxel's energy loss never lands in the neighbour (mirror of the reference
+                # loop; the second-leg interface rule of the random hinge).
+                # A long step has no interface to stop at (mirror of the reference loop).
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                else:
+                    if wp.static(transport_air):
+                        if in_air:
+                            s2_face = air_region_distance(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                        else:
+                            s2_face = distance_to_voxel_boundary(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                    else:
+                        s2_face = distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
                         )
-            # Walked across faces into matching voxels, the loss is split at each face; an
-            # event still pending fires at the chord's end, in the matching voxel it
-            # reached (mirror of the reference loop).
-            _deposit_chord(
-                edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
-                s2, w * d2, w, substep_factor, dose_to_water, deposit_resolution, s2_first,
-            )  # fmt: skip
+                    if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                        # A face-limited substep ends on its face unless the hinge turned the
+                        # particle away by more than a nudge; the exact test alone leaves a
+                        # particle a rounding residue short of the face stuck for ever (mirror
+                        # of the reference loop).
+                        d2_scale = 0.0
+                        if s2 > 0.0:
+                            d2_scale = s2_face / s2
+                        d2 = d2 * d2_scale
+                        s2 = s2_face
+                        event_pending = False
+                        crossing = True
+                        if wp.static(transport_air):
+                            if in_air:
+                                axis = air_region_face_axis(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                            else:
+                                axis = voxel_face_axis(
+                                    x,
+                                    y,
+                                    z,
+                                    ux,
+                                    uy,
+                                    uz,
+                                    gi.x_lo,
+                                    gi.y_lo,
+                                    gi.z_lo,
+                                    gi.sx,
+                                    gi.sy,
+                                    gi.sz,
+                                    gi.nx,
+                                    gi.ny,
+                                    gi.nz,
+                                )
+                        else:
+                            axis = voxel_face_axis(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                        if has_field:
+                            half = (
+                                lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                - half
+                            )
+                _deposit_spread(
+                    edep,
+                    escaped,
+                    deposited,
+                    unscored,
+                    gi,
+                    si,
+                    base,
+                    x,
+                    y,
+                    z,
+                    cx,
+                    cy,
+                    cz,
+                    s2,
+                    w * d2,
+                    w,
+                    substep_factor,
+                    dose_to_water,
+                    deposit_resolution,
+                )
             e -= d2
             x += cx * s2
             y += cy * s2
@@ -3884,18 +4184,21 @@ electron_kernel = make_electron_kernel(BREMS_THIN_TARGET, POSITRON_MOLLER_AT_RES
 """The electron kernel of the default physics models; see :func:`make_electron_kernel`."""
 
 
-def electron_kernel_for(tab: Tables, air_gap_model: int, field: bool = False) -> wp.Kernel:
+def electron_kernel_for(
+    tab: Tables, air_gap_model: int, field: bool = False, matching: bool = False
+) -> wp.Kernel:
     """Return the electron kernel compiled for the models ``tab`` was built under.
 
     The ``Tables`` struct carries the run's process model codes (stamped by the
     engine when it uploads the tables), so the kernel and the model data it reads
     are chosen from the same record. The air-gap model's code rides on the host
     instead, in the engine's record of the resident struct (see :class:`Tables`).
-    ``field`` selects the kernel holding the field code (:func:`make_electron_kernel`).
-    Called on the host, before a launch.
+    ``field`` selects the kernel holding the field code, ``matching`` the one holding
+    the matching-voxel rule (:func:`make_electron_kernel`). Called on the host, before
+    a launch.
     """
     return make_electron_kernel(
-        int(tab.brems_model), int(tab.positron_model), int(air_gap_model), field
+        int(tab.brems_model), int(tab.positron_model), int(air_gap_model), field, matching
     )
 
 

@@ -4,11 +4,12 @@ The random hinge sets its deflection for the planned substep; a chord cut at a v
 face walks less than that plan, and on a regular lattice the cut is systematic. A
 zero-width 6 MeV pencil on the corner of 2.5 mm voxels read 1.026 before the peak and
 0.93 in the distal falloff against a run with no faces (1 cm voxels: 1.06 and 0.85;
-docs/decisions.md, "Cut-chord residual at clinical energies"). Since the maintainer's
-decision of 2026-12-18 a chord is not cut at a face into a voxel of the same material
-and density (``matching_voxel_tolerance``, default 0: exact identity), so in
-homogeneous water no chord is cut inside the grid and the lattice is invisible
-(docs/decisions.md, "Chords across matching voxels").
+docs/decisions.md, "Cut-chord residual at clinical energies"). With the
+matching-voxel rule (maintainer decisions 2026-12-18 and 2026-12-19; an option, off by
+default, here asked for with ``matching_voxel_tolerance=0``, exact identity) a chord
+is not cut at a face into a voxel of the same material and density, so in homogeneous
+water no chord is cut inside the grid and the lattice is invisible (docs/decisions.md,
+"Chords across matching voxels").
 
 **Statistic.** Energy deposited over the whole lateral extent of a 4 x 4 cm water
 phantom in two depth windows, predeclared before the fix ran: before the peak,
@@ -18,16 +19,17 @@ band is |z| < 3.5 for each window (a false alarm of 5e-4 per window at a fixed s
 
 1. Warp CPU, 2.5 mm voxels, pencil on a corner, against one 4 cm voxel, 100 000
    histories per arm, deposit resolution 0.5 mm (the big voxel's midpoint deposits
-   would otherwise blur the windows' edges). The rule before the decision is run as
-   the power check (``matching_voxel_tolerance=-1``, which matches nothing); it reads
-   about +1.026 and 0.93 there, far outside the band, and must.
+   would otherwise blur the windows' edges). The default, the rule off, is run as the
+   power check; it reads about +1.026 and 0.93 there, far outside the band, and must.
 2. The reference loop against Warp CPU on the same lattice, 1 cm voxels, pencil on a
    corner: the reference with 4 000 histories, Warp with 200 000. Both loops must
    take the rule; one without it differs by the 1 cm residual above (z of order +5
    and -5 at these histories).
 3. Where no neighbour matches (a checkerboard of densities 1.0 and 1.1), the rule is
-   the one before, bit for bit, on both loops: a run at the default tolerance equals
-   one at -1.
+   the one before, bit for bit, on both loops: a run at tolerance 0 equals one with
+   the rule off (on Warp, two kernels compiled from one source).
+4. A negative tolerance is refused on both engines: it would be the rule off by
+   another name.
 """
 
 from __future__ import annotations
@@ -138,13 +140,13 @@ def _reference(grid: VoxelGrid):
 def test_warp_corner_pencil_on_a_lattice_reads_like_one_voxel() -> None:
     truth = _windows(_warp(_one_voxel()), 100_000, SEED, deposit_resolution_cm=0.05)
     lattice = _warp(_lattice(0.25))
-    matched = _windows(lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05)
+    matched = _windows(
+        lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05, matching_voxel_tolerance=0.0
+    )
     zs, text = _report(matched, truth)
     assert all(abs(z) < Z_MAX for z in zs.values()), f"lattice / one voxel: {text}"
-    # Power: every face cut, the rule before the decision.
-    cut = _windows(
-        lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05, matching_voxel_tolerance=-1.0
-    )
+    # Power: every face cut, the default (the rule off).
+    cut = _windows(lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05)
     zs, text = _report(cut, truth)
     assert all(abs(z) > 2.0 * Z_MAX for z in zs.values()), f"no power: {text}"
 
@@ -152,8 +154,8 @@ def test_warp_corner_pencil_on_a_lattice_reads_like_one_voxel() -> None:
 @pytest.mark.warp
 def test_reference_takes_the_rule_like_warp() -> None:
     grid = _lattice(1.0)
-    warp = _windows(_warp(grid), 200_000, SEED + 2)
-    reference = _windows(_reference(grid), 4_000, SEED + 3)
+    warp = _windows(_warp(grid), 200_000, SEED + 2, matching_voxel_tolerance=0.0)
+    reference = _windows(_reference(grid), 4_000, SEED + 3, matching_voxel_tolerance=0.0)
     zs, text = _report(reference, warp)
     assert all(abs(z) < Z_MAX for z in zs.values()), f"reference / Warp: {text}"
 
@@ -176,7 +178,26 @@ def test_without_a_matching_neighbour_the_rule_is_the_one_before(backend: str) -
             primary_kind="electron",
             matching_voxel_tolerance=tolerance,
         )
-        for tolerance in (0.0, -1.0)
+        for tolerance in (0.0, None)
     ]
     np.testing.assert_array_equal(runs[0].dose, runs[1].dose)
     assert runs[0].energy_escaped == runs[1].energy_escaped
+
+
+@pytest.mark.warp
+@pytest.mark.parametrize("backend", ["reference", "warp"])
+@pytest.mark.parametrize("tolerance", [-1.0, -0.0001, math.nan, math.inf])
+def test_a_tolerance_that_is_not_none_or_finite_and_nonnegative_is_refused(
+    backend: str, tolerance: float
+) -> None:
+    grid = _lattice(1.0)
+    engine = _reference(grid) if backend == "reference" else _warp(grid)
+    with pytest.raises(ValueError, match="matching_voxel_tolerance"):
+        engine.run(
+            _corner_pencil(),
+            n_histories=10,
+            n_batches=2,
+            seed=SEED,
+            primary_kind="electron",
+            matching_voxel_tolerance=tolerance,
+        )
