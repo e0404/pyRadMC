@@ -5973,3 +5973,51 @@ to 2.4 in a field, where the kernel holds both the field's walks and the split a
 spills. The field-free cost is the dose split at every face a chord crosses into a
 matching voxel, which is what keeps that voxel's loss in it; what is left to try is a
 change in how that split is filed, for the maintainer.
+
+## The field code in a kernel of its own, 2026-12-18
+
+**Finding.** The magnetic-field code in the electron kernel set its register count for
+every run, field or not. Measured with `cuFuncGetAttribute` on the CUDA thin-target and
+Bethe-Heitler electron kernels (RTX A6000, sm_86): 231 and 233 registers per thread
+with the field code, 128 and 150 with it compiled out, nothing spilled in either. The
+field-free path does not read the field, but the compiler allocates for the kernel as
+written, and fewer registers let more threads run at once. Found while costing the
+matching-voxel rule (`vhee-matching-voxels`), where it was the largest single term.
+
+**Change.** `make_electron_kernel` takes a fourth key, `field`. The field sampling,
+the only site that can set `has_field`, sits under `wp.static(with_field)`; with
+`field=False` every substep is field-free, as the field kernel runs where `|B| = 0`.
+The default models without a field keep the shared module's `electron_kernel`; a field
+kernel is compiled in a module of its own (`module="unique"`), with the `int`
+placeholder for `model` under the default models. `WarpEngine._field_kernel` selects
+the field kernel only for a field that is nonzero somewhere, so no field and an
+all-zero field run the same kernel. The reference loop is unchanged.
+
+**No dose moves.** On this branch against `vhee-integration` 0628491, dose and sigma
+hashes and the deposited and escaped energies are identical, bit for bit, on CUDA (1e6
+histories; 1e5 at 200 MeV) and CPU (2e4; 2e3) for 6 MeV electrons, 6 MeV photons and
+200 MeV electrons (Bethe-Heitler bremsstrahlung and pair, Bhabha in flight) on 2.5 mm
+EPICS water. Pinned per target by
+`test_field_kernel_in_a_zero_field_runs_what_the_default_kernel_runs` (the field
+kernel forced onto a zero field reproduces the default kernel bit for bit, photon and
+electron primaries) and `test_only_a_nonzero_field_selects_the_field_kernel`.
+
+**Timing.** CUDA, RTX A6000, 2.5 mm water, EPICS tables, default physics, three
+interleaved processes per version, each a warm-up and the best of two runs; ratio of
+process medians, new over 0628491 (per-process ratios in brackets):
+
+| Case | 0628491 (s) | field kernel split (s) | ratio |
+|---|---|---|---|
+| 6 MeV electrons, 10 x 10 cm, 3e7 | 0.576 | 0.345 | 0.600 (0.594, 0.603, 0.605) |
+| 15 MeV electrons, 10 x 10 cm, 3e7 | 1.295 | 0.784 | 0.605 (0.609, 0.601, 0.605) |
+| 6 MeV photons, 10 x 10 cm, 3e7 | 0.337 | 0.232 | 0.688 (0.693, 0.698, 0.678) |
+| 200 MeV electrons, 3 x 3 cm, 3e6 | 0.857 | 0.782 | 0.913 (0.909, 0.914, 0.914) |
+| 6 MeV electrons in 1.5 T | 0.748 | 0.742 | 0.992 |
+| 15 MeV electrons in 1.5 T | 1.645 | 1.644 | 0.999 |
+
+The CPU was not timed: the change is a code-generation effect, and AGENTS.md section 8
+notes that the CPU does not resolve such effects.
+
+**Standing consequence.** Field-free code paths are now cheap in registers, and the
+field kernel is where any future register pressure lands first: a feature that is not
+field-specific should be costed on both kernels.

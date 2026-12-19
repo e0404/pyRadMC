@@ -2638,18 +2638,18 @@ def make_electron_kernel(
     :func:`electron_kernel_for` passes it on. :func:`make_photon_kernel` is the
     same shape for pair production.
 
-    ``field`` is the fourth key, and not a physics model: whether the run has a
-    magnetic field that is nonzero somewhere (:func:`electron_kernel_for`). A
-    kernel compiled without it holds none of the field code (the sampling, the
-    chord rotations, the field's first-chord cut, the exterior long steps); the
-    engine selects it for a field-free run and for an all-zero field, whose
-    substeps never set ``has_field`` and therefore compute exactly what the
-    field-free kernel computes. A kernel compiled with it lives in a module of
-    its own, like a non-default model. Measured on CUDA (RTX 4070, 2026-12-18):
-    the field code alone held the default kernel at 231 registers, and 128
-    without it; the matching-voxel rule's walks then fit in the room it leaves,
-    226 registers and nothing spilled where one kernel for both spilled 296 bytes
-    (docs/decisions.md, "Chords across matching voxels").
+    The magnetic field is the fourth key, and not a model: ``field=False`` leaves
+    the field sampling out of the kernel (``wp.static`` at its one site), so every
+    substep is field-free, exactly as the field kernel runs where ``|B| = 0``. The
+    engine takes the field kernel only for a field that is nonzero somewhere
+    (``WarpEngine._field_kernel``). The field code alone held the kernel at about
+    230 registers per thread, against about 130 without it: compiled out, the
+    field-free path ran at 0.60 (6 and 15 MeV electrons), 0.65 (6 MeV photons) and
+    0.92 (200 MeV electrons) of the kernel holding it (CUDA, 2.5 mm water,
+    interleaved rounds, 2026-12-18; ``docs/decisions.md``, "The field code in a
+    kernel of its own"). A field kernel lives in a Warp module of its own, like a
+    non-default model; with the default models it still takes the ``int``
+    placeholder for ``model``.
     """
     key = (brems_model, positron_model, air_gap_model, bool(field))
     cached = _ELECTRON_KERNELS.get(key)
@@ -2671,7 +2671,7 @@ def make_electron_kernel(
         decorate = wp.kernel
     else:
         decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
-    # The default models take no model data, with or without a field.
+    # The default models take no model data: an ``int`` placeholder, field or not.
     model_type: type = int if default_models else ElectronModelTables
 
     def electron_kernel(  # Warp kernel body: compiled from its AST, never run as Python
@@ -2908,8 +2908,7 @@ def make_electron_kernel(
             # --- magnetic field at the substep start (mirror of the reference loop) --
             # b_mode == FIELD_NONE is the field-free world: nothing below executes, so
             # the kernel's arithmetic and random stream are those of the pre-field code.
-            # A kernel compiled without a field does not hold this block, and every
-            # ``if has_field`` below is dead code in it (make_electron_kernel).
+            # A kernel compiled without the field (wp.static) holds none of it.
             has_field = False
             b_mag = 0.0
             b_ux = 0.0
@@ -3892,8 +3891,8 @@ def electron_kernel_for(tab: Tables, air_gap_model: int, field: bool = False) ->
     engine when it uploads the tables), so the kernel and the model data it reads
     are chosen from the same record. The air-gap model's code rides on the host
     instead, in the engine's record of the resident struct (see :class:`Tables`).
-    ``field`` is whether the run's magnetic field is nonzero anywhere; the engine
-    decides it from the field it uploads. Called on the host, before a launch.
+    ``field`` selects the kernel holding the field code (:func:`make_electron_kernel`).
+    Called on the host, before a launch.
     """
     return make_electron_kernel(
         int(tab.brems_model), int(tab.positron_model), int(air_gap_model), field

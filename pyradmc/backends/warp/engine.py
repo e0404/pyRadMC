@@ -6113,13 +6113,13 @@ class WarpEngine:
 
     @functools.cached_property
     def _field_kernel(self) -> bool:
-        """Whether the electron kernel compiled with the field code is the one to run.
+        """Whether to run the electron kernel compiled with the field code.
 
-        Only for a field that is nonzero somewhere: a kernel without the field code
-        computes what the field kernel computes for a zero field, whose substeps never
+        Only for a field that is nonzero somewhere: the kernel without the field code
+        computes what the field kernel computes where ``|B| = 0``, whose substeps never
         set ``has_field`` (:func:`~pyradmc.backends.warp.kernels.make_electron_kernel`).
-        Cached: the field is immutable for the engine's lifetime, and a map is scanned
-        once.
+        Cached: the field is immutable for the engine's lifetime (see the class), and
+        a map is scanned once.
         """
         b = self.magnetic_field
         return b is not None and b.max_magnitude > 0.0
