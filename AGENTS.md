@@ -614,6 +614,14 @@ These outlive the work that produced them. Each is a live constraint, not histor
   differed by up to 3 % on runs under 0.2 s, so interleave at least three processes per
   version and compare process medians, and compare on identical data (a compiled
   table), since a data change changes the work (docs/decisions.md, 2026-12-04).
+- **The field code is compiled only into the field kernel.** It alone held the electron
+  kernel at about 230 registers per thread against about 130 without it; compiled out
+  (`make_electron_kernel(..., field=False)`, chosen by `WarpEngine._field_kernel` for no
+  field or an all-zero one), field-free runs take 0.60 (6 and 15 MeV electrons), 0.69
+  (6 MeV photons) and 0.91 (200 MeV electrons) of the time on CUDA, dose bit-identical
+  (docs/decisions.md, "The field code in a kernel of its own", 2026-12-18). Keep field
+  code under `wp.static(with_field)`, and cost a new feature on both kernels: register
+  count, not the work done, set the field-free path's speed here.
 - **Variance-reduction CPU cost is unmeasured under controlled conditions.** The development
   laptop's power state drifts by several times, so only interleaved-median *ratios* are
   trustworthy on it. GPU cost is neutral (a warp retires with its longest thread). Absolute

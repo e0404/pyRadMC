@@ -764,6 +764,12 @@ the analytic set is bit-identical.
 
 ### Changed
 
+- **Warp field-free runs are faster on CUDA; no dose moves.** The magnetic-field code
+  is compiled only into the kernel for a field that is nonzero somewhere. Without a
+  field (or with an all-zero one) runs take 0.60 of the time for 6 and 15 MeV electrons,
+  0.69 for 6 MeV photons and 0.91 for 200 MeV electrons (RTX A6000, 2.5 mm water);
+  runs in a field are unchanged (0.99 to 1.00). Dose is bit-identical on CUDA and CPU.
+
 - **The correlated-Dij warning of `variance_csc` names region aggregates.** It now says
   the quadrature under-reports by up to about 1.5x in variance per voxel and by one to
   two orders of magnitude for a mean dose, an integral or a DVH point, and points to

@@ -178,6 +178,45 @@ class TestWarp:
         np.testing.assert_array_equal(none.dose_csc().toarray(), zero.dose_csc().toarray())
         np.testing.assert_array_equal(none.sigma_csc().toarray(), zero.sigma_csc().toarray())
 
+    def test_only_a_nonzero_field_selects_the_field_kernel(self, device: str) -> None:
+        """The field code is compiled into a kernel of its own (make_electron_kernel).
+
+        No field, and a field that is zero everywhere, take the default kernel, which
+        holds none of it; a nonzero field takes the field kernel, in its own module.
+        """
+        from pyradmc.backends.warp import kernels
+
+        assert not _warp(device, None)._field_kernel
+        assert not _warp(device, ZERO)._field_kernel
+        assert _warp(device, TRANSVERSE)._field_kernel
+        default = kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET)
+        assert default is kernels.electron_kernel
+        in_field = kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET, field=True)
+        assert in_field is not default
+        assert in_field.module is not default.module
+        assert in_field is kernels.make_electron_kernel(kernels.BREMS_THIN_TARGET, field=True)
+
+    @pytest.mark.parametrize("primary", ["photon", "electron"])
+    def test_field_kernel_in_a_zero_field_runs_what_the_default_kernel_runs(
+        self, device: str, primary: str
+    ) -> None:
+        """Compiling the field code out moves no field-free dose.
+
+        The field kernel is the kernel that ran every field-free case before the
+        field code had a kernel of its own; forced onto a zero field it must
+        reproduce the default kernel bit for bit, on this target (AGENTS.md 2.3).
+        """
+        source, n = (_photons(), 4000) if primary == "photon" else (_electrons(), 2000)
+        kwargs = dict(n_histories=n, n_batches=4, seed=SEED, primary_kind=primary)
+        default = _warp(device, None).run(source, **kwargs)
+        forced = _warp(device, ZERO)
+        object.__setattr__(forced, "_field_kernel", True)  # cached_property: instance value
+        field_kernel = forced.run(source, **kwargs)
+        np.testing.assert_array_equal(default.dose, field_kernel.dose)
+        np.testing.assert_array_equal(default.dose_sigma, field_kernel.dose_sigma)
+        assert default.energy_deposited == field_kernel.energy_deposited
+        assert default.energy_escaped == field_kernel.energy_escaped
+
     def test_provenance_records_the_field(self, device: str) -> None:
         kwargs = dict(n_histories=64, n_batches=2, seed=SEED)
         none = _warp(device, None).run(_photons(), **kwargs)
