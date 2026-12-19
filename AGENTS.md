@@ -694,38 +694,43 @@ These outlive the work that produced them. Each is a live constraint, not histor
   (`tests/integration/test_thin_target_emission.py`, which also checks the Warp
   kernel against the reference on escaped energy). docs/decisions.md, "Thin-target
   emission over the walked path".
-- **A hinge chord is not cut at a face into a matching voxel (maintainer decision
-  2026-12-18).** The deflection is set for the planned substep, so a chord cut short at
-  a face on a regular lattice deflected too much per path walked: a pencil on a voxel
-  corner read 8 to 10 % low just past R50 on 2.5 to 5 mm voxels at 6 MeV, 2 to 4 % at
-  15 MeV, and a pencil on a centre or a broad field 1 to 4 %. Now a chord walks on
-  into every voxel of the substep's material whose density is within
-  `matching_voxel_tolerance` (relative) of the substep's, and is cut at the first
-  face whose next voxel does not match or that leaves the grid
-  (`geometry.grid.chord_face_cut`); its loss is split at each face it crossed
-  (`transport.electron.deposit_chord`). The same rule takes the field's first-chord
-  cut. The substep cap, the nudge, the near-face stretch and the air region's
-  surface are unchanged, and a non-matching face cuts exactly as before (the rule
-  that closed the Fano test at air contrast). In homogeneous water the position
-  dependence is gone (corner, centre and cell within 0.001), and what remains,
-  -0.4 to +0.7 % in the falloff, is the step-size convergence the face cap gives
-  (docs/decisions.md, "Chords across matching voxels").
-  - The default tolerance is 0, exact identity, and accuracy-defining. Any value
-    above 0 charges a continued chord at a density up to that fraction off; choosing
-    one is the maintainer's decision, from the noisy-density scan in the record (at
-    0 a CT-like noisy grid gets the old residual back, since no face matches).
-  - A negative tolerance is the old rule bit for bit, a test instrument only.
-  - Open: on CUDA the field-free path runs 1.3 to 1.4 times slower and a run in a
-    field 2.2 to 2.4 times (docs/decisions.md, performance). The field code is
-    compiled only into a kernel of its own, selected for a nonzero field; the
-    field-free kernel's remaining cost is the deposit split at crossed faces. The
-    kernel's register allocation is sensitive to the loop's shape: measure any
-    restructuring, several were slower. Not mergeable until the maintainer accepts
-    the cost or it is resolved.
+- **A hinge chord may be kept uncut at a face into a matching voxel: an option, off
+  by default (maintainer decisions 2026-12-18 and 2026-12-19).** The deflection is
+  set for the planned substep, so a chord cut short at a face on a regular lattice
+  deflects too much per path walked: a pencil on a voxel corner reads 8 to 10 % low
+  just past R50 on 2.5 to 5 mm voxels at 6 MeV, 2 to 4 % at 15 MeV, and a pencil on a
+  centre or a broad field 1 to 4 %. With `matching_voxel_tolerance` a float `>= 0`
+  (`run`, `run_dij`, `run_dij_device`, both engines, in the provenance), a chord walks
+  on into every voxel of the substep's material whose density is within that relative
+  tolerance of the substep's, and is cut at the first face whose next voxel does not
+  match or that leaves the grid (`geometry.grid.chord_face_cut`); its loss is split
+  at each face it crossed (`transport.electron.deposit_chord`). The same rule takes
+  the field's first-chord cut. The substep cap, the nudge, the near-face stretch and
+  the air region's surface are unchanged, and a non-matching face cuts exactly as
+  before (the rule that closed the Fano test at air contrast). In homogeneous water at
+  tolerance 0 the position dependence is gone (corner, centre and cell within 0.001),
+  and what remains, -0.4 to +0.7 % in the falloff, is the step-size convergence the
+  face cap gives (docs/decisions.md, "Chords across matching voxels").
+  - The default is `None`, the rule off: every chord cut at the first face, the code
+    before the rule. It must stay bit-identical to that code (dose, sigma, energy
+    totals; CUDA, CPU and the reference backend). On Warp the rule is a compile-time
+    key (`make_electron_kernel(..., matching=True)`, a module of its own); the kernel
+    without it holds none of the rule's code. Never put rule code on the default
+    kernel's path: the rule costs about 2.2 times the CUDA run time field-free (1.5
+    at 200 MeV, 2.0 for 6 MeV photons) and 2.3 to 2.5 in a 1.5 T field, where its
+    kernel spills; the cost is the deposit split inside a divergent loop and the
+    registers it takes, and several restructurings were slower.
+  - Negative tolerances are refused (`ValueError`). Any value above 0 charges a
+    continued chord at a density up to that fraction off; at 0 a CT-like noisy grid
+    gets the old residual back, since no face matches.
+  - Open, the maintainer's: which tolerance, and whether the rule is switched on by
+    default for some runs (electron beams, say), from the noisy-density scan and the
+    costs in the record. Do not decide either.
   - Any change to the rule needs the Fano gates (`test_fano_magnetic.py`, including
     the case at the edge of a nonzero tolerance), `test_fano_vhee.py`, the
     interface-spike and air-gap checks, and the lattice test
-    (`tests/integration/test_matching_voxel_lattice.py`), on both loops.
+    (`tests/integration/test_matching_voxel_lattice.py`), on both loops, with the
+    option on; and the bit-identity of the option off.
 - **Goudsmit-Saunderson uses bounded planar clinical composition and a fitted
   widest-bin law (maintainer decision, 2026-12-10).** A node uses the existing
   planar construction if its 1024-order series is unconverged at

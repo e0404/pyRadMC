@@ -5694,6 +5694,23 @@ neighbour does not match the second-leg rule stands as it was (it closed the Fan
 test at air contrast and the interface spike). The default tolerance above 0 is the
 maintainer's to choose; the scan below is what to choose it from.
 
+**Decision (maintainer, 2026-12-19): an option, off by default.** Against the
+kernel with the field code compiled out ("The field code in a kernel of its own"),
+the rule costs about twice the CUDA run time, so it is not on the default path.
+`matching_voxel_tolerance: float | None = None` on `run`, `run_dij` and
+`run_dij_device`, both engines, recorded in the provenance: `None` is the rule off,
+every chord cut at the first face it reaches, exactly the code before the rule; a
+tolerance `>= 0` is the rule on with that tolerance (0: identical voxels). Negative
+is refused (it was the "rule off" test instrument; `None` is now). On Warp the rule
+is a compile-time key, `make_electron_kernel(..., matching=True)`, like the field:
+the kernel without it holds none of the rule's code (no chord walk, no deposit
+split, no stall guard) and is the vhee-integration kernel statement for statement,
+each site of the rule a `wp.static` branch whose other arm is the code before; a
+matching kernel lives in a module of its own. The reference loop takes a run-time
+branch in its chord-cut helper, the calls of the code before when off. Which
+tolerance, and whether the rule should be switched on by default for some runs
+(electron beams, say), are left to the maintainer, from the scans below.
+
 **Scheme.** Both loops, statement for statement.
 
 - `pyradmc.geometry.grid` (compiled for Warp): `voxels_match` compares a voxel's
@@ -5729,10 +5746,13 @@ maintainer's to choose; the scan below is what to choose it from.
   spends its flight and its emission on its full length; the emission probe computes
   the cut with the same `chord_face_cut`. A pending event that fires lands where the
   chord ended, in a matching voxel.
-- A negative tolerance matches nothing, which is the rule before, bit for bit
-  (checked on 2000 random chords and on whole runs on a checkerboard of densities,
-  both loops). The option is plumbed like the other transport options (`run`,
-  `run_dij`, `run_dij_device`, provenance `matching_voxel_tolerance`).
+- Where no neighbour matches the rule is the rule before, bit for bit (checked on
+  2000 random chords, and on whole runs on a checkerboard of densities against the
+  option off, both loops). The option is plumbed like the other transport options
+  (`run`, `run_dij`, `run_dij_device`, provenance `matching_voxel_tolerance`); the
+  geometry helpers read a negative tolerance as "matches nothing", which the Warp
+  engine passes to the kernels when the option is off (the kernel without the rule
+  does not read it).
 
 **Named approximations.** A chord walked into a matching voxel is charged at the
 substep's start medium; at tolerance 0 that is the voxel's own, so there is no
@@ -5878,14 +5898,17 @@ by under 0.1 %.
   (chi-squared 6.7 on 10). The seed is the maintainer's call (as on 2026-12-16); it
   is not moved here.
 
-**Fast-tier tests the change moves** (not changed here; each a maintainer call by
-the rules of AGENTS.md section 2.4 and CLAUDE.md):
+**Tests and gates with the option on.** Before the option (the rule always on) the
+fast tier failed four tests and the validation tier one, none of them a bias of the
+rule; with the option off by default they run the code before and pass unchanged (see
+below). With the rule on they move as follows, for the maintainer to weigh when the
+rule is switched on anywhere:
 - `tests/physics/test_exterior_helix.py::test_pitch_is_preserved_over_long_steps`:
   the last three substep starts sit 0.209 % off the gyration radius against an
-  `rtol` of 0.2 % (before: at most 0.160 %). They are ordinary substeps near the
+  `rtol` of 0.2 % (off: at most 0.160 %). They are ordinary substeps near the
   grid's z face, where the safety is 0, on an orbit whose axis is a voxel edge.
-  Before, the first chord's field cut at those faces shortened the chords and the
-  normal nudge reset the drift; now the chords run their gyration-capped length and
+  Off, the first chord's field cut at those faces shortens the chords and the
+  normal nudge resets the drift; on, the chords run their gyration-capped length and
   the radius drifts by the documented chord error (end point within `s theta^2/24`
   of the arc, about 1e-4 of the radius per substep here). Long steps are untouched.
 - `tests/integration/test_split_transport.py::TestVarianceReduction`: the
@@ -5894,85 +5917,78 @@ the rules of AGENTS.md section 2.4 and CLAUDE.md):
   threshold at 0.29 / 0.31 of the peak). The region size flaps with the stream, as
   the test's own comment records.
 - The air-gap reference comparison above.
-
-**Validation-tier gates the change moves** (not changed here; open for the
-maintainer):
 - `tests/validation/test_ranges_and_pdd.py::test_epics_electron_r50_matches_egs4_broad_beam[3.0]`:
   R50 1.142 +- 0.011 cm against EGS4's 1.097, ratio 1.041 against the 4 % gate (it read
-  1.020(7) after the angular-gap fix of 2026-12-17). The fixture is the extreme
-  lattice: 2 cm lateral voxels and z slabs of 1.5 CSDA ranges over 60, 0.04 cm at
-  3 MeV, every one a face the old rule cut each crossing chord at. The 2 points it
-  gained are the lattice residual this change removes; the analytic-set R50 gate and
-  the other energies (5, 8, 10 MeV) pass.
+  1.020(7) after the angular-gap fix of 2026-12-17; it passed 4 of 4 on a rerun). The
+  fixture is the extreme lattice: 2 cm lateral voxels and z slabs of 1.5 CSDA ranges
+  over 60, 0.04 cm at 3 MeV, every one a face the old rule cut each crossing chord
+  at. The 2 points it gained are the lattice residual the rule removes.
 - `tests/validation/test_fano_vhee.py::test_photon_free_gap_converges_with_the_substep[50.0-air]`:
   0.99678 +- 0.00106, inside the 0.75 % gate, but the seed standard error is over the
   `SEM_LIMIT` of 0.001 the gate requires before it gates (seeds 0.99812, 0.99466,
-  0.99427, 0.99993, 0.99693; recorded 0.9975 +- 0.0006 before). The other VHEE and
-  magnetic Fano gates pass, including the new case at the edge of a tolerance.
+  0.99427, 0.99993, 0.99693; 0.9975 +- 0.0006 off).
 
-**Performance: reduced, still open.** CUDA, this branch over vhee-integration 0628491,
-interleaved, a warm-up and the minimum of two timed runs per case, nothing else on the
-GPU, RTX 4070, 2026-12-18. 10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons,
-6 MeV photons, 3e7 histories), a 3 x 3 cm 200 MeV electron field (3e6), and the two
-electron fields again in a uniform 1.5 T field; two rounds:
+The tests of the rule itself (`tests/unit/test_matching_voxels.py`,
+`tests/integration/test_matching_voxel_lattice.py`, the fourth check of
+`tests/validation/test_fano_magnetic.py`) pass the option explicitly.
 
-| | 6 MeV e- | 15 MeV e- | 6 MeV photons | 200 MeV e- | 6 MeV e-, 1.5 T | 15 MeV e-, 1.5 T |
-|---|---|---|---|---|---|---|
-| before (s) | 0.571 / 0.581 | 1.288 / 1.293 | 0.328 / 0.331 | 0.852 / 0.859 | 0.747 / 0.737 | 1.636 / 1.637 |
-| after (s) | 0.751 / 0.748 | 1.767 / 1.779 | 0.428 / 0.434 | 1.153 / 1.158 | 1.652 / 1.657 | 3.978 / 3.976 |
-| ratio | 1.31 / 1.29 | 1.37 / 1.38 | 1.31 / 1.31 | 1.35 / 1.35 | 2.21 / 2.25 | 2.43 / 2.43 |
-| tolerance -1 | 1.06 / 1.06 | 1.09 / 1.09 | 1.07 / 1.05 | 1.07 / 1.06 | | |
+**Performance.** CUDA, interleaved processes (base, off, on per round, three rounds),
+a warm-up and the minimum of two timed runs per process, nothing else on the GPU,
+RTX 4070, 2026-12-19. Base is vhee-integration 3ce5afe (field code in its own kernel).
+10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons, 6 MeV photons, 3e7
+histories), a 3 x 3 cm 200 MeV electron field (3e6), and the two electron fields in a
+uniform 1.5 T field. Seconds, rounds 1 / 2 / 3:
 
-(The first form of the change, before the measures below, ran at 2.10, 2.21, 1.98 and
-1.81 field-free.) Registers per thread and local (spilled) bytes of the electron
-kernel, thin-target / screened Bethe-Heitler, read from the loaded CUDA functions:
+| | base | option off | option on, tolerance 0 | off / base | on / base |
+|---|---|---|---|---|---|
+| 6 MeV e- | 0.347 / 0.344 / 0.342 | 0.346 / 0.343 / 0.343 | 0.755 / 0.749 / 0.746 | 1.00 / 1.00 / 1.00 | 2.18 / 2.18 / 2.18 |
+| 15 MeV e- | 0.828 / 0.775 / 0.771 | 0.778 / 0.777 / 0.777 | 1.824 / 1.776 / 1.772 | 0.94 / 1.00 / 1.01 | 2.20 / 2.29 / 2.30 |
+| 6 MeV photons | 0.215 / 0.214 / 0.212 | 0.213 / 0.212 / 0.214 | 0.543 / 0.428 / 0.426 | 0.99 / 0.99 / 1.01 | 2.52 / 2.00 / 2.01 |
+| 200 MeV e- | 0.791 / 0.799 / 0.783 | 0.782 / 0.784 / 0.786 | 1.165 / 1.161 / 1.162 | 0.99 / 0.98 / 1.00 | 1.47 / 1.45 / 1.48 |
+| 6 MeV e-, 1.5 T | 0.738 / 0.738 / 0.735 | 0.760 / 0.741 / 0.744 | 1.672 / 1.661 / 1.674 | 1.03 / 1.01 / 1.01 | 2.27 / 2.25 / 2.28 |
+| 15 MeV e-, 1.5 T | 1.637 / 1.636 / 1.638 | 1.650 / 1.648 / 1.649 | 3.999 / 3.999 / 4.033 | 1.01 / 1.01 / 1.01 | 2.44 / 2.44 / 2.46 |
 
-| kernel | field-free run | run in a field |
+The first round's 0.94 (15 MeV, base slow) and 2.52 (photons, on slow) are single
+slow processes; the other rounds agree to 1 %. Option off is the base kernel: the
+same registers, and dose, sigma and energy totals bit-identical to 3ce5afe on CUDA,
+on Warp's CPU device and on the reference backend (6 MeV electrons, 6 MeV photons,
+200 MeV electrons on 2.5 mm EPICS water, hashed). Registers per thread and local
+(spilled) bytes of the electron kernel, thin-target / screened Bethe-Heitler, read
+with `cuFuncGetAttribute` from the loaded CUDA functions:
+
+| kernel | field-free | in a field |
 |---|---|---|
-| before (one kernel for both) | 231, 0 / 233, 0 | 231, 0 / 233, 0 |
-| first form of the change | 255, 296 / 255, 208 | the same kernel |
-| now | 226, 0 / 210, 0 | 255, 264 / 255, 344 |
-| before, field code compiled out (reference point) | 128, 0 / 150, 0 | |
+| base 3ce5afe | 150, 0 / 128, 0 | 233, 0 / 231, 0 |
+| option off | 150, 0 / 128, 0 | 233, 0 / 231, 0 |
+| option on | 226, 0 / 210, 0 | 255, 264 / 255, 344 |
 
-What was done, none of it changing what a run computes:
+Where the cost of the rule goes (6 MeV electrons, field-free, measured on the
+rule's kernel on 2026-12-18, run times over vhee-integration 0628491, whose kernel
+still held the field code; scratch variants, not physical except the last): filing a
+walked chord whole instead of split, with its walk still done, 1.11; the split's
+deposit executed once per chord but still inside the loop, 1.26; the split as it is,
+1.31. Without the split the walks of the
+cut alone cost nothing measurable. So the cost is the dose split at every face a
+chord crosses into a matching voxel, about a third the second walk of the chord's
+faces and two thirds the deposit sitting inside a loop whose trip count differs
+between the threads of a warp (a walked chord is about 30 % of second chords at
+6 MeV on 2.5 mm), and, against the base kernel's 128 to 150 registers, the 210 to
+226 the rule's loops take. Tried and not taken, each slower: a kernel without the
+deposit resolution's piece loop; the first piece filed outside the loop and the rest
+in it; the cut's walk handing its second face to the deposit; a register cap by
+``__launch_bounds__`` (128 registers, 376 bytes spilled). In a field the rule's
+kernel spills; no work was done on it (as asked).
 
-- The field code is compiled only into a kernel of its own (``make_electron_kernel``
-  ``field=True``), which the engine selects for a field that is nonzero somewhere. A
-  field-free run, and one in an all-zero field, take a kernel with none of it. Alone,
-  this takes the field-free kernel from 255 registers and 296 spilled bytes to 218 and
-  none.
-- The chord deposit's split is one call of the deposit in one loop, not three calls:
-  the deposit is inlined at each call site.
-- In the field-free kernel the second chord's cut is computed once, before the
-  emission, and the emission's probe takes it: without a field the probe's chord is
-  the second chord (same start, direction, length and face limit; an emission changes
-  none of them) and the cut is a pure function. The field kernel keeps the order of the
-  reference loop, which computes both.
+The rule's kernel computes the second chord's cut once, before the emission, and the
+emission's probe takes it when there is no field (same start, direction, length and
+face limit; the cut is a pure function); the field kernel keeps the reference loop's
+order, which computes both. The chord's deposit split is one call of the deposit in
+one loop. Neither is in the kernel without the rule.
 
-Where the rest goes (6 MeV electrons, field-free; scratch variants of the kernel, not
-physical except the first): with the rule off (tolerance -1) the kernel is at 1.06, so
-the code itself now costs little; the rule's work is the rest. Filing a walked chord
-whole instead of split, with its walk still done, runs at 1.11 (0.641 s); with the
-split's deposit executed once per chord but still inside the loop, at 1.26 (0.722 s);
-the split as it is, at 1.31 (0.75 s). So the split costs about a fifth of the run time:
-roughly a third of that is the second walk of the chord's faces, two thirds the deposit
-sitting inside a loop whose trip count differs between the threads of a warp (a walked
-chord is about 30 % of second chords at 6 MeV on 2.5 mm). Without the split, the walks
-of the cut alone cost nothing measurable (0.579 s).
-
-Tried and not taken, each slower than the above (6 MeV electrons): a kernel compiled
-without the deposit resolution's piece loop (0.82 s; 232 registers); the first piece
-filed outside the loop and the rest in it (0.93 s; 242 registers); the cut's walk
-handing its second face to the deposit, so a chord that crossed one face is not walked
-twice (0.96 s; 255 registers, 8 bytes spilled); a register cap by ``__launch_bounds__``
-(128 registers: 1.11 s, 376 bytes spilled). The compiler's allocation for this kernel
-is sensitive to the shape of the loop, more than to the work in it.
-
-Open: 1.3 to 1.4 times the run time without a field, above the 1.1 asked for, and 2.2
-to 2.4 in a field, where the kernel holds both the field's walks and the split and
-spills. The field-free cost is the dose split at every face a chord crosses into a
-matching voxel, which is what keeps that voxel's loss in it; what is left to try is a
-change in how that split is filed, for the maintainer.
+Open, for the maintainer: which tolerance (the scans above), and whether the rule is
+switched on by default for some runs (electron beams on coarse voxels, where the
+lattice bias is largest), at about 2.2 times the run time field-free (1.5 at 200
+MeV) and 2.3 to 2.5 in a field.
 
 ## The field code in a kernel of its own, 2026-12-18
 
