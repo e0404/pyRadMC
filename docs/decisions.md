@@ -5934,7 +5934,7 @@ The tests of the rule itself (`tests/unit/test_matching_voxels.py`,
 
 **Performance.** CUDA, interleaved processes (base, off, on per round, three rounds),
 a warm-up and the minimum of two timed runs per process, nothing else on the GPU,
-RTX 4070, 2026-12-19. Base is vhee-integration 3ce5afe (field code in its own kernel).
+RTX A6000, 2026-12-19. Base is vhee-integration 3ce5afe (field code in its own kernel).
 10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons, 6 MeV photons, 3e7
 histories), a 3 x 3 cm 200 MeV electron field (3e6), and the two electron fields in a
 uniform 1.5 T field. Seconds, rounds 1 / 2 / 3:
