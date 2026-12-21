@@ -318,18 +318,25 @@ class ReferenceEngine:
             where a deposit is filed — so the energy books and the transported
             histories are identical either way.
         matching_voxel_tolerance
-            The matching-voxel option
+            The matching-voxel rule
             (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`).
-            ``None``, the default, is the rule off: every electron hinge chord is
-            cut at the first voxel face it reaches, the code before the option.
-            A tolerance ``>= 0`` switches it on: a chord is not cut at a face into
+            ``"auto"``, the default, is resolved once per run, before the first
+            history, by
+            :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`:
+            0.05 when every primary kind is an electron or a positron, the
+            source's maximum energy is at or below
+            :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` and the engine's
+            field is zero or absent; ``None`` otherwise (maintainer decision
+            2026-12-21). ``None`` is the rule off: every electron hinge chord is
+            cut at the first voxel face it reaches, the code before the rule. A
+            tolerance ``>= 0`` switches it on: a chord is not cut at a face into
             a voxel of the same material whose density is within that fraction of
             the substep's (0: identical voxels only, which removes the
             voxel-lattice bias in homogeneous regions exactly), and its deposit is
-            split at that face. Negative is refused. Accuracy-defining (AGENTS.md
-            2.8): choosing a tolerance, or switching the rule on by default, is
-            the maintainer's decision; on CUDA the rule costs about twice the run
-            time.
+            split at that face. Negative values and any other string are refused.
+            The resolved tolerance and the reason are logged once at INFO and
+            recorded in the provenance. Accuracy-defining (AGENTS.md 2.8); on
+            CUDA the rule costs about twice the run time.
         step_energy_fraction
             Maximum fraction of CSDA range per electron substep; ``None``
             (default) resolves to the selected ``msc_model``'s validated

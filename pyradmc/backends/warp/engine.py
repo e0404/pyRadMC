@@ -1511,14 +1511,15 @@ class WarpEngine:
         """Resolve a run's ``matching_voxel_tolerance``, as the reference engine does.
 
         :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance` with the
-        run's configuration and this engine's field (nonzero exactly when the field
-        kernel runs); logged once at INFO. The result picks the electron kernel.
+        run's configuration and this engine's field, read from the world exactly as
+        the reference reads it (the test the field kernel is chosen by, not the
+        choice itself); logged once at INFO. The result picks the electron kernel.
         """
         matching = resolve_matching_voxel_tolerance(
             requested,
             max_energy_mev=max_energy_mev,
             primary_kinds=kinds,
-            field=self._field_kernel,
+            field=field_is_nonzero(self.magnetic_field),
         )
         logger.info("matching-voxel tolerance: %s (%s)", matching[0], matching[1])
         return matching
@@ -1765,13 +1766,19 @@ class WarpEngine:
         instrument. ``step_energy_fraction=None`` resolves to the selected
         model's validated fraction.
 
-        ``matching_voxel_tolerance`` switches on the matching-voxel rule, as in the
-        reference loop: ``None`` (default) leaves it off, every hinge chord cut at the
-        first face it reaches; a tolerance ``>= 0`` lets a chord cross a face uncut
-        into a voxel of the same material whose density is within that fraction of
-        the substep's (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`;
-        0 is identical voxels only); negative is refused. The rule is compiled only
-        into an electron kernel of its own, which a tolerance selects.
+        ``matching_voxel_tolerance`` sets the matching-voxel rule exactly as on the
+        reference engine: ``"auto"`` (default) is resolved once per run, before any
+        launch, by :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`
+        (0.05 for electron and positron primaries at or below the high-energy
+        threshold without a nonzero field, ``None`` otherwise); ``None`` leaves the
+        rule off, every hinge chord cut at the first face it reaches; a tolerance
+        ``>= 0`` lets a chord cross a face uncut into a voxel of the same material
+        whose density is within that fraction of the substep's
+        (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`; 0 is identical
+        voxels only); negative values and other strings are refused. The rule is
+        compiled only into an electron kernel of its own, which a resolved tolerance
+        selects; a default run is therefore bit for bit the run with the resolved
+        value given explicitly.
 
         ``physics`` selects the physics model per process exactly as on the
         reference engine: ``"auto"`` (default, the certified path) or a

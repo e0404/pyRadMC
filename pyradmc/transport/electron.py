@@ -59,11 +59,14 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   a substep, as in every production code; the decoupling error is bounded by the
   gyration-angle cap :data:`LORENTZ_STEP_ANGLE_MAX`. Outside the grid there is no
   field: a charged particle born outside flies straight to the entry face.
-- **Chords across matching voxels**, an option, off by default (maintainer
-  decisions 2026-12-18 and 2026-12-19): the substep is capped at the next voxel face
-  along its start direction, and by default a hinge chord that the deflection (or,
-  under a field, the bend) carries across a face is cut there. With
-  ``matching_voxel_tolerance`` set, it is cut there only if the voxel beyond does
+- **Chords across matching voxels**, on by default for clinical electron runs
+  (maintainer decisions 2026-12-18, 2026-12-19 and 2026-12-21): the substep is capped
+  at the next voxel face along its start direction, and with the rule off a hinge
+  chord that the deflection (or, under a field, the bend) carries across a face is cut
+  there. With ``matching_voxel_tolerance`` a tolerance (the engines' ``"auto"``
+  resolves to 0.05 for electron and positron primaries at or below 30 MeV without a
+  field, and to off otherwise; :func:`resolve_matching_voxel_tolerance`), it is cut
+  there only if the voxel beyond does
   not match the substep's medium: same material, density within that tolerance
   relative (0: exact identity). Into matching voxels the chord walks on, and is cut
   at the first face whose next voxel does not match or that leaves the grid
@@ -336,6 +339,12 @@ def resolve_matching_voxel_tolerance(
       kernel spills registers (2.3 to 2.4 times), and that case was not measured
       for dose. The choice is accuracy-defining (AGENTS.md 2.8).
 
+    The kinds are the ones the run's configuration declares, as for the physics: a
+    source that sets ``Primary.kind`` per record without declaring
+    :attr:`~pyradmc.geometry.source.Source.particle_kinds` is read as its fallback
+    kind (a photon, unless the engine's ``primary_kind`` decides it), so its
+    electrons do not switch the rule on. Declare the kinds to have them counted.
+
     The reason is commentary for the log and the provenance, never parsed.
 
     Raises
@@ -491,10 +500,10 @@ AUTO_MATCHING_VOXEL_TOLERANCE: float = 0.05
 """The tolerance ``"auto"`` switches the matching-voxel rule on at: 5 % in density.
 
 Maintainer decision 2026-12-21 (docs/decisions.md, "The matching-voxel rule on by
-default for clinical electrons"). On three matRad CTs (6 MeV, head and neck) the
-high-dose rms error against a face-free run fell from 0.81 % (rule off) to 0.38 % at
-0.05, against 0.52 % at 0.02 and 0.38 % at 0.1; 0.05 lets 66 to 79 % of the in-body
-faces continue (84 to 88 % in soft tissue). It is the one value tested at an
+default for clinical electrons"). On the head-and-neck CT of the study (matRad
+samples, 6 MeV) the high-dose rms dose error fell from 0.81 % (rule off) to 0.38 % at
+0.05, against 0.52 % at 0.02 and 0.38 % at 0.1; on the three CTs 0.05 lets 66 to 79 %
+of the in-body faces continue (84 to 88 % in soft tissue). It is the one value tested at an
 interface: a Fano cavity whose density step lies just inside and just outside it
 holds within 0.1 % (``tests/validation/test_fano_magnetic.py``). A chord continued
 under it is charged at a density up to 5 % off. Accuracy-defining (section 2.8):
