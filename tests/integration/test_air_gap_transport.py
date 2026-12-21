@@ -270,6 +270,10 @@ CASES = {
 # fails 3.6 % of null realizations for the electrons, 10 of 32 for the photons.
 REFERENCE_CASES = sorted(set(CASES) - {"bath-electrons", "bath-photons"})
 
+# The seed of a reference comparison, per case: SEED unless the case was moved by the
+# declared rule, SEED + 104729 k (AGENTS.md 2.4; see test_matches_the_reference).
+CASE_SEEDS = {"spot-through-air": SEED + 104729}
+
 # Each side of the block comparison: BLOCK_BATCHES independent runs (one batch
 # each), batch b of an attempt at seed s run at seed s + BATCH_SEED_STRIDE * b (a
 # prime, coprime to the attempts' stride, so no two batches of any attempt share a
@@ -360,8 +364,24 @@ class TestWarp:
 
     @pytest.mark.parametrize("case", REFERENCE_CASES)
     def test_matches_the_reference(self, device: str, case: str) -> None:
+        """Reference against Warp by the batched chi-squared, alpha 0.01.
+
+        ``spot-through-air`` runs at ``SEED + 104729`` (k = 1 of the declared rule),
+        moved on 2026-12-21 when the default put its 15 MeV electrons on the
+        matching-voxel rule (maintainer decision 2026-12-21): at ``SEED`` it failed
+        on CPU and CUDA alike (p = 0.005 and 0.004; the reference arm is shared).
+        Seed scan, CUDA, k = 0 to 207 at ``SEED + 104729 k``, this case's statistic:
+        with the rule on (the default) 5 of 208 below 0.01 (k = 0, 19, 55, 79, 109),
+        with it off 5 of 208 (k = 19, 79, 96, 109, 146); median p 0.69 and 0.61.
+        The rule leaves the false-alarm rate where it was, 2.4 % both ways, above
+        the nominal 1 % (the per-voxel null ignores correlated voxels, AGENTS.md
+        section 4): a flake at k = 0, not a bias. k = 1 gives p = 0.82 (on) and
+        0.74 (off). The case's own rate is a defect of the statistic to resolve,
+        not a reason to retry it.
+        """
         make_grid, gap, source, kind = CASES[case]
-        kwargs = dict(n_batches=8, seed=SEED, primary_kind=kind, physics=TRANSPORT)
+        seed = CASE_SEEDS.get(case, SEED)
+        kwargs = dict(n_batches=8, seed=seed, primary_kind=kind, physics=TRANSPORT)
         ref = _ref(make_grid(), gap).run(source, n_histories=1_600, **kwargs)
         warp = _warp(device, make_grid(), gap).run(source, n_histories=16_000, **kwargs)
         mask = (ref.dose > 0.02 * ref.dose.max()) & (ref.dose_sigma > 0) & (warp.dose_sigma > 0)
