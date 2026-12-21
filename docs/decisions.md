@@ -5990,6 +5990,110 @@ switched on by default for some runs (electron beams on coarse voxels, where the
 lattice bias is largest), at about 2.2 times the run time field-free (1.5 at 200
 MeV) and 2.3 to 2.5 in a field.
 
+Decided 2026-12-21: 0.05, on by default for clinical electron runs without a field
+("The matching-voxel rule on by default for clinical electrons").
+
+## The matching-voxel rule on by default for clinical electrons, 2026-12-21
+
+**Decision (maintainer, 2026-12-21).** `matching_voxel_tolerance` defaults to `"auto"`
+on every engine entry point (`run`, `run_dij` and `run_dij_device`, reference and Warp,
+one device or several). `"auto"` switches the rule of "Chords across matching voxels"
+on at a tolerance of 0.05 (`AUTO_MATCHING_VOXEL_TOLERANCE`) when **every** primary kind
+of the run is an electron or a positron, the source's maximum energy is at or below
+`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV), and the engine has no magnetic field that
+is nonzero anywhere. Every other run keeps the rule off: photons, a mixture of photons
+and electrons, VHEE above 30 MeV, and electrons in a field. Explicit `None` (off) and
+explicit tolerances work exactly as before. The field case is off because the rule's
+field kernel spills registers; bringing it back is a separate task.
+
+**Measurements** (the maintainer's study, measured 2026-12-21, RTX A6000, at
+vhee-integration f9ddfac; water 6 to 200 MeV, three matRad CTs, five patient beams):
+
+- Water: with the rule off R50 reads 0.13 to 0.20 mm short for a broad field and 0.21
+  to 0.45 mm for a pencil on a voxel corner; with it on, within 0.043 mm.
+- Head-and-neck CT, 6 MeV: the high-dose rms dose error is 0.81 % with the rule off,
+  0.38 % at 0.05 (0.52 % at 0.02, 0.38 % at 0.1); the share of voxels more than 2 %
+  off falls from 2.75 % to 0.32 %.
+- At 0.05, 66 to 79 % of the in-body CT faces let a chord continue (84 to 88 % in
+  soft tissue).
+- Photon and VHEE depth doses with the rule on: unchanged within 0.16 %.
+- Cost with the rule on, CUDA: 2.18 to 2.29 times the field-free electron run time,
+  2.01 for photons, 1.47 at 200 MeV, 2.27 to 2.44 in 1.5 T.
+- Interfaces: only 0.05 has been tested, by the Fano case with a density step just
+  inside and just outside it (within 0.1 %, "Chords across matching voxels").
+
+**Not measured.** Dose with the rule on in a magnetic field (the case is off). A
+tolerance other than 0.05 at an interface. Real scanner CTs: the three CTs were matRad
+samples converted with pyRadMC's illustrative HU calibration, so the share of matching
+faces, and with it the residual the rule leaves, may differ on clinical data.
+
+**Rejected.**
+- *0.02*: 0.52 % against 0.38 % rms on the head-and-neck CT; fewer faces match on a
+  noisy CT, and the residual follows the share that do.
+- *0.1*: no gain over 0.05 on that CT (0.38 % both), twice the density error a
+  continued chord may be charged at, and not tested at an interface.
+- *On for every electron run*: VHEE depth doses do not move within 0.16 % for 1.47
+  times the run time, and in a field the rule's kernel spills (2.27 to 2.44 times) with
+  its dose unmeasured.
+- *Always opt-in* (the default of 2026-12-19): leaves the 0.1 to 0.45 mm range error
+  in every default clinical electron run on a voxel grid.
+
+**Implementation.** One pure function,
+`pyradmc.transport.electron.resolve_matching_voxel_tolerance(requested, *,
+max_energy_mev, primary_kinds, field)`, returns `(tolerance or None, reason)`. An
+explicit value passes through unchanged; `"auto"` reads the configuration
+`resolve_physics` reads (the source's maximum energy and the kinds the run starts,
+`run_primary_kinds`) through the same energy test (`above_high_energy_threshold`:
+30 MeV exactly is clinical), and the field test that picks the Warp field kernel
+(`field_is_nonzero`: no field and an all-zero field are field-free). Both engines call
+it once per run, after resolving the physics and before the kernel is chosen, so the
+reference resolves exactly as Warp does: a shared default, not the oracle moved toward a
+backend. The resolved tolerance picks the Warp kernel as an explicit one did, so a
+default run is bit for bit the run with the resolved value given explicitly. The
+provenance keeps the resolved tolerance in `matching_voxel_tolerance` (never `"auto"`)
+and the reason in `matching_voxel_reason` (commentary, outside equality, like
+`ResolvedPhysics.reason`); both are logged once at INFO and appear in
+`RunProvenance.summary()`. `"auto"` is a string like `physics="auto"`; any other
+string is refused. The transport loops take the resolved value and still default to
+`None` for callers that drive them directly.
+
+**Tests.** `tests/unit/test_matching_voxel_default.py` (the resolver: 6 and 30 MeV
+electrons and positrons on, 30.0001 MeV off, photons and mixtures off, a field off,
+explicit values unchanged in every case, the energy split shared with
+`resolve_physics`) and `tests/integration/test_matching_voxel_auto.py` (both engines on
+the reference, Warp CPU and CUDA: a default 6 MeV electron run, and Dij, bit-identical
+to an explicit 0.05 one with the rule shown to move that dose; a default photon run
+bit-identical to `None`; the same resolution on both engines, the reason in the
+provenance). Tests that exercise the cut-chord rule on clinical electron beams pin
+`matching_voxel_tolerance=None` so they keep testing it:
+`tests/integration/test_matching_voxel_lattice.py` (the power arm, every face cut),
+`tests/validation/test_fano_magnetic.py` (gates 1 to 3, calibrated on the cut chords;
+gate 1 also needs field and field-free arms on the same side of the rule),
+`tests/integration/test_hinge_interface.py` (the face cut at air contrast) and
+`tests/integration/test_magnetic_field_transport.py::test_field_kernel_in_a_zero_field_runs_what_the_default_kernel_runs`
+(the kernel pair without the rule; checked once by hand, not pinned: with the rule on
+that pair is bit-identical too, CPU and CUDA). The Fano source leaves its kinds
+undeclared, so `"auto"` reads it as photons and is off there anyway; the pins keep the
+gates' meaning if it declares them. The tests that drive the transport loops directly
+(the interface spike, the discrete-event flight, the thin-target emission) take the
+loops' default, `None`, and are unchanged.
+
+**Effect on the suites** (branch `vhee-matching-auto`, RTX A6000). Fast tier: one
+statistical case moved,
+`tests/integration/test_air_gap_transport.py::TestWarp::test_matches_the_reference[spot-through-air]`,
+the case "Chords across matching voxels" recorded failing with the rule on. At `SEED` it
+failed on CPU and CUDA (p = 0.005 / 0.004, one shared reference arm). Scan on CUDA,
+`SEED + 104729 k`, k = 0 to 207: 5 of 208 below alpha 0.01 with the rule on (k = 0, 19,
+55, 79, 109) and 5 of 208 with it off (k = 19, 79, 96, 109, 146), median p 0.69 and
+0.61. The rule leaves the rate unchanged; the rate itself, 2.4 % against the nominal
+1 %, is the per-voxel statistic's (correlated voxels, AGENTS.md section 4) and is a
+defect to resolve, not to retry. Moved to k = 1 by the declared rule (p 0.82 on, 0.74
+off). No tolerance or history count changed. Validation tier: 165 of 165 pass,
+including the EGS4 R50 gates on the analytic and EPICS sets (rerun with the gate's own estimator, rule on: R50 over EGS4 1.020 / 1.019 at 3 MeV, analytic / EPICS, sigma 0.009 / 0.005, and 1.015 / 1.019 at 5 MeV, against the 4 % gate; the 1.041 of 2026-12-19 at 3 MeV did not recur), the
+Fano, VHEE and air-gap convergence gates. Perf tier: not run; no benchmark runs
+field-free electrons at or below 30 MeV (the electron benchmarks are 50 and 200 MeV
+spots or photon beams in a field), so none moves.
+
 ## The field code in a kernel of its own, 2026-12-18
 
 **Finding.** The magnetic-field code in the electron kernel set its register count for

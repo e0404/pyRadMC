@@ -694,8 +694,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
   (`tests/integration/test_thin_target_emission.py`, which also checks the Warp
   kernel against the reference on escaped energy). docs/decisions.md, "Thin-target
   emission over the walked path".
-- **A hinge chord may be kept uncut at a face into a matching voxel: an option, off
-  by default (maintainer decisions 2026-12-18 and 2026-12-19).** The deflection is
+- **A hinge chord is kept uncut at a face into a matching voxel, by default only for
+  clinical electron runs (maintainer decisions 2026-12-18, 2026-12-19 and
+  2026-12-21).** The deflection is
   set for the planned substep, so a chord cut short at a face on a regular lattice
   deflects too much per path walked: a pencil on a voxel corner reads 8 to 10 % low
   just past R50 on 2.5 to 5 mm voxels at 6 MeV, 2 to 4 % at 15 MeV, and a pencil on a
@@ -711,21 +712,45 @@ These outlive the work that produced them. Each is a live constraint, not histor
   tolerance 0 the position dependence is gone (corner, centre and cell within 0.001),
   and what remains, -0.4 to +0.7 % in the falloff, is the step-size convergence the
   face cap gives (docs/decisions.md, "Chords across matching voxels").
-  - The default is `None`, the rule off: every chord cut at the first face, the code
-    before the rule. It must stay bit-identical to that code (dose, sigma, energy
-    totals; CUDA, CPU and the reference backend). On Warp the rule is a compile-time
-    key (`make_electron_kernel(..., matching=True)`, a module of its own); the kernel
-    without it holds none of the rule's code. Never put rule code on the default
-    kernel's path: the rule costs about 2.2 times the CUDA run time field-free (1.5
-    at 200 MeV, 2.0 for 6 MeV photons) and 2.3 to 2.5 in a 1.5 T field, where its
-    kernel spills; the cost is the deposit split inside a divergent loop and the
-    registers it takes, and several restructurings were slower.
-  - Negative tolerances are refused (`ValueError`). Any value above 0 charges a
-    continued chord at a density up to that fraction off; at 0 a CT-like noisy grid
-    gets the old residual back, since no face matches.
-  - Open, the maintainer's: which tolerance, and whether the rule is switched on by
-    default for some runs (electron beams, say), from the noisy-density scan and the
-    costs in the record. Do not decide either.
+  - **The default is `"auto"`** (2026-12-21, docs/decisions.md "The matching-voxel
+    rule on by default for clinical electrons"): the rule on at
+    `AUTO_MATCHING_VOXEL_TOLERANCE` = 0.05 when every primary kind of the run is an
+    electron or a positron, the source's maximum energy is at or below
+    `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` and there is no nonzero magnetic field; off
+    (`None`) for every other run. One pure function decides it
+    (`transport.electron.resolve_matching_voxel_tolerance`), called once per run by
+    both engines with the energy test of `resolve_physics` and the field test of the
+    Warp field kernel; the provenance records the resolved tolerance and the reason.
+    Why: in water the cut chords put R50 0.13 to 0.20 mm short for a broad field and
+    0.21 to 0.45 mm for a pencil on a voxel corner, the rule within 0.043 mm; on a
+    head-and-neck CT at 6 MeV the high-dose rms error fell from 0.81 % to 0.38 %
+    (0.52 % at 0.02, 0.38 % at 0.1), at 2.2 to 2.3 times the CUDA run time. Photon
+    and VHEE depth doses did not move (within 0.16 %) for 2.0 and 1.5 times; in a
+    field the rule's kernel spills (2.3 to 2.4 times) and its dose was not measured.
+    Moving the default is a maintainer decision, and each direction needs its own
+    measurement: another tolerance, the Fano gate at a density step just inside and
+    outside it and the CT scan repeated (0.05 is the only value tested at an
+    interface; the CTs were matRad samples with the illustrative HU calibration, not
+    scanner data); the rule on in a field, the field kernel without spills and the
+    Fano field gates with the rule on; on for photons or VHEE, a dose change that
+    pays for the run time. Do not read "auto" anywhere but through that function.
+  - `None` is the rule off: every chord cut at the first face, the code before the
+    rule. It must stay bit-identical to that code (dose, sigma, energy totals; CUDA,
+    CPU and the reference backend), and a default run that resolves to it (photons,
+    VHEE, a field) is that run. On Warp the rule is a compile-time key
+    (`make_electron_kernel(..., matching=True)`, a module of its own); the kernel
+    without it holds none of the rule's code. Never put rule code on the kernel
+    without it: the rule costs about 2.2 times the CUDA run time field-free (1.5 at
+    200 MeV, 2.0 for 6 MeV photons) and 2.3 to 2.5 in a 1.5 T field, where its kernel
+    spills; the cost is the deposit split inside a divergent loop and the registers
+    it takes, and several restructurings were slower.
+  - Negative tolerances and any string but `"auto"` are refused (`ValueError`). Any
+    value above 0 charges a continued chord at a density up to that fraction off; at
+    0 a CT-like noisy grid gets the old residual back, since no face matches.
+  - Tests written for the cut-chord rule on clinical electron beams (the lattice
+    test's power arm, the Fano gates 1 to 3, the hinge-interface check, and the others
+    named in the decision record) pin `matching_voxel_tolerance=None`; a new test of
+    the face cut must too, or it tests the rule instead.
   - Any change to the rule needs the Fano gates (`test_fano_magnetic.py`, including
     the case at the edge of a nonzero tolerance), `test_fano_vhee.py`, the
     interface-spike and air-gap checks, and the lattice test
