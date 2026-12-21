@@ -21,6 +21,13 @@ terminations carry most of a gas voxel's variance), which makes a 5 % gate affor
 in the fast tier: the step-size residual of the hinge at this contrast and the shipped
 substep fraction is -2.0 +- 0.5 % (the validation tier pins it and its convergence), the
 old defect was +190 %.
+
+The run pins the matching-voxel rule off (``matching_voxel_tolerance=None``): this is a
+check of the face cut, and that residual was measured on it. The default ``"auto"`` puts
+field-free sub-MeV electrons on the rule (maintainer decision 2026-12-21), which leaves
+the air faces cut but walks the chords through the water walls. The Fano source leaves
+its kinds undeclared, so ``"auto"`` reads it as photons and is off; the pin keeps the
+check's meaning if that changes.
 """
 
 from __future__ import annotations
@@ -61,6 +68,7 @@ def test_air_gap_receives_the_fano_dose_per_mass() -> None:
         n_batches=8,
         seed=SEED,
         ecut=ECUT_INSTRUMENT,
+        matching_voxel_tolerance=None,
     )
 
     cavity = slice(3, 13)  # the light slab, one voxel in from its water surround

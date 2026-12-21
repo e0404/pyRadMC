@@ -5,8 +5,9 @@ face walks less than that plan, and on a regular lattice the cut is systematic. 
 zero-width 6 MeV pencil on the corner of 2.5 mm voxels read 1.026 before the peak and
 0.93 in the distal falloff against a run with no faces (1 cm voxels: 1.06 and 0.85;
 docs/decisions.md, "Cut-chord residual at clinical energies"). With the
-matching-voxel rule (maintainer decisions 2026-12-18 and 2026-12-19; an option, off by
-default, here asked for with ``matching_voxel_tolerance=0``, exact identity) a chord
+matching-voxel rule (maintainer decisions 2026-12-18 and 2026-12-19; on by default for
+clinical electrons since 2026-12-21 at 0.05, here asked for with
+``matching_voxel_tolerance=0``, exact identity) a chord
 is not cut at a face into a voxel of the same material and density, so in homogeneous
 water no chord is cut inside the grid and the lattice is invisible (docs/decisions.md,
 "Chords across matching voxels").
@@ -19,8 +20,9 @@ band is |z| < 3.5 for each window (a false alarm of 5e-4 per window at a fixed s
 
 1. Warp CPU, 2.5 mm voxels, pencil on a corner, against one 4 cm voxel, 100 000
    histories per arm, deposit resolution 0.5 mm (the big voxel's midpoint deposits
-   would otherwise blur the windows' edges). The default, the rule off, is run as the
-   power check; it reads about +1.026 and 0.93 there, far outside the band, and must.
+   would otherwise blur the windows' edges). The rule off (``None``, pinned: the
+   default now resolves to the rule on) is run as the power check; it reads about
+   +1.026 and 0.93 there, far outside the band, and must.
 2. The reference loop against Warp CPU on the same lattice, 1 cm voxels, pencil on a
    corner: the reference with 4 000 histories, Warp with 200 000. Both loops must
    take the rule; one without it differs by the 1 cm residual above (z of order +5
@@ -145,8 +147,10 @@ def test_warp_corner_pencil_on_a_lattice_reads_like_one_voxel() -> None:
     )
     zs, text = _report(matched, truth)
     assert all(abs(z) < Z_MAX for z in zs.values()), f"lattice / one voxel: {text}"
-    # Power: every face cut, the default (the rule off).
-    cut = _windows(lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05)
+    # Power: every face cut, the rule off (pinned; the default is now the rule on).
+    cut = _windows(
+        lattice, 100_000, SEED + 1, deposit_resolution_cm=0.05, matching_voxel_tolerance=None
+    )
     zs, text = _report(cut, truth)
     assert all(abs(z) > 2.0 * Z_MAX for z in zs.values()), f"no power: {text}"
 
