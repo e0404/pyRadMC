@@ -74,6 +74,9 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "distance_to_voxel_boundary",
         "voxel_face_axis",
         "nudge_across_face",
+        "voxels_match",
+        "chord_voxel_step",
+        "chord_face_cut",
     ),
     "pyradmc.geometry.field": ("_lower_cell", "_lerp", "field_at"),
     "pyradmc.geometry.air_gap": (  # after geometry.grid, whose slab clipping it calls
@@ -151,6 +154,8 @@ def _make_handles_shim() -> types.ModuleType:
     shim.Table2D = wp.array2d(dtype=float)
     shim.Table3D = wp.array3d(dtype=float)
     shim.Vector3Field = wp.array3d(dtype=wp.vec3)
+    shim.DensityMap = wp.array3d(dtype=float)
+    shim.MaterialMap = wp.array3d(dtype=wp.uint8)
     return shim
 
 

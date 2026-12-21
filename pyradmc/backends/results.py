@@ -66,6 +66,14 @@ class RunProvenance:
     differ only here agree on the energy books and on any dose scored at voxel
     resolution, and can differ below it. That is exactly why it is recorded: it is
     not recoverable from the dose array."""
+    matching_voxel_tolerance: float | None = None
+    """The matching-voxel option the run used
+    (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`). ``None``, the
+    default, is the rule off: every electron hinge chord was cut at the first face it
+    reached, as in every result before the option existed. A tolerance is the rule on:
+    a chord was not cut at a face into a voxel of the same material whose density was
+    within that fraction (``0.0``: identical voxels only). It moves electron dose
+    wherever a chord crosses a face, so it is recorded."""
     magnetic_field: str | None = None
     """Provenance of the static magnetic field the charged particles were bent by,
     from :attr:`~pyradmc.geometry.field.MagneticField.provenance`; ``None`` when the
@@ -109,6 +117,7 @@ class RunProvenance:
             f"pyradmc {self.version} {self.backend}/{self.device} seed={self.seed} "
             f"pcut={self.pcut_mev} ecut={self.ecut_mev} msc={self.msc_model} "
             f"step={self.step_energy_fraction} deposit_res={self.deposit_resolution_cm} "
+            f"match_tol={self.matching_voxel_tolerance} "
             f"physics=[{physics}] xs=[{self.cross_sections}]{widened} "
             f"B=[{self.magnetic_field}] air=[{self.exterior_air}] gap=[{self.air_gap}]"
         )

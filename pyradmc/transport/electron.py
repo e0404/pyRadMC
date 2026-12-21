@@ -59,6 +59,19 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   a substep, as in every production code; the decoupling error is bounded by the
   gyration-angle cap :data:`LORENTZ_STEP_ANGLE_MAX`. Outside the grid there is no
   field: a charged particle born outside flies straight to the entry face.
+- **Chords across matching voxels**, an option, off by default (maintainer
+  decisions 2026-12-18 and 2026-12-19): the substep is capped at the next voxel face
+  along its start direction, and by default a hinge chord that the deflection (or,
+  under a field, the bend) carries across a face is cut there. With
+  ``matching_voxel_tolerance`` set, it is cut there only if the voxel beyond does
+  not match the substep's medium: same material, density within that tolerance
+  relative (0: exact identity). Into matching voxels the chord walks on, and is cut
+  at the first face whose next voxel does not match or that leaves the grid
+  (:func:`~pyradmc.geometry.grid.chord_face_cut`); its loss is filed voxel by voxel
+  in proportion to the path in each (:func:`deposit_chord`). Each such chord is
+  charged at the substep's start medium and, under a non-uniform field map, keeps
+  the field sampled at the substep's start; with a tolerance above 0 the first is
+  an approximation of the size of the tolerance.
 - **No electronuclear interactions**: an electron or positron loses energy and scatters
   only electromagnetically. Through the virtual-photon flux the neglected rate is about
   4 % of the (likewise neglected) photonuclear one; see AGENTS.md section 8.
@@ -124,6 +137,7 @@ Electrons at or below ECUT deposit their kinetic energy locally and terminate.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 import numpy.typing as npt
@@ -139,8 +153,11 @@ from pyradmc.geometry.air_gap import AIR_SUBSTEP_MAX_CM, AirGap
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import (
     VoxelGrid,
+    chord_face_cut,
+    chord_voxel_step,
     distance_to_voxel_boundary,
     nudge_across_face,
+    point_axis_index,
     slab_entry_distance,
     voxel_face_axis,
 )
@@ -189,11 +206,14 @@ __all__ = [
     "BREMSSTRAHLUNG_MODELS",
     "GS_STEP_ENERGY_FRACTION",
     "LORENTZ_STEP_ANGLE_MAX",
+    "MATCHING_VOXEL_TOLERANCE",
     "POSITRON_MODELS",
     "STEP_ENERGY_FRACTION",
     "STEP_HINGE_THETA2_MAX",
     "SUBSTEP_DEPOSIT_CAP",
+    "check_matching_voxel_tolerance",
     "default_step_energy_fraction",
+    "deposit_chord",
     "electron_steps",
     "substep_deposit_count",
     "substep_piece_bounds",
@@ -248,6 +268,22 @@ R50/detour and PDD-gamma gates passing, +0.23 percent end-to-end on the tabulate
 6 MV spectral thorax, and cross-backend chi-squared on both backends. Larger
 fractions were measured to need path-length corrections that 0.20 does not.
 """
+
+
+def check_matching_voxel_tolerance(tolerance: float | None) -> None:
+    """Refuse a ``matching_voxel_tolerance`` that is neither ``None`` nor finite and >= 0.
+
+    ``None`` is the rule off (:data:`MATCHING_VOXEL_TOLERANCE`); a finite tolerance
+    ``>= 0`` is the rule on. A negative one would match nothing, which is the rule
+    off by another name; NaN would silently match nothing and infinity any density.
+    The engines call this before a run, since a kernel cannot raise.
+    """
+    if tolerance is None:
+        return
+    if not math.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError(
+            f"matching_voxel_tolerance must be None or a finite number >= 0, got {tolerance}"
+        )
 
 
 def default_step_energy_fraction(msc_model: str) -> float:
@@ -334,6 +370,27 @@ distance. Unlike the entry nudge (which differs by backend for float32 reasons),
 is shared verbatim with the Warp kernel so both backends truncate at identical
 positions; 1 micrometre is far below any voxel edge, and its short over-step is charged
 to the crossed voxel's stopping power, so it is physically consistent, not a leak."""
+
+MATCHING_VOXEL_TOLERANCE: float | None = None
+"""Default ``matching_voxel_tolerance``: ``None``, the matching-voxel rule off.
+
+With a tolerance set (``>= 0``), a hinge chord is not cut at a voxel face into a
+voxel of the substep's material whose density is within that fraction of the
+substep's (:func:`~pyradmc.geometry.grid.chord_face_cut`; maintainer decisions
+2026-12-18 and 2026-12-19, docs/decisions.md "Chords across matching voxels"). The
+random hinge sets its deflection for the planned substep, and a chord cut at a face
+walks less than that plan: on a regular lattice the cut is systematic, and a
+zero-width electron pencil on a voxel corner read 2 to 7 % low in the distal falloff
+at 6 to 20 MeV on 2 to 3 mm voxels. Between matching voxels there is no interface to
+stop at, so the chord is walked in full, its deposit split at the faces it crosses.
+Zero asks for the identical density and material, which is exact: the chord then
+never leaves the medium its loss was charged in. A positive value lets a chord carry
+its substep's density into a neighbour up to that fraction different (a CT
+soft-tissue grid; the measured trade-off is in the decision record). The rule is off
+by default because on CUDA it costs about twice the run time; the default path is the
+code before it, bit for bit. Choosing a tolerance, or switching the rule on by
+default for some runs, is the maintainer's decision. Accuracy-defining (section
+2.8)."""
 
 
 SUBSTEP_DEPOSIT_CAP = 1024
@@ -424,6 +481,72 @@ def substep_deposit_count(length: float, resolution: float | None) -> int:
     return substep_pieces(length, resolution)
 
 
+def deposit_chord(
+    file_piece: Callable[[float, float, float, float, float], float],
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    length: float,
+    amount: float,
+    first: float,
+    grid: VoxelGrid,
+) -> float:
+    """File a chord's continuous loss voxel by voxel; returns what ``file_piece`` escaped.
+
+    A chord that crosses faces into matching voxels (:func:`~pyradmc.geometry.grid.
+    chord_face_cut`) is split at every face it crosses, and each piece takes its share
+    of ``amount`` in proportion to its length, so no energy moves across a face
+    whatever the deposit resolution. ``file_piece(px, py, pz, piece, share)`` files
+    one piece that starts at ``(px, py, pz)`` (the loop's ``deposit_spread``, which
+    lays its own resolution pieces from that start). ``first`` is the distance to the
+    first face, as :func:`~pyradmc.geometry.grid.chord_face_cut` returned it; the faces
+    after it come from :func:`~pyradmc.geometry.grid.chord_voxel_step`, the same walk
+    the cut took. A chord that crosses no face (``length <= first``) is one piece,
+    filed exactly as before. The last piece takes what the others left of
+    ``amount``, so the pieces sum to it exactly.
+
+    Host side of the kernel's ``_deposit_chord`` (statement for statement); the
+    callback is what keeps this out of :mod:`pyradmc.geometry`.
+    """
+    # One file_piece call in one loop, as the kernel: there each call is inlined, and
+    # the kernel's size costs registers (docs/decisions.md, "Chords across matching
+    # voxels", performance). A chord that crosses no face makes one pass with the
+    # whole chord: x + ux * 0.0 is x, length - 0.0 is length and the share is amount,
+    # so it is filed exactly as before.
+    axis = 0
+    ix = iy = iz = 0
+    if length > first:
+        axis = voxel_face_axis(x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape)
+        # point_axis_index, as the kernel; the grid's voxel_index stays the substep's.
+        ix = point_axis_index(x, grid.origin[0], grid.spacing[0], grid.shape[0])
+        iy = point_axis_index(y, grid.origin[1], grid.spacing[1], grid.shape[1])
+        iz = point_axis_index(z, grid.origin[2], grid.spacing[2], grid.shape[2])
+    escaped = 0.0
+    left = amount
+    start = 0.0
+    t = first
+    done = False
+    while not done:
+        end = length
+        share = left
+        if t < length:
+            end = t
+            share = amount * ((t - start) / length)
+        else:
+            done = True
+        escaped += file_piece(x + ux * start, y + uy * start, z + uz * start, end - start, share)
+        if not done:
+            left -= share
+            start = t
+            ix, iy, iz, t, axis = chord_voxel_step(
+                x, y, z, ux, uy, uz, ix, iy, iz, axis, *grid.origin, *grid.spacing
+            )
+    return escaped
+
+
 def electron_steps(
     is_positron: bool,
     energy: float,
@@ -449,6 +572,7 @@ def electron_steps(
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
     air_gap: AirGap | None = None,
+    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
 ) -> float:
     """Transport one electron or positron; secondaries go to ``spawn``.
 
@@ -528,6 +652,14 @@ def electron_steps(
     stepped through the air like through a voxel, in and out of the grid, until it
     stops or leaves the box (module docstring); what it leaves in the air is
     booked as escaped. Under ``"vacuum"`` it is not read.
+
+    ``matching_voxel_tolerance`` switches on the matching-voxel rule
+    (:data:`MATCHING_VOXEL_TOLERANCE`; default ``None``, off): with a tolerance
+    ``>= 0``, the relative density under which a neighbouring voxel of the same
+    material *matches*, a hinge chord is not cut at a face into a matching voxel, and
+    its deposit is split at the faces it crosses. Off, every chord is cut at the
+    first face it reaches, the code before the option statement for statement. The
+    air outside the grid and a long exterior-air step are unaffected.
     """
     if msc_model not in ("gaussian", "gs"):
         raise ValueError(f"unknown msc_model {msc_model!r}; expected 'gaussian' or 'gs'")
@@ -667,6 +799,82 @@ def electron_steps(
             t = 0.5 * (start + end)
             out += deposit_or_escape(px + dx * t, py + dy * t, pz + dz * t, share, factor)
         return out
+
+    def deposit_walked(
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        length: float,
+        amount: float,
+        factor: float,
+        first: float,
+    ) -> float:
+        """File a chord's loss: whole, or split at the faces it crossed (deposit_chord).
+
+        ``first`` is the distance to the chord's first face; a chord no longer than
+        that crossed none and is filed by ``deposit_spread`` exactly as before.
+        """
+        if length <= first:
+            return deposit_spread(px, py, pz, dx, dy, dz, length, amount, factor)
+
+        def piece(qx: float, qy: float, qz: float, part: float, share: float) -> float:
+            return deposit_spread(qx, qy, qz, dx, dy, dz, part, share, factor)
+
+        return deposit_chord(piece, px, py, pz, dx, dy, dz, length, amount, first, grid)
+
+    def chord_cut(
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        length: float,
+        at_face: bool,
+        medium_density: float,
+        medium: int,
+    ) -> tuple[float, int, float]:
+        """Where a chord is cut: ``(cut, axis, first)`` (negative ``cut``: not cut).
+
+        With the matching-voxel rule off (``matching_voxel_tolerance`` None) this is
+        the rule before it, the same calls as before: cut at the first face if the
+        chord reaches it, or ends within a nudge short of it when ``at_face``, and the
+        chord is filed whole (``first`` infinite). With the rule on it is
+        :func:`~pyradmc.geometry.grid.chord_face_cut` against the substep's medium.
+        The Warp kernel compiles one or the other (``make_electron_kernel``).
+        """
+        if matching_voxel_tolerance is None:
+            face = distance_to_voxel_boundary(
+                px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+            )
+            if length >= face or (at_face and face - length <= BOUNDARY_NUDGE_CM):
+                face_axis = voxel_face_axis(
+                    px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+                )
+                return face, face_axis, math.inf
+            return -1.0, 0, math.inf
+        return chord_face_cut(
+            px,
+            py,
+            pz,
+            dx,
+            dy,
+            dz,
+            length,
+            at_face,
+            BOUNDARY_NUDGE_CM,
+            *grid.origin,
+            *grid.spacing,
+            *grid.shape,
+            grid.density,
+            grid.material,
+            medium_density,
+            medium,
+            matching_voxel_tolerance,
+        )
 
     def thin_target_photon(
         energy: float,
@@ -955,6 +1163,9 @@ def electron_steps(
         # midpoint rule. The Lorentz force does no work, so the loss is untouched.
         half = 0.0
         cut = False
+        # Distance to the first face a chord crosses, when it was asked: a chord
+        # walked past it into matching voxels files its deposit voxel by voxel.
+        s1_first = math.inf
         if has_field:
             half = 0.5 * lorentz_rotation_angle(s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron)
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
@@ -962,17 +1173,17 @@ def electron_steps(
                 # The face cap was taken along the pre-rotation direction; the bent
                 # chord may reach a face sooner. Stop there and end the substep (the
                 # PENELOPE rule for an interface met before the hinge): the remainder
-                # is transported from the new voxel with that voxel's medium.
-                s1_face = distance_to_voxel_boundary(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                # is transported from the new voxel with that voxel's medium. A face
+                # into a matching voxel is no interface: the chord walks on through
+                # it, and the hinge may then sit in that voxel (chord_face_cut).
+                s1_cut, cut_axis, s1_first = chord_cut(
+                    x, y, z, ux, uy, uz, s1, False, rho, material
                 )
-                if s1 >= s1_face:
-                    d1 = d1 * (s1_face / s1) if s1 > 0.0 else 0.0
-                    s1 = s1_face
+                if s1_cut >= 0.0:
+                    d1 = d1 * (s1_cut / s1) if s1 > 0.0 else 0.0
+                    s1 = s1_cut
                     cut = True
-                    axis = voxel_face_axis(
-                        x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-                    )
+                    axis = cut_axis
                     # The first half-turn was the full chord's; make the whole turn the
                     # cut chord's, so direction and path stay on the same arc.
                     half = (
@@ -985,7 +1196,8 @@ def electron_steps(
         cx, cy, cz = ux, uy, uz
         if exterior > 0.0:
             cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        escaped += deposit_spread(x, y, z, cx, cy, cz, s1, w * d1, substep_factor)
+        # Walked across faces into matching voxels, the loss is split at each face.
+        escaped += deposit_walked(x, y, z, cx, cy, cz, s1, w * d1, substep_factor, s1_first)
         e -= d1
         x += cx * s1
         y += cy * s1
@@ -1064,20 +1276,14 @@ def electron_steps(
                     )
                 if region is not None:
                     probe_face = region.region_step(grid, x, y, z, probe_ux, probe_uy, probe_uz)[0]
+                    if s2 >= probe_face or (face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM):
+                        walked = s1 + carried + probe_face
                 else:
-                    probe_face = distance_to_voxel_boundary(
-                        x,
-                        y,
-                        z,
-                        probe_ux,
-                        probe_uy,
-                        probe_uz,
-                        *grid.origin,
-                        *grid.spacing,
-                        *grid.shape,
-                    )
-                if s2 >= probe_face or (face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM):
-                    walked = s1 + carried + probe_face
+                    probe_cut = chord_cut(
+                        x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited, rho, material
+                    )[0]
+                    if probe_cut >= 0.0:
+                        walked = s1 + carried + probe_cut
             if emit_draw < walked_emission_probability(emit_probability, walked, path):
                 k, lost = thin_target_photon(e, d2, x, y, z, ux, uy, uz, material)
                 escaped += lost
@@ -1097,39 +1303,47 @@ def electron_steps(
         # the second-leg interface rule of the random hinge (Salvat et al.,
         # PENELOPE-2018, sec. 4.3) and it closes the Fano test at air contrast.
         # A long step has no interface to stop at: the safety holds for the whole path.
+        # A face into a matching voxel is no interface: the chord walks on through it
+        # and is cut at the first face whose next voxel does not match, or that leaves
+        # the grid (chord_face_cut; maintainer decision 2026-12-18). The deflection was
+        # set for the planned path, so a chord cut short of it on a lattice of equal
+        # voxels deflected too much per path walked. Between grid voxels only: the air
+        # region keeps its surface as the face.
         cx, cy, cz = ux, uy, uz
+        s2_first = math.inf
         if exterior > 0.0:
             cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
         else:
-            region_axis = 0
+            s2_cut = -1.0
+            cut_axis = 0
             if region is not None:
-                s2_face, region_axis = region.region_step(grid, x, y, z, ux, uy, uz)
+                s2_face, cut_axis = region.region_step(grid, x, y, z, ux, uy, uz)
+                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                    s2_cut = s2_face
             else:
-                s2_face = distance_to_voxel_boundary(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                s2_cut, cut_axis, s2_first = chord_cut(
+                    x, y, z, ux, uy, uz, s2, face_limited, rho, material
                 )
-            if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+            if s2_cut >= 0.0:
                 # A face-limited substep ends on its face unless the hinge turned the
                 # particle away from it by more than a nudge. The exact test alone is
                 # not enough: a chord split leaves the particle a rounding residue
                 # short of the face, the next substep then has no in-voxel path at all
                 # and the exact test is false for ever, so the particle never moves.
-                d2 = d2 * (s2_face / s2) if s2 > 0.0 else 0.0
-                s2 = s2_face
+                d2 = d2 * (s2_cut / s2) if s2 > 0.0 else 0.0
+                s2 = s2_cut
                 event_pending = False
                 crossing = True
-                if region is not None:
-                    axis = region_axis
-                else:
-                    axis = voxel_face_axis(
-                        x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-                    )
+                axis = cut_axis
                 if has_field:
                     half = (
                         lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
                         - half
                     )
-        escaped += deposit_spread(x, y, z, cx, cy, cz, s2, w * d2, substep_factor)
+        # Walked across faces into matching voxels, the loss is split at each face, so
+        # none of it moves across one. An event still pending fires at the chord's
+        # end, in the matching voxel it reached.
+        escaped += deposit_walked(x, y, z, cx, cy, cz, s2, w * d2, substep_factor, s2_first)
         e -= d2
         x += cx * s2
         y += cy * s2

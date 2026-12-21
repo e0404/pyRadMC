@@ -22,10 +22,45 @@ random stream of every electron and positron on both backends. The thin-target e
 over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
 stream of every substep that walks its plan untouched. The spin factor in the
 tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) set;
-the analytic set is bit-identical.
+the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are an
+option, off by default: no dose moves unless it is asked for.
 
 ### Added
 
+- **An option to keep a hinge chord uncut at a voxel face into a matching voxel (no
+  dose moves by default; maintainer decisions 2026-12-18 and 2026-12-19).** The random
+  hinge sets its deflection for the planned substep, and a chord cut at a face walks
+  less than that plan. On a regular lattice the cut is systematic: in water at the
+  default step fraction a zero-width pencil on a voxel corner reads 0.918 / 0.896 of a
+  run with no faces just past R50 at 6 MeV on 2.5 / 5 mm voxels (R50 -0.39 /
+  -0.52 mm), 0.978 / 0.963 at 15 MeV (-0.28 / -0.50 mm); a pencil on a centre and a
+  beam uniform over a cell 0.958 to 0.991 (R50 -0.09 to -0.26 mm). With the new
+  `matching_voxel_tolerance` a float `>= 0` (`run`, `run_dij`, `run_dij_device`, both
+  engines, in the provenance), a chord walks on into every voxel of the substep's
+  material whose density is within that relative tolerance and is cut at the first
+  face whose next voxel does not match or that leaves the grid; its loss is split at
+  each face crossed. At tolerance 0 (exact identity, no approximation) the same runs
+  read 0.996 to 0.999 (6 MeV) and 1.005 to 1.007 (15 MeV), R50 within 0.03 mm, the same
+  for every beam position; the remainder is the step-size convergence of the face
+  cap. The rest stands: the substep cap at the face, a non-matching face cuts as
+  before, the air region and exterior air are unchanged, and under a field the same
+  rule takes the first chord's cut. On a CT-like grid of noisy densities no face
+  matches at tolerance 0 and the old residual remains; a tolerance above 0 removes it
+  at the cost of charging a continued chord at a density up to that fraction off
+  (scan in docs/decisions.md, "Chords across matching voxels"). Fano at a density step
+  just inside and outside a tolerance of 0.05: gap over wall within 0.0011. The
+  default, `None`, is the rule off and bit-identical to the code before (dose, sigma
+  and energy totals; CUDA, CPU, reference backend); a negative tolerance is refused.
+  On Warp the rule is a kernel of its own, so the default path runs at 0.98 to 1.01 of
+  the code before. With the rule on, CUDA, against that code (interleaved, three
+  rounds): 2.18 (6 MeV electrons, 2.5 mm), 2.2 to 2.3 (15 MeV), 2.0 (6 MeV photons)
+  and 1.45 to 1.48 (200 MeV electrons) times the run time without a field, 2.25 to
+  2.46 in a 1.5 T field. Which tolerance, and whether to switch the rule on by default
+  for some runs, are open for the maintainer. Pinned in
+  `tests/unit/test_matching_voxels.py`, `tests/integration/test_matching_voxel_lattice.py`
+  (the lattice residual on both loops, Warp against the reference, and the rule's
+  identity without a matching neighbour) and
+  `tests/validation/test_fano_magnetic.py`.
 - **Region tallies: an exact sigma for a plan's region mean or integral, in either
   sampling mode.** `run_dij(..., region_masks={name: mask})` (reference engine, Warp
   `run_dij` and `run_dij_device`) keeps every column's per-batch dose summed over each

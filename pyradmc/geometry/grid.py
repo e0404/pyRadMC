@@ -21,16 +21,20 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from pyradmc.data.handles import DensityMap, MaterialMap
 from pyradmc.data.materials import MATERIALS, WATER
 
 __all__ = [
     "VoxelGrid",
+    "chord_face_cut",
+    "chord_voxel_step",
     "distance_to_voxel_boundary",
     "nudge_across_face",
     "point_axis_index",
     "point_inside",
     "slab_entry_distance",
     "voxel_face_axis",
+    "voxels_match",
 ]
 
 
@@ -304,6 +308,184 @@ def nudge_across_face(
     else:
         dz = length if uz > 0.0 else -length
     return dx, dy, dz
+
+
+def voxels_match(
+    density: DensityMap,
+    material: MaterialMap,
+    ix: int,
+    iy: int,
+    iz: int,
+    rho: float,
+    mat: int,
+    tolerance: float,
+) -> bool:
+    """Whether voxel ``(ix, iy, iz)`` holds the medium ``(rho, mat)``, to ``tolerance``.
+
+    The same material index, and a density within ``tolerance`` of ``rho``,
+    relatively: ``|rho_v - rho| <= tolerance * rho``. Zero asks for the identical
+    density; a negative tolerance matches nothing. The caller guarantees the index
+    is inside the grid. Used by :func:`chord_face_cut`: a hinge chord is not cut at a
+    face into a matching voxel (maintainer decision 2026-12-18).
+    """
+    if int(material[ix, iy, iz]) != mat:
+        return False
+    return abs(float(density[ix, iy, iz]) - rho) <= tolerance * rho
+
+
+def chord_voxel_step(
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    ix: int,
+    iy: int,
+    iz: int,
+    axis: int,
+    x_lo: float,
+    y_lo: float,
+    z_lo: float,
+    sx: float,
+    sy: float,
+    sz: float,
+) -> tuple[int, int, int, float, int]:
+    """Step a straight chord across a face into the next voxel; where it leaves that one.
+
+    ``(x, y, z)`` is the chord's start and ``(ux, uy, uz)`` its direction; voxel
+    ``(ix, iy, iz)`` is left through its face on ``axis``, in the sense of travel.
+    Returns the entered voxel's indices, the distance along the chord *from its
+    start* to where it leaves the entered voxel, and the axis of that face (the first
+    axis attaining the minimum, as :func:`voxel_face_axis`). The per-axis distances
+    are those of :func:`distance_to_voxel_boundary`, with the voxel carried rather
+    than recomputed from a position, so a walk of several faces never depends on a
+    rounded intermediate point. The indices are not range-checked: the entered voxel
+    may lie outside the grid, which the caller tests.
+
+    Pure and scalar, so the reference loop and the Warp kernel walk a chord through
+    the same faces (AGENTS.md 2.5).
+    """
+    if axis == 0:
+        ix = ix + 1 if ux > 0.0 else ix - 1
+    elif axis == 1:
+        iy = iy + 1 if uy > 0.0 else iy - 1
+    else:
+        iz = iz + 1 if uz > 0.0 else iz - 1
+
+    best = math.inf
+    exit_axis = 0
+    if ux > 0.0:
+        best = (x_lo + float(ix + 1) * sx - x) / ux
+    elif ux < 0.0:
+        best = (x_lo + float(ix) * sx - x) / ux
+    d = math.inf
+    if uy > 0.0:
+        d = (y_lo + float(iy + 1) * sy - y) / uy
+    elif uy < 0.0:
+        d = (y_lo + float(iy) * sy - y) / uy
+    if d < best:
+        best = d
+        exit_axis = 1
+    d = math.inf
+    if uz > 0.0:
+        d = (z_lo + float(iz + 1) * sz - z) / uz
+    elif uz < 0.0:
+        d = (z_lo + float(iz) * sz - z) / uz
+    if d < best:
+        best = d
+        exit_axis = 2
+    return ix, iy, iz, max(best, 0.0), exit_axis
+
+
+def chord_face_cut(
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    length: float,
+    face_limited: bool,
+    nudge: float,
+    x_lo: float,
+    y_lo: float,
+    z_lo: float,
+    sx: float,
+    sy: float,
+    sz: float,
+    nx: int,
+    ny: int,
+    nz: int,
+    density: DensityMap,
+    material: MaterialMap,
+    rho: float,
+    mat: int,
+    tolerance: float,
+) -> tuple[float, int, float]:
+    """Where a hinge chord is cut at a voxel face: ``(cut, axis, first)``.
+
+    ``cut`` is the distance along the chord to the face it stops on, with ``axis``
+    that face's normal, or negative when the chord is walked in full. ``first`` is
+    the distance to the first face along the chord,
+    :func:`distance_to_voxel_boundary` from its start, whatever happens.
+
+    The rule (maintainer decision 2026-12-18, docs/decisions.md "Chords across
+    matching voxels"): a chord is not cut at a face whose next voxel matches the
+    substep's medium ``(rho, mat)`` (:func:`voxels_match`); it is cut at the first
+    face whose next voxel does not, or that leaves the grid. Every voxel the chord
+    enters is checked, so a chord past an edge or a corner crosses only through
+    matching voxels. What does not cross into a matching voxel is cut exactly as
+    before, the second-leg interface rule of the random hinge:
+
+    - a chord that reaches its first face (``length >= first``) is cut there unless
+      the next voxel matches;
+    - a ``face_limited`` chord that ends within ``nudge`` short of its first face is
+      stretched onto it and cut there, matching or not: the substep was capped at
+      that face, and a rounding residue short of it would otherwise leave the
+      particle on the face for ever.
+
+    And one rule for an uncut chord: if it ends within ``nudge`` past the last face
+    it crossed, it is cut on that face instead. The loop then carries the particle
+    across by the nudge along the face normal, which float32 always resolves; an end
+    point a fraction of a micron past the face can round back onto it, and a chord
+    of no length would then cross that face for ever. The path given up is less
+    than the nudge, which the next substep charges in the matching voxel.
+
+    A negative ``tolerance`` matches nothing: every face cuts, the rule before the
+    decision, bit for bit (test-pinned). The caller guarantees the start is inside
+    the grid and that ``length`` is non-negative.
+    """
+    first = distance_to_voxel_boundary(
+        x, y, z, ux, uy, uz, x_lo, y_lo, z_lo, sx, sy, sz, nx, ny, nz
+    )
+    if length < first:
+        if face_limited and first - length <= nudge:
+            axis = voxel_face_axis(x, y, z, ux, uy, uz, x_lo, y_lo, z_lo, sx, sy, sz, nx, ny, nz)
+            return first, axis, first
+        return -1.0, 0, first
+    axis = voxel_face_axis(x, y, z, ux, uy, uz, x_lo, y_lo, z_lo, sx, sy, sz, nx, ny, nz)
+    ix = point_axis_index(x, x_lo, sx, nx)
+    iy = point_axis_index(y, y_lo, sy, ny)
+    iz = point_axis_index(z, z_lo, sz, nz)
+    t = first
+    while True:
+        jx, jy, jz, t_next, next_axis = chord_voxel_step(
+            x, y, z, ux, uy, uz, ix, iy, iz, axis, x_lo, y_lo, z_lo, sx, sy, sz
+        )
+        if jx < 0 or jx >= nx or jy < 0 or jy >= ny or jz < 0 or jz >= nz:
+            return t, axis, first
+        if not voxels_match(density, material, jx, jy, jz, rho, mat, tolerance):
+            return t, axis, first
+        if length < t_next:
+            if length - t < nudge:
+                return t, axis, first
+            return -1.0, 0, first
+        ix = jx
+        iy = jy
+        iz = jz
+        t = t_next
+        axis = next_axis
 
 
 @dataclass(frozen=True)
