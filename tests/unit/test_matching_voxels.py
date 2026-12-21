@@ -10,7 +10,7 @@ of that rule on the host and as Warp-compiled float32 twins:
 
 - :func:`voxels_match`: same material index, and density within a relative tolerance;
   a negative tolerance matches nothing (an instrument of the helpers only; the run
-  options refuse it and take ``None`` for the rule off).
+  options refuse it and take ``None`` for the rule off, ``"auto"`` for the default).
 - :func:`chord_voxel_step`: the voxel walk of a straight chord, one face at a time,
   measured from the chord's start.
 - :func:`chord_face_cut`: where a chord is cut, if at all: at the first face whose
@@ -93,9 +93,10 @@ def _unit(rng: np.random.Generator) -> tuple[float, float, float]:
 # --- the option -----------------------------------------------------------------------
 
 
-def test_the_rule_is_off_by_default() -> None:
-    """``None`` is the default and means the rule off (maintainer decision 2026-12-19)."""
-    assert MATCHING_VOXEL_TOLERANCE is None
+def test_none_is_accepted_and_the_default_is_resolved_per_run() -> None:
+    """``None`` is the rule off (maintainer decision 2026-12-19); the engines' default
+    is ``"auto"``, resolved per run (2026-12-21, tests/unit/test_matching_voxel_default.py)."""
+    assert MATCHING_VOXEL_TOLERANCE == "auto"
     check_matching_voxel_tolerance(None)
 
 

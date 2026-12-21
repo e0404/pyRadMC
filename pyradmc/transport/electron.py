@@ -137,13 +137,15 @@ Electrons at or below ECUT deposit their kinetic energy locally and terminate.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from typing import Literal, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 
 from pyradmc import (
     ELECTRON_MASS_MEV,
+    HIGH_ENERGY_PHYSICS_THRESHOLD_MEV,
     PHOTON_ROULETTE_MEV,
     PHOTON_ROULETTE_SURVIVAL,
     PHOTON_ROULETTE_WEIGHT_CAP,
@@ -186,7 +188,14 @@ from pyradmc.physics.moller import moller_direction_cosines, sample_moller_delta
 from pyradmc.physics.msc import sample_hinge_cos_theta
 from pyradmc.physics.path import sample_mean_free_paths
 from pyradmc.physics.roulette import roulette_weight
-from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
+from pyradmc.physics_options import (
+    AUTO,
+    CLINICAL_PHYSICS,
+    PRIMARY_KINDS,
+    ResolvedPhysics,
+    above_high_energy_threshold,
+    require_implemented,
+)
 from pyradmc.rng import RNGState, uniform
 from pyradmc.transport.air import AirLedger, analytic_air_crossing
 from pyradmc.transport.particles import (
@@ -202,6 +211,7 @@ from pyradmc.transport.particles import (
 __all__ = [
     "AIR_GAP_MODELS",
     "AIR_SUBSTEP_MAX_CM",
+    "AUTO_MATCHING_VOXEL_TOLERANCE",
     "BOUNDARY_NUDGE_CM",
     "BREMSSTRAHLUNG_MODELS",
     "GS_STEP_ENERGY_FRACTION",
@@ -211,10 +221,12 @@ __all__ = [
     "STEP_ENERGY_FRACTION",
     "STEP_HINGE_THETA2_MAX",
     "SUBSTEP_DEPOSIT_CAP",
+    "MatchingVoxelTolerance",
     "check_matching_voxel_tolerance",
     "default_step_energy_fraction",
     "deposit_chord",
     "electron_steps",
+    "resolve_matching_voxel_tolerance",
     "substep_deposit_count",
     "substep_piece_bounds",
     "substep_pieces",
@@ -270,20 +282,99 @@ fractions were measured to need path-length corrections that 0.20 does not.
 """
 
 
-def check_matching_voxel_tolerance(tolerance: float | None) -> None:
-    """Refuse a ``matching_voxel_tolerance`` that is neither ``None`` nor finite and >= 0.
+MatchingVoxelTolerance: TypeAlias = float | Literal["auto"] | None
+"""What an engine accepts for ``matching_voxel_tolerance``: ``"auto"`` (the default,
+:func:`resolve_matching_voxel_tolerance`), ``None`` (the rule off) or a tolerance."""
 
-    ``None`` is the rule off (:data:`MATCHING_VOXEL_TOLERANCE`); a finite tolerance
-    ``>= 0`` is the rule on. A negative one would match nothing, which is the rule
-    off by another name; NaN would silently match nothing and infinity any density.
-    The engines call this before a run, since a kernel cannot raise.
+
+def check_matching_voxel_tolerance(tolerance: MatchingVoxelTolerance) -> None:
+    """Refuse a ``matching_voxel_tolerance`` that is not ``"auto"``, ``None`` or finite >= 0.
+
+    ``"auto"`` leaves the choice to :func:`resolve_matching_voxel_tolerance`; ``None``
+    is the rule off; a finite tolerance ``>= 0`` is the rule on. A negative one would
+    match nothing, which is the rule off by another name; NaN would silently match
+    nothing and infinity any density; any other string is a typo. The engines call
+    this before a run, since a kernel cannot raise.
     """
-    if tolerance is None:
+    if tolerance is None or tolerance == "auto":
         return
-    if not math.isfinite(tolerance) or tolerance < 0.0:
+    given: object = tolerance  # an untyped caller may pass any other string
+    if isinstance(given, str) or not math.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError(
-            f"matching_voxel_tolerance must be None or a finite number >= 0, got {tolerance}"
+            f"matching_voxel_tolerance must be {AUTO!r}, None or a finite number >= 0, "
+            f"got {tolerance!r}"
         )
+
+
+def resolve_matching_voxel_tolerance(
+    requested: MatchingVoxelTolerance,
+    *,
+    max_energy_mev: float,
+    primary_kinds: Collection[str],
+    field: bool,
+) -> tuple[float | None, str]:
+    """Return the tolerance a run uses, and why: ``(tolerance or None, reason)``.
+
+    Pure, and called once per run by both engines, before the Warp kernel is chosen,
+    with the configuration they resolve the physics from: the source's maximum
+    energy, the kinds the run starts (:func:`~pyradmc.physics_options.run_primary_kinds`)
+    and whether the engine's magnetic field is nonzero anywhere.
+
+    - An explicit ``None`` or tolerance is returned unchanged.
+    - ``"auto"`` (the default, :data:`MATCHING_VOXEL_TOLERANCE`) resolves to
+      :data:`AUTO_MATCHING_VOXEL_TOLERANCE` when every primary kind is an electron
+      or a positron, the maximum energy is at or below
+      :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (the energy test of
+      :func:`~pyradmc.physics_options.resolve_physics`,
+      :func:`~pyradmc.physics_options.above_high_energy_threshold`) and the field is
+      zero or absent; to ``None`` otherwise. Maintainer decision 2026-12-21
+      (docs/decisions.md, "The matching-voxel rule on by default for clinical
+      electrons"): there the rule took the falloff of a clinical electron beam back
+      to within 0.04 mm of the face-free run, where the cut chords read 0.1 to 0.45
+      mm short, at about 2.2 times the CUDA run time. A photon run gains nothing
+      measurable for its 2.0 times, nor a VHEE run for 1.5; in a field the rule's
+      kernel spills registers (2.3 to 2.4 times), and that case was not measured
+      for dose. The choice is accuracy-defining (AGENTS.md 2.8).
+
+    The reason is commentary for the log and the provenance, never parsed.
+
+    Raises
+    ------
+    ValueError
+        For an invalid request (:func:`check_matching_voxel_tolerance`), and, under
+        ``"auto"``, for an empty or unknown set of kinds or a non-positive or
+        non-finite energy.
+    """
+    check_matching_voxel_tolerance(requested)
+    if requested is None:
+        return None, "rule off, set explicitly"
+    if requested != "auto":
+        return requested, "set explicitly"
+    if not (math.isfinite(max_energy_mev) and max_energy_mev > 0.0):
+        raise ValueError(f"max_energy_mev must be positive and finite, got {max_energy_mev}")
+    kinds = frozenset(primary_kinds)
+    if not kinds or not kinds <= frozenset(PRIMARY_KINDS):
+        raise ValueError(
+            f"primary_kinds must be a nonempty subset of {PRIMARY_KINDS}, got {sorted(kinds)}"
+        )
+    started = "/".join(kind for kind in PRIMARY_KINDS if kind in kinds)
+    off = []
+    if "photon" in kinds:
+        off.append(f"{started} primaries, not only electrons and positrons")
+    if above_high_energy_threshold(max_energy_mev):
+        off.append(
+            f"primaries up to {max_energy_mev:g} MeV, above the "
+            f"{HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV threshold"
+        )
+    if field:
+        off.append("a nonzero magnetic field")
+    if off:
+        return None, "auto: rule off, " + "; ".join(off)
+    return AUTO_MATCHING_VOXEL_TOLERANCE, (
+        f"auto: rule on at {AUTO_MATCHING_VOXEL_TOLERANCE:g}, {started} primaries up to "
+        f"{max_energy_mev:g} MeV, at or below the {HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV "
+        "threshold, no magnetic field"
+    )
 
 
 def default_step_energy_fraction(msc_model: str) -> float:
@@ -371,8 +462,8 @@ is shared verbatim with the Warp kernel so both backends truncate at identical
 positions; 1 micrometre is far below any voxel edge, and its short over-step is charged
 to the crossed voxel's stopping power, so it is physically consistent, not a leak."""
 
-MATCHING_VOXEL_TOLERANCE: float | None = None
-"""Default ``matching_voxel_tolerance``: ``None``, the matching-voxel rule off.
+MATCHING_VOXEL_TOLERANCE: MatchingVoxelTolerance = "auto"
+"""The engines' default ``matching_voxel_tolerance``: ``"auto"``, resolved per run.
 
 With a tolerance set (``>= 0``), a hinge chord is not cut at a voxel face into a
 voxel of the substep's material whose density is within that fraction of the
@@ -386,11 +477,28 @@ stop at, so the chord is walked in full, its deposit split at the faces it cross
 Zero asks for the identical density and material, which is exact: the chord then
 never leaves the medium its loss was charged in. A positive value lets a chord carry
 its substep's density into a neighbour up to that fraction different (a CT
-soft-tissue grid; the measured trade-off is in the decision record). The rule is off
-by default because on CUDA it costs about twice the run time; the default path is the
-code before it, bit for bit. Choosing a tolerance, or switching the rule on by
-default for some runs, is the maintainer's decision. Accuracy-defining (section
-2.8)."""
+soft-tissue grid; the measured trade-off is in the decision record). ``None`` is the
+rule off, every chord cut at the first face: the code before the rule, bit for bit.
+
+``"auto"`` (maintainer decision 2026-12-21) switches the rule on at
+:data:`AUTO_MATCHING_VOXEL_TOLERANCE` for a run whose primaries are all electrons or
+positrons, at or below :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, without a
+nonzero magnetic field, and leaves it off for every other run
+(:func:`resolve_matching_voxel_tolerance`). The transport loops take the resolved
+value and default to ``None``. Accuracy-defining (section 2.8)."""
+
+AUTO_MATCHING_VOXEL_TOLERANCE: float = 0.05
+"""The tolerance ``"auto"`` switches the matching-voxel rule on at: 5 % in density.
+
+Maintainer decision 2026-12-21 (docs/decisions.md, "The matching-voxel rule on by
+default for clinical electrons"). On three matRad CTs (6 MeV, head and neck) the
+high-dose rms error against a face-free run fell from 0.81 % (rule off) to 0.38 % at
+0.05, against 0.52 % at 0.02 and 0.38 % at 0.1; 0.05 lets 66 to 79 % of the in-body
+faces continue (84 to 88 % in soft tissue). It is the one value tested at an
+interface: a Fano cavity whose density step lies just inside and just outside it
+holds within 0.1 % (``tests/validation/test_fano_magnetic.py``). A chord continued
+under it is charged at a density up to 5 % off. Accuracy-defining (section 2.8):
+another value needs that interface gate repeated and the CT scan rerun."""
 
 
 SUBSTEP_DEPOSIT_CAP = 1024
@@ -572,7 +680,7 @@ def electron_steps(
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
     air_gap: AirGap | None = None,
-    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+    matching_voxel_tolerance: float | None = None,
 ) -> float:
     """Transport one electron or positron; secondaries go to ``spawn``.
 
@@ -654,7 +762,9 @@ def electron_steps(
     booked as escaped. Under ``"vacuum"`` it is not read.
 
     ``matching_voxel_tolerance`` switches on the matching-voxel rule
-    (:data:`MATCHING_VOXEL_TOLERANCE`; default ``None``, off): with a tolerance
+    (:data:`MATCHING_VOXEL_TOLERANCE`). The loop takes the value an engine resolved
+    (:func:`resolve_matching_voxel_tolerance`), never ``"auto"``, and defaults to
+    ``None``, off, for a caller that drives it directly. With a tolerance
     ``>= 0``, the relative density under which a neighbouring voxel of the same
     material *matches*, a hinge chord is not cut at a face into a matching voxel, and
     its deposit is split at the faces it crosses. Off, every chord is cut at the

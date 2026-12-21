@@ -53,6 +53,7 @@ __all__ = [
     "PhysicsOptions",
     "ProcessModels",
     "ResolvedPhysics",
+    "above_high_energy_threshold",
     "require_implemented",
     "resolve_physics",
     "run_energy_ceiling",
@@ -338,6 +339,18 @@ ENTRY_POINTS: tuple[str, ...] = ("run", "dij")
 ``run_dij``."""
 
 
+def above_high_energy_threshold(max_energy_mev: float) -> bool:
+    """Whether a run with this maximum source energy is above the high-energy threshold.
+
+    The one energy test every ``"auto"`` rule takes: strictly above
+    :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, so a source that reaches the
+    threshold exactly is still clinical. :func:`resolve_physics` reads it, and so does
+    :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`, so the two
+    cannot place one run on different sides.
+    """
+    return max_energy_mev > HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
+
+
 def resolve_physics(
     physics: PhysicsOptions | str = AUTO,
     *,
@@ -369,8 +382,12 @@ def resolve_physics(
     ``primary_kinds`` is part of the configuration and is named in the reason, but
     today's rule keys on energy alone: a secondary of any kind can reach an energy
     near the primary's, so the kind a history starts as does not bound the regime
-    its family explores. A rule that reads it belongs here, next to the energy
-    test, and nowhere else.
+    its family explores. A model rule that reads it belongs here, next to the
+    energy test, and nowhere else. The one run default that does read it is not a
+    model: the matching-voxel rule's ``"auto"``
+    (:func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`, beside
+    its constants), which takes the same energy test,
+    :func:`above_high_energy_threshold`.
 
     Parameters
     ----------
@@ -421,7 +438,7 @@ def resolve_physics(
             f"unknown world data {_quoted(stray)}; expected any of {_quoted(sorted(worldly))}"
         )
 
-    high_energy = max_energy_mev > HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
+    high_energy = above_high_energy_threshold(max_energy_mev)
     models: dict[str, str] = {}
     explicit: list[str] = []
     for process, row in PHYSICS_MODELS.items():

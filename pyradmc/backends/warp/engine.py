@@ -69,7 +69,7 @@ from pyradmc.geometry.exterior import (
     resolve_exterior_air,
     warn_exterior_air,
 )
-from pyradmc.geometry.field import FIELD_NONE, MagneticField
+from pyradmc.geometry.field import FIELD_NONE, MagneticField, field_is_nonzero
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.segments import SegmentedFanSource, SegmentedPlanSource
 from pyradmc.geometry.source import (
@@ -107,8 +107,10 @@ from pyradmc.scoring.dose_to_water import validate_scoring_mode
 from pyradmc.scoring.grid import ScoringGrid
 from pyradmc.transport.electron import (
     MATCHING_VOXEL_TOLERANCE,
+    MatchingVoxelTolerance,
     check_matching_voxel_tolerance,
     default_step_energy_fraction,
+    resolve_matching_voxel_tolerance,
 )
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
@@ -221,10 +223,11 @@ def _scoring_info(scoring: ScoringGeometry, device: str) -> GridInfo:
 def _matching_tolerance_arg(tolerance: float | None) -> float:
     """Return the electron kernel's ``matching_tolerance`` argument for a run's option.
 
-    ``None`` (the default: no matching-voxel rule) travels as ``-1.0``, which selects
-    the electron kernel compiled without the rule (``WarpEngine._kernels_for``); a
-    tolerance travels as itself, to the kernel compiled with it. Validated here,
-    since a kernel cannot raise (:func:`~pyradmc.transport.electron.
+    Takes the *resolved* option (``WarpEngine._matching``), never ``"auto"``.
+    ``None`` (no matching-voxel rule) travels as ``-1.0``, which selects the electron
+    kernel compiled without the rule (``WarpEngine._kernels_for``); a tolerance
+    travels as itself, to the kernel compiled with it. Validated here, since a kernel
+    cannot raise (:func:`~pyradmc.transport.electron.
     check_matching_voxel_tolerance`).
     """
     check_matching_voxel_tolerance(tolerance)
@@ -1502,6 +1505,24 @@ class WarpEngine:
         """Return the world data this engine holds, for :func:`resolve_physics`."""
         return ("air_gap",) if self.air_gap is not None else ()
 
+    def _matching(
+        self, requested: MatchingVoxelTolerance, max_energy_mev: float, kinds: frozenset[str]
+    ) -> tuple[float | None, str]:
+        """Resolve a run's ``matching_voxel_tolerance``, as the reference engine does.
+
+        :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance` with the
+        run's configuration and this engine's field (nonzero exactly when the field
+        kernel runs); logged once at INFO. The result picks the electron kernel.
+        """
+        matching = resolve_matching_voxel_tolerance(
+            requested,
+            max_energy_mev=max_energy_mev,
+            primary_kinds=kinds,
+            field=self._field_kernel,
+        )
+        logger.info("matching-voxel tolerance: %s (%s)", matching[0], matching[1])
+        return matching
+
     def _provenance(
         self,
         seed: int,
@@ -1511,14 +1532,16 @@ class WarpEngine:
         step_energy_fraction: float,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
+        matching: tuple[float | None, str],
         devices: Sequence[str] | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
         ``devices`` is the Dij sharding set: a matrix assembled across several cards
         did not come from one device, and recording only ``self.device`` would claim
         a reproducibility that does not hold. The joined string says what ran.
+        ``matching`` is the resolved matching-voxel tolerance and its reason
+        (:meth:`_matching`).
         """
         return RunProvenance(
             version=__version__,
@@ -1531,7 +1554,8 @@ class WarpEngine:
             step_energy_fraction=step_energy_fraction,
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
-            matching_voxel_tolerance=matching_voxel_tolerance,
+            matching_voxel_tolerance=matching[0],
+            matching_voxel_reason=matching[1],
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
@@ -1695,7 +1719,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -1803,7 +1827,7 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
-        matching_tolerance = _matching_tolerance_arg(matching_voxel_tolerance)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
         # ``primary_kind`` decides the kind only for the in-kernel mono beams; every
         # other route takes it per record, where an unset kind is a photon.
         kinds = run_primary_kinds(source, primary_kind if in_kernel else "photon")
@@ -1843,6 +1867,8 @@ class WarpEngine:
                 physics=physics,
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
+        matching_tolerance = _matching_tolerance_arg(matching[0])
 
         device = self.device
         gi, density, material = self._upload_grid(device)
@@ -2327,7 +2353,7 @@ class WarpEngine:
                 step_energy_fraction,
                 deposit_resolution_cm,
                 resolved,
-                matching_voxel_tolerance=matching_voxel_tolerance,
+                matching,
             ),
         )
 
@@ -2347,7 +2373,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
@@ -2568,7 +2594,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
@@ -2736,7 +2762,7 @@ class WarpEngine:
         scoring_mode: str,
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
-        matching_voxel_tolerance: float | None,
+        matching_voxel_tolerance: MatchingVoxelTolerance,
         msc_model: str,
         devices: Sequence[str] | None,
         concurrent_batches: int,
@@ -2778,7 +2804,7 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
-        matching_tolerance = _matching_tolerance_arg(matching_voxel_tolerance)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
         # A beamlet source declares its kinds (undeclared: photons). The tables are
         # built to the run's energy ceiling, as in run().
         kinds = run_primary_kinds(source, "photon")
@@ -2826,6 +2852,8 @@ class WarpEngine:
                 f"{sorted(kinds)}; drop the sampler to use the pre-sampling route"
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
+        matching_tolerance = _matching_tolerance_arg(matching[0])
 
         scoring = self._scoring_geometry(scoring_grid)
         n_beamlets = source.n_beamlets
@@ -2923,8 +2951,8 @@ class WarpEngine:
             step_energy_fraction,
             deposit_resolution_cm,
             resolved,
+            matching,
             devices=device_list,
-            matching_voxel_tolerance=matching_voxel_tolerance,
         )
 
         emitter = ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet)
@@ -6143,8 +6171,7 @@ class WarpEngine:
         Cached: the field is immutable for the engine's lifetime (see the class), and
         a map is scanned once.
         """
-        b = self.magnetic_field
-        return b is not None and b.max_magnitude > 0.0
+        return field_is_nonzero(self.magnetic_field)
 
     def _bethe_heitler_host(self, host, ecut: float, pcut: float, e_max: float):
         """Return the screened Bethe-Heitler tables for these tables, built once.

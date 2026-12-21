@@ -8,7 +8,7 @@ launch and memory management only).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -67,13 +67,19 @@ class RunProvenance:
     resolution, and can differ below it. That is exactly why it is recorded: it is
     not recoverable from the dose array."""
     matching_voxel_tolerance: float | None = None
-    """The matching-voxel option the run used
-    (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`). ``None``, the
-    default, is the rule off: every electron hinge chord was cut at the first face it
-    reached, as in every result before the option existed. A tolerance is the rule on:
-    a chord was not cut at a face into a voxel of the same material whose density was
-    within that fraction (``0.0``: identical voxels only). It moves electron dose
-    wherever a chord crosses a face, so it is recorded."""
+    """The matching-voxel tolerance the run used, resolved — never ``"auto"``
+    (:func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`). ``None``
+    is the rule off: every electron hinge chord was cut at the first face it reached,
+    as in every result before the option existed. A tolerance is the rule on: a chord
+    was not cut at a face into a voxel of the same material whose density was within
+    that fraction (``0.0``: identical voxels only). It moves electron dose wherever a
+    chord crosses a face, so it is recorded. ``None`` on a hand-built record too."""
+    matching_voxel_reason: str | None = field(default=None, compare=False)
+    """Why the run used that tolerance: what ``"auto"`` read (the primary kinds, the
+    maximum energy against the high-energy threshold, the field), or that it was set
+    explicitly. Commentary, like :attr:`ResolvedPhysics.reason
+    <pyradmc.physics_options.ResolvedPhysics.reason>`: two records that differ only
+    here compare equal. ``None`` only on a hand-built record."""
     magnetic_field: str | None = None
     """Provenance of the static magnetic field the charged particles were bent by,
     from :attr:`~pyradmc.geometry.field.MagneticField.provenance`; ``None`` when the
@@ -108,6 +114,9 @@ class RunProvenance:
     def summary(self) -> str:
         """One-line human-readable digest, for logs and file headers."""
         physics = "unrecorded" if self.physics is None else self.physics.summary()
+        match_reason = (
+            "" if self.matching_voxel_reason is None else f" [{self.matching_voxel_reason}]"
+        )
         widened = (
             ""
             if self.cross_section_extension is None
@@ -117,7 +126,7 @@ class RunProvenance:
             f"pyradmc {self.version} {self.backend}/{self.device} seed={self.seed} "
             f"pcut={self.pcut_mev} ecut={self.ecut_mev} msc={self.msc_model} "
             f"step={self.step_energy_fraction} deposit_res={self.deposit_resolution_cm} "
-            f"match_tol={self.matching_voxel_tolerance} "
+            f"match_tol={self.matching_voxel_tolerance}{match_reason} "
             f"physics=[{physics}] xs=[{self.cross_sections}]{widened} "
             f"B=[{self.magnetic_field}] air=[{self.exterior_air}] gap=[{self.air_gap}]"
         )

@@ -39,7 +39,7 @@ from pyradmc.geometry.exterior import (
     resolve_exterior_air,
     warn_exterior_air,
 )
-from pyradmc.geometry.field import MagneticField
+from pyradmc.geometry.field import MagneticField, field_is_nonzero
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletSource, Source
 from pyradmc.physics_options import (
@@ -64,8 +64,10 @@ from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
 from pyradmc.scoring.grid import ScoringGrid
 from pyradmc.transport.electron import (
     MATCHING_VOXEL_TOLERANCE,
+    MatchingVoxelTolerance,
     check_matching_voxel_tolerance,
     default_step_energy_fraction,
+    resolve_matching_voxel_tolerance,
 )
 from pyradmc.transport.history import transport_history
 from pyradmc.transport.particles import (
@@ -168,13 +170,14 @@ class ReferenceEngine:
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
-        matching_voxel_tolerance: float | None,
+        matching: tuple[float | None, str],
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
         ``step_energy_fraction`` is resolved here rather than stored as the caller's
         ``None``: the whole point of the record is to say what ran, and the default
-        follows ``msc_model``.
+        follows ``msc_model``. ``matching`` is the resolved matching-voxel tolerance
+        and its reason (:meth:`_matching`).
         """
         return RunProvenance(
             version=__version__,
@@ -191,7 +194,8 @@ class ReferenceEngine:
             ),
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
-            matching_voxel_tolerance=matching_voxel_tolerance,
+            matching_voxel_tolerance=matching[0],
+            matching_voxel_reason=matching[1],
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
@@ -204,6 +208,23 @@ class ReferenceEngine:
     def _world(self) -> tuple[str, ...]:
         """Return the world data this engine holds, for :func:`resolve_physics`."""
         return ("air_gap",) if self.air_gap is not None else ()
+
+    def _matching(
+        self, requested: MatchingVoxelTolerance, max_energy_mev: float, kinds: frozenset[str]
+    ) -> tuple[float | None, str]:
+        """Resolve a run's ``matching_voxel_tolerance``, as the Warp engine does.
+
+        :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance` with the
+        run's configuration and this engine's field; logged once at INFO.
+        """
+        matching = resolve_matching_voxel_tolerance(
+            requested,
+            max_energy_mev=max_energy_mev,
+            primary_kinds=kinds,
+            field=field_is_nonzero(self.magnetic_field),
+        )
+        logger.info("matching-voxel tolerance: %s (%s)", matching[0], matching[1])
+        return matching
 
     def _exterior_safety(self) -> npt.NDArray[np.float64] | None:
         """Return the safety array this engine's runs step by, or ``None``."""
@@ -223,7 +244,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -388,6 +409,7 @@ class ReferenceEngine:
                 physics=physics,
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
 
         scorer = BatchedDoseScorer(
             scoring_grid if scoring_grid is not None else self.grid, n_batches
@@ -433,7 +455,7 @@ class ReferenceEngine:
                     deposit_weight=deposit_weight,
                     step_energy_fraction=step_energy_fraction,
                     deposit_resolution_cm=deposit_resolution_cm,
-                    matching_voxel_tolerance=matching_voxel_tolerance,
+                    matching_voxel_tolerance=matching[0],
                     msc_model=msc_model,
                     field=self.magnetic_field,
                     exterior_safety=self._exterior_safety(),
@@ -462,7 +484,7 @@ class ReferenceEngine:
                 step_energy_fraction,
                 deposit_resolution_cm,
                 resolved,
-                matching_voxel_tolerance,
+                matching,
             ),
         )
 
@@ -481,7 +503,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
-        matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
@@ -645,6 +667,7 @@ class ReferenceEngine:
                 region_masks=region_masks,
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
@@ -669,7 +692,7 @@ class ReferenceEngine:
                 step_energy_fraction,
                 deposit_resolution_cm,
                 resolved,
-                matching_voxel_tolerance,
+                matching,
             ),
         )
         energy_emitted = 0.0
@@ -708,7 +731,7 @@ class ReferenceEngine:
                         deposit_weight=deposit_weight,
                         step_energy_fraction=step_energy_fraction,
                         deposit_resolution_cm=deposit_resolution_cm,
-                        matching_voxel_tolerance=matching_voxel_tolerance,
+                        matching_voxel_tolerance=matching[0],
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),
