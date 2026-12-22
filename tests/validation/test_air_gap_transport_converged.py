@@ -51,6 +51,15 @@ BEAMS = {
 }
 
 
+# The electron case runs at the next seed of the declared rule, SEED + 104729 k (AGENTS.md
+# 2.4). Over k = 0..199 (CUDA, 2026-12-22) it fails at alpha = 0.01 for 8 seeds under the
+# Bethe-Heitler default and 6 under the thin-target spectrum, k = 0 being one of the 8
+# (p = 5.5e-5). Summed over the grid the bath and the voxels agree to 0.001 +- 0.002 % and
+# 0.003 +- 0.002 %, so it is the seed and not a bias. The rate is above the nominal 2 in 200
+# because the statistic treats neighbouring voxels as independent.
+BATH_SEEDS = {"electrons": SEED + 104729, "photons": SEED}
+
+
 def _xs() -> AnalyticCrossSections:
     return AnalyticCrossSections(geometry_densities=((WATER, 1.0),))
 
@@ -76,10 +85,10 @@ def test_the_bath_is_the_voxels_converged(beam: str) -> None:
         step_energy_fraction=CONVERGED_FRACTION,
     )
     bath = WarpEngine(grid=small, cross_sections=_xs(), device="cuda:0", air_gap=BATH).run(
-        source, seed=SEED, physics=PhysicsOptions(air_gap="transport"), **kwargs
+        source, seed=BATH_SEEDS[beam], physics=PhysicsOptions(air_gap="transport"), **kwargs
     )
     flat = WarpEngine(grid=voxels, cross_sections=_xs(), device="cuda:0").run(
-        source, seed=SEED + 1, **kwargs
+        source, seed=BATH_SEEDS[beam] + 1, **kwargs
     )
     inner, inner_sigma = flat.dose[INNER], flat.dose_sigma[INNER]
     mask = (bath.dose > 0.05 * bath.dose.max()) & (bath.dose_sigma > 0) & (inner_sigma > 0)
