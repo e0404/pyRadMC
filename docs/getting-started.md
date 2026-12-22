@@ -50,7 +50,7 @@ the cheapest sanity check available, and worth keeping in your own scripts.
 ```python
 print(result.provenance.summary())
 # pyradmc 0.2.1 ref/cpu seed=20260726 pcut=0.05 ecut=0.2 msc=gs step=0.2 deposit_res=None
-#   physics=[bremsstrahlung=thin-target pair=uniform-split positron=moller-at-rest] xs=[analytic ...]
+#   physics=[bremsstrahlung=bethe-heitler pair=uniform-split positron=moller-at-rest] xs=[analytic ...]
 ```
 
 A dose array outlives the process that made it. `result.provenance` records the version,
@@ -66,7 +66,7 @@ handling. Leave them alone and the engine chooses:
 ```python
 result = engine.run(source, n_histories=100_000, n_batches=10, seed=20260726)  # physics="auto"
 print(result.provenance.physics.summary())
-# bremsstrahlung=thin-target pair=uniform-split positron=moller-at-rest
+# bremsstrahlung=bethe-heitler pair=uniform-split positron=moller-at-rest
 ```
 
 `"auto"` is the certified path. It is resolved once per run from the source's maximum
@@ -94,9 +94,10 @@ result = engine.run(
 | `positron` | `moller-at-rest` | transported as an electron (no Bhabha), annihilation at rest |
 | | `bhabha-in-flight` | the positron's own collision stopping power, Bhabha delta rays, two-photon annihilation in flight |
 
-`"auto"` takes the first model of each row for a source whose maximum energy is at or
+`"auto"` takes `bethe-heitler` bremsstrahlung at every energy. For the pair and the
+positron it takes the first model of the row for a source whose maximum energy is at or
 below `pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, provisional) and the second
-of each row above it, so clinical runs compute what they always did.
+above it.
 A source that high also needs cross-section data whose declared energy domain reaches it
 (`CrossSectionSource.energy_max`: 1 GeV for the analytic source, the compiled grid top
 for a tabulated one, which the engines widen at launch, see
@@ -111,9 +112,12 @@ a dose. Measured in water (`examples/bremsstrahlung_model_demo.py`), `bethe-heit
 against `thin-target` moves the depth of half-maximum dose of an electron beam shallower
 by 0.10 mm at 6 MeV and 1.0 mm at 20 MeV (2.8 mm at 40 MeV, on a tabulated compile),
 raises the bremsstrahlung tail at 20 MeV by about 6 percent of itself, and changes an
-18 MeV photon depth dose by 0.6 percent of its maximum. Choosing a model costs the
-default nothing: the GPU kernel is compiled per model, and a thin-target run is as fast
-as before (measured). The first run that selects `bethe-heitler` compiles its kernel.
+18 MeV photon depth dose by 0.6 percent of its maximum. Against TOPAS, `bethe-heitler`
+reproduces a 15 MeV electron depth dose in water within 0.2 percent per depth window and
+0.1 mm in R50, where `thin-target` runs 0.6 mm too deep; that is why it is the default
+(until 2026-12-22 clinical runs used `thin-target`). On the GPU the two cost the same
+within 4 percent. Each model has its own compiled kernel, so the first run after an
+installation or update compiles it once.
 
 The pair and positron models are visible in a photon dose too
 (`examples/pair_positron_model_demo.py`). Against the clinical pair, `bethe-heitler`

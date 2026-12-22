@@ -45,10 +45,13 @@ class TestRegistrationTable:
         assert PHYSICS_MODELS["pair"].models == ("uniform-split", "bethe-heitler")
         assert PHYSICS_MODELS["positron"].models == ("moller-at-rest", "bhabha-in-flight")
 
-    def test_bremsstrahlung_switches_model_at_the_threshold(self) -> None:
-        """Accuracy-defining (AGENTS.md 2.10): what "auto" names on each side."""
+    def test_bremsstrahlung_is_bethe_heitler_on_both_sides_of_the_threshold(self) -> None:
+        """Accuracy-defining (AGENTS.md 2.10): settled by the TOPAS depth dose.
+
+        ``tests/validation/test_electron_depth_dose_topas.py`` is the evidence.
+        """
         row = PHYSICS_MODELS["bremsstrahlung"]
-        assert row.auto_clinical == "thin-target"
+        assert row.auto_clinical == "bethe-heitler"
         assert row.auto_high_energy == "bethe-heitler"
 
     def test_pair_switches_model_at_the_threshold(self) -> None:
@@ -63,11 +66,11 @@ class TestRegistrationTable:
         assert row.auto_clinical == "moller-at-rest"
         assert row.auto_high_energy == "bhabha-in-flight"
 
-    def test_no_clinical_choice_has_moved(self) -> None:
-        """What "auto" computes at clinical energies is what it always computed."""
+    def test_the_clinical_choices(self) -> None:
+        """What "auto" computes at clinical energies, named in full."""
         assert (
             ResolvedPhysics(
-                bremsstrahlung="thin-target", pair="uniform-split", positron="moller-at-rest"
+                bremsstrahlung="bethe-heitler", pair="uniform-split", positron="moller-at-rest"
             )
             == CLINICAL_PHYSICS
         )
@@ -143,7 +146,7 @@ class TestResolvedPhysics:
 
     def test_summary_names_every_process(self) -> None:
         summary = CLINICAL_PHYSICS.summary()
-        assert "bremsstrahlung=thin-target" in summary
+        assert "bremsstrahlung=bethe-heitler" in summary
         assert "pair=uniform-split" in summary
         assert "positron=moller-at-rest" in summary
 
@@ -155,7 +158,7 @@ class TestResolveToday:
     def test_auto_is_the_clinical_set_up_to_the_threshold(self, energy: float) -> None:
         resolved = resolve_physics("auto", max_energy_mev=energy, primary_kinds=PHOTONS)
         assert resolved == CLINICAL_PHYSICS
-        assert resolved.bremsstrahlung == "thin-target"
+        assert resolved.pair == "uniform-split"
 
     @pytest.mark.parametrize("energy", [30.000001, 50.0, 200.0])
     def test_auto_takes_the_high_energy_models_above_the_threshold(self, energy: float) -> None:
@@ -191,7 +194,7 @@ class TestResolveToday:
 
     def test_explicit_current_models_equal_auto(self) -> None:
         explicit = PhysicsOptions(
-            bremsstrahlung="thin-target", pair="uniform-split", positron="moller-at-rest"
+            bremsstrahlung="bethe-heitler", pair="uniform-split", positron="moller-at-rest"
         )
         assert resolve_physics(
             explicit, max_energy_mev=6.0, primary_kinds=PHOTONS

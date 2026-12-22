@@ -111,7 +111,7 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # (pyradmc.physics.brems_bh). Both carry the same radiative stopping power.
         "bremsstrahlung": ProcessModels(
             models=("thin-target", "bethe-heitler"),
-            auto_clinical="thin-target",
+            auto_clinical="bethe-heitler",
             auto_high_energy="bethe-heitler",
         ),
         # "uniform-split": kinetic energy shared uniformly, both leptons forward
@@ -157,12 +157,14 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
 The keys are the field names of :class:`PhysicsOptions` and
 :class:`ResolvedPhysics`, in the same order.
 
-Every energy-keyed process has two models: the one every clinical run has always
-computed, which ``"auto"`` keeps at or below the threshold, and a more detailed one
-that ``"auto"`` takes above it. ``air_gap`` keys on the world and the entry point
-instead (see :class:`ProcessModels`). Adding a model appends its name to ``models``; making it the
-above-threshold default changes ``auto_high_energy``. Changing ``auto_clinical``
-changes what every clinical run computes: that is replacing a default, and needs
+Every energy-keyed process has two models, a simple one and a more detailed one. For
+``pair`` and ``positron``, ``"auto"`` keeps the simple one at or below the threshold and
+takes the detailed one above it; for ``bremsstrahlung`` it takes the detailed one at
+every energy (an external benchmark decided it, docs/decisions.md). ``air_gap`` keys on
+the world and the entry point instead (see :class:`ProcessModels`). Adding a model
+appends its name to ``models``; making it the above-threshold default changes
+``auto_high_energy``. Changing ``auto_clinical`` changes what every clinical run
+computes: that is replacing a default, and needs
 the dosimetric evidence AGENTS.md 2.8 asks for.
 """
 
@@ -192,16 +194,18 @@ class PhysicsOptions:
 
     ``bremsstrahlung``
         ``"thin-target"`` — a ``1/k`` photon spectrum, emitted along the electron's
-        direction (:mod:`pyradmc.physics.brems`). What ``"auto"`` selects at or
-        below the high-energy threshold.
+        direction (:mod:`pyradmc.physics.brems`). What ``"auto"`` selected at or
+        below the high-energy threshold until 2026-12-22; only an explicit choice
+        now.
 
         ``"bethe-heitler"`` — the screened Bethe-Heitler photon spectrum with the
         Coulomb correction, emitted at an angle of order ``1/gamma`` to the
         electron (:mod:`pyradmc.physics.brems_bh`, which lists its
         approximations). Normalized to the same radiative stopping power as
         ``"thin-target"``: the two differ in how the radiated energy is shared
-        among photons, not in how much is radiated. What ``"auto"`` selects above
-        the threshold.
+        among photons, not in how much is radiated. What ``"auto"`` selects at
+        every energy: it reproduces the TOPAS depth dose of 15 MeV electrons,
+        which the ``1/k`` spectrum misses by 0.6 mm in R50.
     ``pair``
         ``"uniform-split"`` — the kinetic energy is shared uniformly between the
         electron and the positron, both emitted forward

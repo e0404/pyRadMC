@@ -56,6 +56,7 @@ from pyradmc.transport.particles import ELECTRON, PHOTON, StackEntry
 from tests.conftest import SEED
 
 BETHE_HEITLER = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
+THIN_TARGET = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
 ENERGY_MEV = 15.0
 SLAB_CM = 0.5
 N_ELECTRONS = 12_000
@@ -175,7 +176,7 @@ def bethe_heitler() -> _SlabTally:
 
 @pytest.fixture(scope="module")
 def thin_target() -> _SlabTally:
-    return _cross_slab(CLINICAL_PHYSICS, stream=2)
+    return _cross_slab(THIN_TARGET, stream=2)
 
 
 # -- analytic expectations along the slab ------------------------------------------

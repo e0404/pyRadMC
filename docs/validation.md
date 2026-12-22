@@ -234,17 +234,21 @@ What it does not establish:
   monitor unit and the air gap outside the grid are untested here. Electron-beam results
   stay uncertified until the external benchmark passes (AGENTS.md section 8).
 
-### The `bethe-heitler` bremsstrahlung model has no external benchmark
+### The `bethe-heitler` bremsstrahlung model is benchmarked against one code
 
-What is established for the second bremsstrahlung model is internal: its sampling
+`"auto"` selects this model at every energy. Its internal checks cover its sampling
 against its own cross-section, its radiated energy against the radiative stopping power
-(the same as `thin-target`), reference against Warp, energy books, and that the Fano
-gates pass with it forced. Its *shape* is the screened Born cross-section, which no test
-here compares with measured or EGSnrc/Geant4 depth doses. It changes a dose measurably
-(R50 of an electron beam −0.10 mm at 6 MeV, −1.03 mm at 20 MeV, −2.83 mm at 40 MeV), and
-which of the two models is closer to a benchmark is not known at any energy. `"auto"`
-selects it only above 30 MeV, where nothing else is benchmarked either, and the only
-data that reaches there is a tabulated compile to a higher `--e-max`.
+(the same as `thin-target`), reference against Warp, energy books, and the Fano gates.
+The external one is TOPAS (Geant4 option 4), for electron pencils in water:
+
+- At 15 MeV the depth dose agrees within 0.2 % per depth window and 0.1 mm in R50
+  (`tests/validation/test_electron_depth_dose_topas.py`). `thin-target` misses by up to
+  1.6 % and 0.6 mm.
+- At 6 MeV R50 reads 0.07 mm short with it and 0.03 mm long with `thin-target`.
+- At the end of the falloff at 15 MeV it is 2 % low where the dose is 20 % of its
+  maximum and 12 % low at 5 %.
+
+It has not been compared with measured depth doses.
 
 ### The pair and positron models have no external benchmark either
 
