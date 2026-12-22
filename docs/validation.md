@@ -248,6 +248,10 @@ The external one is TOPAS (Geant4 option 4), for electron pencils in water:
 - At the end of the falloff at 15 MeV it is 2 % low where the dose is 20 % of its
   maximum and 12 % low at 5 %.
 
+For 6 and 18 MeV photon beams the largest depth-dose difference from TOPAS is 0.5 and 0.8 %
+of the maximum. Most of the 18 MeV difference is a build-up 1.5 to 2 % low, which the
+detailed pair and positron models remove; those are not the clinical default.
+
 It has not been compared with measured depth doses.
 
 ### The pair and positron models have no external benchmark either

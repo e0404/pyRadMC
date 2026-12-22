@@ -6266,3 +6266,90 @@ and `tests/unit/test_unset_kind_upload_code.py` (each built-in sampler writes wh
 the kind unset and the IAEA code where it sets one, or the two backends transport
 different particles. A new in-kernel generator that emits a fixed kind may serve only
 runs whose `primary_kind` is that kind.
+
+## Bethe-Heitler bremsstrahlung at every energy, 2026-12-22
+
+**Decision (maintainer, 2026-12-22).** `"auto"` takes `bethe-heitler` bremsstrahlung at
+every energy; until now it took `thin-target` (the 1/k spectrum) at or below 30 MeV.
+`thin-target` stays registered and runs when named. Pair sharing and the positron model
+still switch at 30 MeV. This settles what "Screened Bethe-Heitler bremsstrahlung is the
+second model" above left open for want of an external benchmark.
+
+**How it was found.** A 15 MeV electron pencil in water read R50 0.57 mm deeper than
+TOPAS (OpenTOPAS 4.3, Geant4 11.4.2, option 4). Behind water slabs in vacuum the primaries'
+mean energy agreed, but 1.3 to 2.3 times too many had lost most of their energy (exit energy
+below 5 MeV after 1 cm) and about 15 % too few had lost a moderate amount. That is a photon
+spectrum that is too hard at the right radiated energy: fewer, harder photons leave the
+typical electron with more energy. Ruled out on the way, each by a run or an exact
+calculation: the angular shape given to soft electron-electron scattering (core widths move
+by less than 1 % for steps of 0.5 to 1 g/cm^2), the 200 keV cut and with it missing
+straggling (R50 +0.51 to +0.60 mm for cuts from 200 to 20 keV) and the step fraction.
+
+**Electrons against TOPAS**, energy within 19.5 cm of the axis, Warp CUDA. Bone and lung
+use Geant4's density-effect parameters (see the density-effect entry above):
+
+| Case | Window | 1/k | Bethe-Heitler | R50, 1/k | R50, Bethe-Heitler |
+|---|---|---|---|---|---|
+| 6 MeV water | 1-2 cm | 0.997 | 1.003 | +0.03 mm | -0.08 mm |
+| 15 MeV water | 3-4 cm | 0.984 | 1.000 | +0.57 mm | -0.08 mm |
+| 15 MeV, behind 1 cm bone | 3-4 cm | 0.984 | 1.002 | +0.66 mm | -0.16 mm |
+| 15 MeV, behind 3 cm lung | 5-6 cm | 0.986 | 1.001 | +0.52 mm | -0.11 mm |
+| 150 MeV water | 8-16 cm | 0.969 | 0.997 | | |
+
+The 150 MeV row is the first external check of the choice already made above 30 MeV.
+What gets worse: 6 MeV R50 by 0.05 mm in size and its first centimetre from +0.3 to
++0.5 %. At 15 MeV in water the end of the falloff is 2 % low where the dose is 20 % of
+its maximum and 12 % low at 5 %; not explained.
+
+**Photons against TOPAS**, monoenergetic pencils on 40 x 40 x 30 cm of water (10M
+histories in TOPAS, 200M here), pyradmc / TOPAS per depth window:
+
+| Beam, models | 0-0.5 cm | 0.5-1 | 1-2 | 2-5 (18 MeV: 3-5) | 5-10 | 10-20 |
+|---|---|---|---|---|---|---|
+| 6 MeV, 1/k | 0.976 | 0.987 | 0.999 | 0.998 | 0.998 | 0.998 |
+| 6 MeV, Bethe-Heitler | 0.978 | 0.989 | 1.002 | 0.999 | 0.999 | 0.999 |
+| 18 MeV, 1/k | 0.974 | 0.980 | 0.980 | 0.986 | 1.001 | 1.002 |
+| 18 MeV, Bethe-Heitler | 0.979 | 0.983 | 0.983 | 0.993 | 1.005 | 1.005 |
+| 18 MeV, all three detailed models | 0.999 | 0.998 | 0.997 | 0.995 | 0.997 | 0.997 |
+
+The largest difference (1 cm mean, percent of the maximum) goes from 0.60 to 0.51 at
+6 MeV and from 1.13 to 0.83 at 18 MeV. The photon case for this change alone is weaker than the
+electron one: the build-up improves and 5 to 20 cm at 18 MeV gets 0.3 to 0.4 % worse.
+The last row adds `bethe-heitler` pair sharing and the `bhabha-in-flight` positron, which
+removes most of the rest. Either alone does not. **Open:** whether those two become the
+clinical choice as well is a separate maintainer decision.
+
+**Cost** (CUDA, RTX A6000, 2.5 mm water, medians in three processes, new over old):
+electrons 0.96 to 0.97, photons 1.02, 1.5 T runs 1.00 to 1.03, a 6 MV Dij 0.99.
+On the perf tier's thorax CT (3 mm, tabulated media, same protocol): 6 and 15 MeV electrons
+0.99 and 0.97, a 6 MV open field 0.99, a 100-beamlet 6 MV Dij 0.99.
+The model has its own kernel module, compiled once per installation.
+
+**Setup cost.** The model's tables are integrated numerically for every registry material:
+4 to 5 s on the host, against about 0.5 s of setup for a 1/k run. Every engine used to
+repeat it. The integrals are now cached per process (`shape_integrals`, bit-identical
+tables), so a new engine or plan at a beam energy already used costs about 0.8 s; the first
+run at each new maximum energy in a process still pays the 4 to 5 s. A batched build
+measured 1.4 times faster and was not kept. The perf tier found this, not the timings
+above, which start after a warm-up run. Its millisecond benchmarks also read slower after
+such a pause because the idle GPU lowers its clock: a 10 ms `thin-target` run takes 45 to
+90 ms after 10 s of idling.
+
+**Tests.** `tests/validation/test_electron_depth_dose_topas.py` holds the default to the
+15 MeV water profile within 0.5 % per window and 0.2 mm in R50, and shows that `thin-target`
+fails both. Tests that used the clinical default to mean the 1/k model now name it.
+
+Three validation gates failed at their seed under the new default. Each was run over the
+declared seed rule with both spectra (2026-12-22), and none is a bias:
+
+| Gate | Seeds outside, 1/k | Seeds outside, Bethe-Heitler | Means |
+|---|---|---|---|
+| Water bath against voxels, 10 MeV electrons | 6 of 200 | 8 of 200 | total dose +0.003 and +0.001 %, +- 0.002 |
+| 80-20 penumbra of the 6 MV field | 3 of 12 | 3 of 12 | 22 % sigma per central voxel |
+| Fano, 2 cm air gap, 1 MeV, movement by 1.5 T | 0 of 12 | 1 of 12 | -0.69 +- 0.06 and -0.67 +- 0.08 % |
+
+Those cases moved to the next seed; no gate or history count changed. The penumbra gate
+fails one seed in four whatever the spectrum, so it only catches gross errors.
+
+**Standing consequence.** `CLINICAL_PHYSICS` no longer means "the simple models". A test or
+tool that needs the 1/k spectrum names `thin-target`.

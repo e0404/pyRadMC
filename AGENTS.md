@@ -481,6 +481,12 @@ These outlive the work that produced them. Each is a live constraint, not histor
   answer. A measured bound (pyRadMC's photon spectrum folded with evaluated photonuclear
   data) belongs with the external benchmark. In beam-line components of high Z, such as
   tungsten, the photonuclear share is larger; they are outside the transport grid.
+- **Bremsstrahlung is `"bethe-heitler"` at every energy (maintainer decision 2026-12-22).**
+  The 1/k spectrum (`"thin-target"`) radiates the right energy in too few, too hard photons:
+  a 15 MeV electron beam in water runs 0.57 mm too deep in R50 against TOPAS, 0.08 mm short
+  with the screened spectrum. `tests/validation/test_electron_depth_dose_topas.py` gates it.
+  A depth dose that is too deep at the right mean energy loss is a straggling question:
+  compare exit-energy spectra behind a slab before touching scattering or stopping powers.
 - **At clinical energies positrons are Moller-approximated and pairs split uniformly; the
   alternatives exist and are optional.** `"moller-at-rest"` (a positron transported as an
   electron, annihilating only at rest) and `"uniform-split"` (kinetic energy shared
