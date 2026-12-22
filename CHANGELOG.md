@@ -22,13 +22,15 @@ random stream of every electron and positron on both backends. The thin-target e
 over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
 stream of every substep that walks its plan untouched. The spin factor in the
 tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) set;
-the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are an
-option, off by default: no dose moves unless it is asked for.
+the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are
+on by default for electron and positron runs at or below 30 MeV without a magnetic
+field (`Changed`): those default doses move; photon, VHEE and field runs do not.
 
 ### Added
 
-- **An option to keep a hinge chord uncut at a voxel face into a matching voxel (no
-  dose moves by default; maintainer decisions 2026-12-18 and 2026-12-19).** The random
+- **A rule to keep a hinge chord uncut at a voxel face into a matching voxel
+  (maintainer decisions 2026-12-18 and 2026-12-19; on by default for clinical
+  electron runs since 2026-12-21, see `Changed`).** The random
   hinge sets its deflection for the planned substep, and a chord cut at a face walks
   less than that plan. On a regular lattice the cut is systematic: in water at the
   default step fraction a zero-width pencil on a voxel corner reads 0.918 / 0.896 of a
@@ -48,15 +50,15 @@ option, off by default: no dose moves unless it is asked for.
   matches at tolerance 0 and the old residual remains; a tolerance above 0 removes it
   at the cost of charging a continued chord at a density up to that fraction off
   (scan in docs/decisions.md, "Chords across matching voxels"). Fano at a density step
-  just inside and outside a tolerance of 0.05: gap over wall within 0.0011. The
-  default, `None`, is the rule off and bit-identical to the code before (dose, sigma
-  and energy totals; CUDA, CPU, reference backend); a negative tolerance is refused.
-  On Warp the rule is a kernel of its own, so the default path runs at 0.98 to 1.01 of
-  the code before. With the rule on, CUDA, against that code (interleaved, three
+  just inside and outside a tolerance of 0.05: gap over wall within 0.0011. `None` is
+  the rule off and bit-identical to the code before (dose, sigma and energy totals;
+  CUDA, CPU, reference backend); a negative tolerance is refused. On Warp the rule is
+  a kernel of its own, so a run with the rule off runs at 0.98 to 1.01 of the code
+  before. With the rule on, CUDA, against that code (interleaved, three
   rounds): 2.18 (6 MeV electrons, 2.5 mm), 2.2 to 2.3 (15 MeV), 2.0 (6 MeV photons)
   and 1.45 to 1.48 (200 MeV electrons) times the run time without a field, 2.25 to
-  2.46 in a 1.5 T field. Which tolerance, and whether to switch the rule on by default
-  for some runs, are open for the maintainer. Pinned in
+  2.46 in a 1.5 T field. On by default since 2026-12-21 for clinical electron runs
+  (`Changed`). Pinned in
   `tests/unit/test_matching_voxels.py`, `tests/integration/test_matching_voxel_lattice.py`
   (the lattice residual on both loops, Warp against the reference, and the rule's
   identity without a matching neighbour) and
@@ -798,6 +800,27 @@ option, off by default: no dose moves unless it is asked for.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **The matching-voxel rule is on by default for clinical electron runs (maintainer
+  decision 2026-12-21); their default doses move.** `matching_voxel_tolerance` now
+  defaults to `"auto"` on `run`, `run_dij` and `run_dij_device` of both engines. It
+  resolves to 0.05 (`AUTO_MATCHING_VOXEL_TOLERANCE`) when every primary is an electron
+  or a positron, the source's maximum energy is at or below 30 MeV
+  (`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`) and there is no nonzero magnetic field, and to
+  `None` (off) otherwise: photon runs, photon-and-electron mixtures, VHEE and runs in a
+  field are bit-identical to before. For the clinical electron runs the range moves
+  longer by about 0.1 to 0.45 mm on coarse voxel grids (water, measured: R50 0.13 to
+  0.20 mm short for a broad field and 0.21 to 0.45 mm for a pencil on a voxel corner
+  with the rule off, within 0.043 mm with it on), and on a head-and-neck CT at 6 MeV
+  the high-dose rms dose error falls from 0.81 % to 0.38 %. Those runs take about 2.2
+  times as long on CUDA (2.18 to 2.29 measured, RTX A6000). The provenance records the
+  resolved tolerance, never `"auto"`, and the reason
+  (`RunProvenance.matching_voxel_reason`, also in `summary()`). For the previous
+  behaviour pass `matching_voxel_tolerance=None`; an explicit tolerance works as
+  before; any string but `"auto"` is refused. The resolution is
+  `pyradmc.transport.electron.resolve_matching_voxel_tolerance`, called the same way
+  by both engines (docs/decisions.md, "The matching-voxel rule on by default for
+  clinical electrons").
 
 - **Warp field-free runs are faster on CUDA; no dose moves.** The magnetic-field code
   is compiled only into the kernel for a field that is nonzero somewhere. Without a

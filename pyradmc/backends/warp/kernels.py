@@ -2660,8 +2660,10 @@ def make_electron_kernel(
     faces into voxels that match the substep's medium to the kernel argument
     ``matching_tolerance`` (:func:`pyradmc.geometry.grid.chord_face_cut`) and
     splits its deposit at each face crossed (:func:`_deposit_chord`). On CUDA the
-    rule costs about twice the run time of the kernel without it, so it is off by
-    default and lives in a Warp module of its own.
+    rule costs about twice the run time of the kernel without it, so it lives in a
+    Warp module of its own, and only a run whose resolved tolerance is not ``None``
+    takes it (by default, clinical electron runs without a field:
+    :func:`pyradmc.transport.electron.resolve_matching_voxel_tolerance`).
     """
     key = (brems_model, positron_model, air_gap_model, bool(field), bool(matching))
     cached = _ELECTRON_KERNELS.get(key)

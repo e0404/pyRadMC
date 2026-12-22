@@ -50,9 +50,14 @@ Geant4's step limits).
    changed (AGENTS.md section 8).
 
 A fourth check holds the matching-voxel rule (docs/decisions.md, "Chords across matching
-voxels"; an option, off by default, which this check asks for) at the edge of a nonzero
-tolerance: a density step just inside it, which a hinge chord walks across, and one just
-outside it, which cuts the chord as before. The first three run the default, the rule off.
+voxels"; asked for explicitly here) at the edge of a nonzero tolerance: a density step
+just inside it, which a hinge chord walks across, and one just outside it, which cuts the
+chord as before. The first three pin the rule off (``matching_voxel_tolerance=None``):
+they were measured and calibrated on the cut chords, and gate 1 compares a field-free run
+with a field run, which the default ``"auto"`` puts on different sides of the rule for
+declared electron primaries (on field-free, off in a field; maintainer decision
+2026-12-21). The Fano source leaves its kinds undeclared, so ``"auto"`` reads it as
+photons and is off either way; the pin keeps the gates' meaning if that changes.
 
 **Which path.** These cavities are sealed in water, so they are not exterior air and the
 shipped default leaves them on the current stepping with no opt-out needed; the gates above
@@ -80,7 +85,6 @@ from pyradmc.backends.results import TransportResult
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.exterior import EXTERIOR_AIR_DENSITY_MAX, ExteriorAirMap
 from pyradmc.geometry.field import MagneticField
-from pyradmc.transport.electron import MATCHING_VOXEL_TOLERANCE
 from tests.conftest import SEED
 from tests.fano_fixtures import FanoElectronSource, fano_phantom
 
@@ -120,7 +124,7 @@ def _gap_to_wall(
     step_energy_fraction: float | None = None,
     n_histories: int | None = None,
     long_steps: bool = False,
-    matching_voxel_tolerance: float | None = MATCHING_VOXEL_TOLERANCE,
+    matching_voxel_tolerance: float | None = None,
 ) -> tuple[float, float, float]:
     """(gap/wall ratio, its sigma, upstream/downstream wall ratio) on CUDA.
 

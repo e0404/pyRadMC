@@ -55,6 +55,7 @@ __all__ = [
     "FIELD_UNIFORM",
     "MagneticField",
     "field_at",
+    "field_is_nonzero",
 ]
 
 FIELD_NONE, FIELD_UNIFORM, FIELD_NEAREST, FIELD_TRILINEAR = 0, 1, 2, 3
@@ -265,6 +266,19 @@ class MagneticField:
             f"{_MODE_NAMES[self.mode]} {nx}x{ny}x{nz} |B|max={self.max_magnitude:.4g} T "
             f"sha256={self.digest[:12]}"
         )
+
+
+def field_is_nonzero(field: MagneticField | None) -> bool:
+    """Whether a world has a magnetic field that is nonzero somewhere.
+
+    ``None`` and an all-zero map are the field-free world, which the transport computes
+    identically (an explicit zero field reproduces ``None`` byte for byte). What a
+    run's field-dependent choices key on: the Warp engine's field kernel and the
+    matching-voxel rule's ``"auto"``
+    (:func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`), on both
+    engines.
+    """
+    return field is not None and field.max_magnitude > 0.0
 
 
 # -- kernel-side lookup (single-source; compiled to @wp.func for Warp) ----------

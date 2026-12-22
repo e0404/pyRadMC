@@ -205,9 +205,18 @@ class TestWarp:
         The field kernel is the kernel that ran every field-free case before the
         field code had a kernel of its own; forced onto a zero field it must
         reproduce the default kernel bit for bit, on this target (AGENTS.md 2.3).
+        Both arms pin the matching-voxel rule off: the pair compared is the one
+        without the rule, which "auto" would leave for field-free electrons
+        (maintainer decision 2026-12-21).
         """
         source, n = (_photons(), 4000) if primary == "photon" else (_electrons(), 2000)
-        kwargs = dict(n_histories=n, n_batches=4, seed=SEED, primary_kind=primary)
+        kwargs = dict(
+            n_histories=n,
+            n_batches=4,
+            seed=SEED,
+            primary_kind=primary,
+            matching_voxel_tolerance=None,
+        )
         default = _warp(device, None).run(source, **kwargs)
         forced = _warp(device, ZERO)
         object.__setattr__(forced, "_field_kernel", True)  # cached_property: instance value
