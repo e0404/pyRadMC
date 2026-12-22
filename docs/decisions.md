@@ -6141,3 +6141,81 @@ notes that the CPU does not resolve such effects.
 **Standing consequence.** Field-free code paths are now cheap in registers, and the
 field kernel is where any future register pressure lands first: a feature that is not
 field-specific should be costed on both kernels.
+
+## Density effect at reference density: slab check against TOPAS, 2026-12-22
+
+**Question.** The water comparisons with TOPAS say nothing about interfaces. Do bone
+and lung slabs agree too, for clinical and very high energy electrons?
+
+**Setup.** Zero-width electron pencil on a 40 x 40 cm water box with a full-width slab:
+at 15 MeV 1 cm of cortical bone (1.85 g/cm^3) or 3 cm of lung (0.26 g/cm^3) from 2 cm
+depth, at 150 MeV 3 cm of bone or 10 cm of lung from 3 cm. Energy deposit within
+19.5 cm of the axis, 1 mm depth bins. TOPAS: OpenTOPAS 4.3, Geant4 11.4.2,
+electromagnetic option 4, 0.05 mm cuts, 1e6 (15 MeV) and 2e5 (150 MeV) histories; bone
+and lung are user-defined materials with the registry's compositions and I-values, water
+is `G4_WATER`. pyradmc: `vhee-integration` 6e7b5cd, Warp CUDA, EPICS tables, default
+physics, 2.5 mm voxels, 1e7 and 2e6 histories. Statistical uncertainty of every ratio
+below is about 0.1 % or less.
+
+**Finding.** Nothing appears at the faces, but pyradmc deposited 6 % less than TOPAS
+inside lung at both energies and 3 % less inside bone at 15 MeV. The cause is the
+density-effect correction in the collision stopping power, which the two codes evaluate
+differently:
+
+- pyradmc evaluates the registry's tabulated Sternheimer parameters, fitted at the
+  tissue's reference density (lung 1.05 g/cm^3), and scales the mass stopping power by
+  the voxel density (`MaterialData.density`). NIST ESTAR, the gate for these materials,
+  uses the same parameters.
+- Geant4 evaluates the effect at the material's bulk density. It has tabulated
+  parameters only for materials it knows by name; any other compound gets a generic
+  Sternheimer fit from its composition, I-value and density
+  (`G4IonisParamMat::ComputeDensityEffectParameters`). That covers user-defined
+  materials and, from the TOPAS source, each material its Schneider conversion creates
+  per HU. The per-HU density and its correction factor set the electron density; they do
+  not change this. No CT was run through the Schneider conversion here.
+
+A known name does not avoid it for lung: a material derived from `G4_LUNG_ICRP`
+(1.04 g/cm^3) keeps corrected tabulated parameters only within a density ratio of e, and
+0.26 is a factor of 4 away.
+
+Geant4's unrestricted collision stopping power (`G4EmCalculator`, same materials)
+relative to pyradmc's, at 10 MeV, split by a second lung material at 1.05 g/cm^3:
+
+| Material | generic fit, not tabulated | bulk, not reference density | total |
+|---|---|---|---|
+| Lung, 0.26 g/cm^3 | +0.9 % | +5.5 % | +6.4 % |
+| Cortical bone, 1.85 g/cm^3 | +1.5 % | none (same density) | +1.5 % |
+
+The bone term peaks at 1.9 % near 3 MeV and is 0.2 % or less from 100 MeV, which is why
+only the 15 MeV slab showed it. In water the codes agree within 0.1 % from 1 to
+150 MeV although their I-values differ (75 and 78 eV).
+
+**Check.** Geant4's parameters put into pyradmc's own formula reproduce Geant4's
+stopping powers within 0.12 % (lung: Cbar 4.8667, x0 0.5707, x1 2.0316, a 0.71793, m 3;
+bone: 3.6488, 0.2361, 2.0361, 0.43920, 3). Transport with them, in a scratch run only,
+as pyradmc / TOPAS deposit in the slab and R50 difference:
+
+| Case | deposit, shipped | deposit, swapped | R50, shipped | R50, swapped |
+|---|---|---|---|---|
+| 15 MeV water | | | +0.57 mm | +0.57 mm |
+| 15 MeV bone | 0.970 | 0.984 | +1.37 mm | +0.66 mm |
+| 15 MeV lung | 0.934 | 0.993 | +0.96 mm | +0.52 mm |
+| 150 MeV bone | 0.995 | 0.998 | | |
+| 150 MeV lung | 0.943 | 0.999 | | |
+
+What is left is about the offset plain water already has (its 15 MeV deposit reads 0.985
+to 0.992 of TOPAS between 2 and 6 cm). That offset is open; the stopping powers above do
+not explain it.
+
+**Decision.** The reference-density convention stays, and no code changes. Lung is tissue
+near 1.05 g/cm^3 with air spaces, not a uniform medium at 0.26. The polarisation that
+causes the effect reaches roughly beta gamma hbar c / (hbar omega_p), an estimated
+0.3 um at 15 MeV and 3 um at 150 MeV, against alveolar walls of several um, so the
+electron mostly sees tissue density, less clearly at 150 MeV. The convention's limit is
+the opposite case: a medium that really is uniform far from its reference density, where
+Geant4's treatment is the right one.
+
+**Standing consequence.** A comparison with TOPAS or Geant4 in lung, or in any material
+Geant4 does not know by name, carries this difference. Swap the parameters in one of the
+codes before reading a residual as a transport error, and do not tune stopping powers to
+remove it.
