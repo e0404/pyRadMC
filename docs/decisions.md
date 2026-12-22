@@ -6141,3 +6141,47 @@ notes that the CPU does not resolve such effects.
 **Standing consequence.** Field-free code paths are now cheap in registers, and the
 field kernel is where any future register pressure lands first: a feature that is not
 field-specific should be costed on both kernels.
+
+## An unset primary kind on Warp, 2026-12-22
+
+**Decision (maintainer, 2026-12-22).** In the pre-sampled upload columns a primary
+whose `Primary.kind` is `None` carries its own `particle_type` code, 0 ("the engine
+decides"), instead of the photon's IAEA code 1. Explicit kinds keep 1/2/3. Every reader
+resolves 0 before it reads the codes (`resolve_unset_kinds`): a forward run to its
+`primary_kind`, a Dij and the head pre-solves, which have no `primary_kind`, to a
+photon. Warp resolves a run's kinds from `primary_kind` on every route, validates it on
+every route, and takes its photon-only generators (the exact spectral type, alone or
+behind a transmission mask, and the exact segmented plan) in photon runs only.
+
+**Why.** The contract (`Source.particle_kinds`) is that an unset kind is the engine's
+`primary_kind`, and the reference engine, the oracle, honours it per primary. Warp
+honoured it only for the exact in-kernel mono beams; writing `None` as 1 made an unset
+kind indistinguishable from an explicit photon on the host route, so every
+host-sampled source with an unset kind became a photon beam under
+`primary_kind="electron"`, with photon physics, energy ceiling and matching-voxel
+resolution. A 6 MeV electron pencil through a do-nothing `PencilBeamSource` subclass,
+Warp CPU, 4000 histories: mean dose depth 3.479 cm and dose sum 133.1, against 1.317 cm
+and 1461 on the reference and 1.311 cm and 1463 for the exact `PencilBeamSource` on
+Warp; with the fix 1.311 cm and 1463.
+
+**Rejected alternative.** Refusing `primary_kind="electron"` on Warp for sources that
+leave the kind unset off the in-kernel route. It would keep the two engines from
+disagreeing only by making Warp refuse runs the reference performs and the contract
+defines; the reference is the oracle, so the backend follows it, not the other way
+round.
+
+**No other result moves.** The reference engine is unchanged. Against 6e7b5cd, Warp
+photon runs (a pencil subclass, a user source, a mixture of parallel beams, an exact
+and a subclassed spectral beam, a Gaussian-spot and a primary-fluence source, a mask
+around a parallel and around a spectral beam) and Dijs (lattice, user beamlets,
+mixture, Gaussian spot, spectral) give identical dose and sigma hashes and energy books
+on CPU and CUDA. Pinned per target by `tests/integration/test_unset_kind_warp.py`
+(an unset kind is bitwise the explicit kind it resolves to, forward and Dij; the
+electron comparison against the reference; the routing of the photon-only generators)
+and `tests/unit/test_unset_kind_upload_code.py` (each built-in sampler writes what its
+`emit` implies).
+
+**Standing consequence.** A sampler, built-in or user, writes 0 where its `emit` leaves
+the kind unset and the IAEA code where it sets one, or the two backends transport
+different particles. A new in-kernel generator that emits a fixed kind may serve only
+runs whose `primary_kind` is that kind.

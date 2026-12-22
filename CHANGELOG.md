@@ -25,6 +25,9 @@ tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) 
 the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are
 on by default for electron and positron runs at or below 30 MeV without a magnetic
 field (`Changed`): those default doses move; photon, VHEE and field runs do not.
+Warp's handling of an unset primary kind (`Fixed`) moves Warp electron runs of
+host-sampled sources that leave the kind unset (they were photon beams); Warp photon
+runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
@@ -432,6 +435,35 @@ field (`Changed`): those default doses move; photon, VHEE and field runs do not.
   toward zero with the fraction; no engine change. A 4 s smoke in the fast tier.
 
 ### Fixed
+
+- **Warp transported a host-sampled primary with an unset kind as a photon whatever
+  `primary_kind` said (Warp only; moves Warp electron runs of the affected sources;
+  photon runs, Dijs and the reference unchanged).** A primary whose `Primary.kind` is
+  `None` takes the engine's `primary_kind` in a forward run (`Source.particle_kinds`),
+  and the reference does so per primary. Warp did only for the exact in-kernel
+  `PencilBeamSource` and `ParallelBeamSource`: every host-sampled source wrote an
+  unset kind into the upload column as IAEA code 1, so under `primary_kind="electron"`
+  it was transported as a photon, and its physics, energy ceiling and matching-voxel
+  `"auto"` were resolved from photons. Affected: subclasses of the two mono beams,
+  user `Source`s on the default `sample_batch`, a `CompositeSource` with such a
+  component, the collimation and transmission-mask wrappers around them, and the
+  spectral, Gaussian-spot, primary-fluence and segmented-plan sources (whose `emit`
+  leaves the kind unset, so the reference makes them electrons in an electron run;
+  the exact spectral, masked-spectral and segmented-plan types were generated
+  in-kernel as photons). A 6 MeV electron pencil through a do-nothing
+  `PencilBeamSource` subclass (Warp CPU, 4000 histories) read mean dose depth 3.48 cm
+  and dose sum 133 against the reference's 1.32 cm and 1461; it now reads 1.31 cm and
+  1463, as the exact `PencilBeamSource` does. The upload column now carries **code 0
+  for an unset kind** ("the engine decides"): a forward run turns it into its
+  `primary_kind`, a Dij and the head pre-solves, which have no `primary_kind`, into a
+  photon (`pyradmc.geometry.source.resolve_unset_kinds`). Explicit kinds keep 1/2/3,
+  so a user sampler that writes 1 still gets a photon; every built-in sampler writes
+  0 where its `emit` leaves the kind unset. `primary_kind` is validated on every Warp
+  route, and the photon-only spectral and segmented generators serve photon runs
+  only (an electron run of those exact types is host-sampled). Phase spaces, the
+  electron spot sources and other sources that set the kind are unchanged. Photon
+  runs on the host route and Dijs are bit-identical on Warp CPU and CUDA, dose,
+  sigma and energy books (docs/decisions.md, "An unset primary kind on Warp").
 
 - **The tabulated set's multiple-scattering shape carries EEDL's spin factor (moves
   every electron dose on the tabulated set; both backends; analytic set
