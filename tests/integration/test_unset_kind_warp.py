@@ -107,6 +107,14 @@ def _spectral() -> SpectralBeamSource:
     )
 
 
+def _mask_around_spectral() -> TransmissionMaskSource:
+    mask = np.ones((4, 4))
+    mask[:2, :] = 0.0
+    return TransmissionMaskSource(
+        _spectral(), mask=mask, plane_center=(*CENTRE, 0.0), width_u=2.0, width_v=2.0
+    )
+
+
 SOURCES = {
     "pencil-subclass": lambda: SubPencil(**_pencil_kwargs()),
     "user-source": JitterSource,
@@ -117,6 +125,7 @@ SOURCES = {
     # The exact spectral type is generated in-kernel for photons; its emit leaves
     # the kind unset, so an electron run must not take the photon-only generator.
     "spectral-exact": _spectral,
+    "mask-around-spectral": _mask_around_spectral,
 }
 
 
@@ -284,3 +293,41 @@ def test_primary_kind_is_validated_on_every_route(device: str, case: str) -> Non
         _warp(device).run(
             SOURCES[case](), n_histories=8, n_batches=2, seed=SEED, primary_kind="proton"
         )
+
+
+def _segment_plan():
+    from tests.dij.test_segmented_fan_dij import _source
+
+    return _source().plan([2.0, 1.0, 3.0])
+
+
+ROUTED = {
+    "spectral-exact": _spectral,
+    "mask-around-spectral": _mask_around_spectral,
+    "segmented-plan": _segment_plan,
+}
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("case", list(ROUTED))
+@pytest.mark.parametrize("primary_kind", ["photon", "electron"])
+def test_the_photon_only_generators_serve_photon_runs_only(
+    device: str, case: str, primary_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exact spectral or segmented source is generated in-kernel as photons.
+
+    Its ``emit`` leaves the kind unset, so in an electron run the reference makes
+    electrons, which those generators cannot: the run is host-sampled instead,
+    where the unset kind becomes ``primary_kind``. A photon run keeps the generator.
+    """
+    source = ROUTED[case]()
+    calls = []
+    original = type(source).sample_batch
+
+    def spy(self, seed: int, history_offset: int, n: int):
+        calls.append(n)
+        return original(self, seed, history_offset, n)
+
+    monkeypatch.setattr(type(source), "sample_batch", spy)
+    _warp(device).run(source, n_histories=64, n_batches=2, seed=SEED, primary_kind=primary_kind)
+    assert bool(calls) == (primary_kind == "electron")
