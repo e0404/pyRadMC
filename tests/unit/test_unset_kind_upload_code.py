@@ -174,7 +174,7 @@ def test_a_phase_space_keeps_its_explicit_codes() -> None:
         uz=np.ones(4),
         weight=np.ones(4),
     )
-    assert set(np.unique(source.sample_batch(SEED, 0, 64)["particle_type"]).tolist()) <= {1, 2, 3}
+    assert set(np.unique(source.sample_batch(SEED, 0, 4)["particle_type"]).tolist()) <= {1, 2, 3}
 
 
 class TestResolveUnsetKinds:

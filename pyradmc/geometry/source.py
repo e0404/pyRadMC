@@ -50,14 +50,54 @@ __all__ = [
     "SpectralBeamletSource",
 ]
 
-# Primary.kind -> IAEA particle code (photon 1, electron 2, positron 3); the pre-sampled
-# upload columns carry this so a device backend can split a mixed batch into its
-# per-kind transport queues. ``None`` means "an unqualified primary" -> photon.
-_KIND_TO_IAEA: dict[str | None, int] = {None: 1, "photon": 1, "electron": 2, "positron": 3}
+#: The ``particle_type`` upload code of a primary whose ``Primary.kind`` is ``None``:
+#: "the engine decides". Not an IAEA code (those start at 1). A forward run turns it
+#: into its ``primary_kind``; a Dij and the head pre-solve, which have no
+#: ``primary_kind``, into a photon (:func:`resolve_unset_kinds`).
+UNSET_KIND_CODE = 0
 
-# The upload columns a device backend consumes (all float32 but ``particle_type``);
-# the shared contract between ``sample_batch`` and ``generate_from_upload``.
+# Primary.kind -> upload code: an explicit kind is its IAEA particle code (photon 1,
+# electron 2, positron 3), an unset kind (``None``) is UNSET_KIND_CODE. The
+# pre-sampled upload columns carry this so a device backend can split a mixed batch
+# into its per-kind transport queues. A sampler that writes 1 asks for a photon
+# whatever the engine's ``primary_kind``; only 0 defers to it. (Until 2026-12-22
+# ``None`` was written as 1, and Warp transported such primaries as photons under
+# ``primary_kind="electron"``; docs/decisions.md.)
+_KIND_TO_IAEA: dict[str | None, int] = {
+    None: UNSET_KIND_CODE,
+    "photon": 1,
+    "electron": 2,
+    "positron": 3,
+}
+
+# The upload columns a device backend consumes besides ``particle_type`` (an int32
+# code, see _KIND_TO_IAEA; these are float32): the shared contract between
+# ``sample_batch`` and ``generate_from_upload``.
 _UPLOAD_COLUMNS: tuple[str, ...] = ("energy", "x", "y", "z", "ux", "uy", "uz", "weight")
+
+
+def resolve_unset_kinds(
+    particle_type: npt.NDArray[np.integer[Any]], fallback: str
+) -> npt.NDArray[np.int32]:
+    """Return the upload codes with every unset kind (code 0) made ``fallback``'s code.
+
+    What an engine does with a pre-sampled batch before reading its kinds:
+    ``fallback`` is the forward run's ``primary_kind`` (``"photon"`` or
+    ``"electron"``), or ``"photon"`` for a Dij and the head pre-solve. Explicit codes
+    1/2/3 pass through unchanged, so a batch without code 0 comes back equal. Returns
+    a new int32 array; refuses any other code and any other ``fallback``.
+    """
+    if fallback not in ("photon", "electron"):
+        raise ValueError(f"unknown primary_kind {fallback!r}")
+    codes = np.asarray(particle_type)
+    known = (codes >= UNSET_KIND_CODE) & (codes <= _KIND_TO_IAEA["positron"])
+    if not np.all(known):
+        bad = sorted(set(np.unique(codes[~known]).tolist()))
+        raise ValueError(
+            f"particle_type codes {bad} are neither 0 (unset) nor IAEA 1/2/3 "
+            "(photon, electron, positron)"
+        )
+    return np.where(codes == UNSET_KIND_CODE, _KIND_TO_IAEA[fallback], codes).astype(np.int32)
 
 
 class Primary(NamedTuple):
@@ -169,6 +209,13 @@ class Source(ABC):
         Returns the device upload columns (``particle_type`` plus
         :data:`_UPLOAD_COLUMNS`). The default calls :meth:`emit` per history; override
         for a vectorized sampler.
+
+        ``particle_type`` is an int32 code per primary: 0
+        (:data:`UNSET_KIND_CODE`) for a primary whose ``kind`` :meth:`emit` leaves
+        ``None``, which the engine turns into its ``primary_kind``; otherwise the IAEA
+        code of the explicit kind (photon 1, electron 2, positron 3), which no
+        ``primary_kind`` changes. An override writes what its :meth:`emit` implies,
+        or the two backends transport different particles.
         """
         return _presample(self.emit, seed, history_offset, n)
 
@@ -233,7 +280,9 @@ class BeamletSource(ABC):
 
         The caller (the Dij engine) chooses ``seed``/``history_offset`` to realize the
         correlated-sampling history mapping; this just emits that beamlet's primaries.
-        The default calls :meth:`emit`; override for a vectorized sampler.
+        The default calls :meth:`emit`; override for a vectorized sampler. The
+        ``particle_type`` codes are :meth:`Source.sample_batch`'s; a Dij has no
+        ``primary_kind``, so an unset kind (code 0) is a photon.
         """
         return _presample(lambda state: self.emit(beamlet, state), seed, history_offset, n)
 
@@ -621,7 +670,8 @@ class _DivergentFan:
         direction /= np.linalg.norm(direction, axis=1, keepdims=True)
 
         return {
-            "particle_type": np.ones(n, dtype=np.int32),  # photons, unit weight
+            # emit leaves the kind unset (the engine decides); unit weight
+            "particle_type": np.full(n, UNSET_KIND_CODE, dtype=np.int32),
             "energy": energy.astype(np.float32),
             "x": np.full(n, focal[0], dtype=np.float32),
             "y": np.full(n, focal[1], dtype=np.float32),
@@ -907,7 +957,8 @@ class _GaussianSpotFan:
         direction /= np.linalg.norm(direction, axis=1, keepdims=True)
 
         return {
-            "particle_type": np.ones(n, dtype=np.int32),  # photons, unit weight
+            # emit leaves the kind unset (the engine decides); unit weight
+            "particle_type": np.full(n, UNSET_KIND_CODE, dtype=np.int32),
             "energy": energy.astype(np.float32),
             "x": plane_point[:, 0].astype(np.float32),
             "y": plane_point[:, 1].astype(np.float32),
