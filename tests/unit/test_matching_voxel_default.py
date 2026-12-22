@@ -109,7 +109,7 @@ def test_the_resolver_and_resolve_physics_split_runs_at_the_same_energy() -> Non
     """One energy test for every ``"auto"``: a run is clinical for both or for neither."""
     for energy in (29.9999, 30.0, 30.0001):
         high = resolve_physics(max_energy_mev=energy, primary_kinds={"electron"})
-        clinical = high.bremsstrahlung == "thin-target"
+        clinical = high.positron == "moller-at-rest"
         assert (_resolve("auto", energy, {"electron"})[0] is not None) == clinical
 
 

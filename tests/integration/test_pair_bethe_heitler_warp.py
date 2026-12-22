@@ -36,6 +36,10 @@ DEVICES = [
 ]
 BETHE_HEITLER = PhysicsOptions(pair="bethe-heitler")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, pair="bethe-heitler")
+# The kernel and table tests isolate this model: with the 1/k spectrum the electron
+# kernel is the shared module's and takes no model data of its own.
+SIMPLE = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
+MODEL_ALONE = dataclasses.replace(SIMPLE, pair="bethe-heitler")
 ENERGY_MEV = 18.0
 
 
@@ -213,8 +217,8 @@ class TestOneKernelPerModel:
         from pyradmc.backends.warp import kernels
 
         engine = _engine(_phantom())
-        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
-        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
+        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         assert default.pair_model == kernels.PAIR_UNIFORM_SPLIT
         assert model.pair_model == kernels.PAIR_BETHE_HEITLER
         assert kernels.photon_kernel_for(default, kernels.AIR_GAP_VACUUM) is kernels.photon_kernel
@@ -246,7 +250,7 @@ class TestOneKernelPerModel:
 class TestModelData:
     def test_the_screening_scalars_are_the_interface_values(self) -> None:
         engine = _engine(_phantom())
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         model = engine._photon_model_tables_for(tab, "cpu")
         screening = model.pair_screening.numpy()
         assert screening.shape == (engine.cross_sections.n_materials, 3)
@@ -260,7 +264,7 @@ class TestModelData:
 
         assert "pair_screening" not in kernels.Tables.vars
         engine = _engine(_phantom())
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
         assert engine._photon_model_tables_for(tab, "cpu") == 0
         with pytest.raises(RuntimeError, match="without model data"):
             engine._photon_model_tables_for(kernels.Tables(), "cpu")

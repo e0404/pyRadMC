@@ -38,6 +38,10 @@ DEVICES = [
 ]
 IN_FLIGHT = PhysicsOptions(positron="bhabha-in-flight")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, positron="bhabha-in-flight")
+# The kernel and table tests isolate this model: with the 1/k spectrum the electron
+# kernel is the shared module's and takes no model data of its own.
+SIMPLE = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
+MODEL_ALONE = dataclasses.replace(SIMPLE, positron="bhabha-in-flight")
 ENERGY_MEV = 18.0
 
 
@@ -252,8 +256,8 @@ class TestOneKernelPerModel:
         from pyradmc.backends.warp import kernels
 
         engine = _engine(_phantom())
-        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
-        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
+        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         assert default.positron_model == kernels.POSITRON_MOLLER_AT_REST
         assert model.positron_model == kernels.POSITRON_BHABHA_IN_FLIGHT
         assert (
@@ -292,7 +296,7 @@ class TestTables:
     def test_device_tables_are_the_host_queries(self) -> None:
         engine = _engine(_phantom())
         xs = engine.cross_sections
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         model = engine._model_tables_for(tab, "cpu")
         bhabha = model.bhabha.numpy()[0]
         annihilation = model.annihilation.numpy()[0]
@@ -312,7 +316,7 @@ class TestTables:
         # Its bremsstrahlung fields are placeholders: that model was not selected.
         assert model.brems_cross_section.shape == (1, 1)
 
-    def test_a_default_run_builds_and_uploads_nothing(
+    def test_a_run_of_the_simple_models_builds_and_uploads_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[float] = []
@@ -325,12 +329,12 @@ class TestTables:
         monkeypatch.setattr(positron_data, "build_positron_tables", counting)
         engine = _engine(_phantom())
 
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
         assert calls == []
         assert engine._model_tables_for(tab, "cpu") == 0  # the default kernel's placeholder
 
-        engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
-        engine._upload_tables(ENERGY_MEV, 0.02, 0.2, "cpu", physics=RESOLVED)
+        engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
+        engine._upload_tables(ENERGY_MEV, 0.02, 0.2, "cpu", physics=MODEL_ALONE)
         assert len(calls) == 1  # independent of PCUT: one build per (ecut, e_max)
 
     def test_the_tables_struct_carries_no_model_arrays(self) -> None:

@@ -70,6 +70,7 @@ DEVICES = [
 ]
 BETHE_HEITLER = PhysicsOptions(bremsstrahlung="bethe-heitler")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
+THIN_TARGET = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
 
 COLUMN_SHAPE = (1, 1, 24)
 COLUMN_SPACING = (10.0, 10.0, 0.5)
@@ -354,7 +355,7 @@ class TestOneKernelPerModel:
         from pyradmc.backends.warp import kernels
 
         engine = _warp_engine(_phantom())
-        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
         screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert kernels.electron_kernel_for(thin, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
         assert kernels.electron_kernel_for(
@@ -437,7 +438,7 @@ class TestTables:
         monkeypatch.setattr(bethe_heitler_data, "build_bethe_heitler_tables", counting)
         engine = _warp_engine(_phantom())
 
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
         assert calls == []
         assert engine._model_tables_for(tab, "cpu") == 0  # the default kernel's placeholder
 
@@ -462,7 +463,7 @@ class TestTables:
             "brems_screening",
         } & set(kernels.Tables.vars)
         engine = _warp_engine(_phantom())
-        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
         screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert engine._model_tables_for(thin, "cpu") == 0
         model = engine._model_tables_for(screened, "cpu")

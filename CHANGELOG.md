@@ -25,9 +25,10 @@ tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) 
 the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are
 on by default for electron and positron runs at or below 30 MeV without a magnetic
 field (`Changed`): those default doses move; photon, VHEE and field runs do not.
-Warp's handling of an unset primary kind (`Fixed`) moves Warp electron runs of
-host-sampled sources that leave the kind unset (they were photon beams); Warp photon
-runs, Warp Dijs and the reference are bit-identical.
+The Bethe-Heitler bremsstrahlung default (`Changed`) moves every electron and photon dose
+at or below 30 MeV on both backends. Warp's handling of an unset primary kind (`Fixed`)
+moves Warp electron runs of host-sampled sources that leave the kind unset (they were
+photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
@@ -833,6 +834,17 @@ runs, Warp Dijs and the reference are bit-identical.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **Bremsstrahlung photons follow the screened Bethe-Heitler spectrum at every energy
+  (maintainer decision 2026-12-22); every default electron and photon dose at or below
+  30 MeV moves, on both backends.** `physics="auto"` took the 1/k `thin-target` spectrum
+  there and now takes `bethe-heitler`, as it already did above. The radiated energy is the
+  same. In water, R50 of an electron beam moves shallower by about 0.1 mm at 6 MeV, 0.65 mm
+  at 15 MeV and 1.0 mm at 20 MeV; an 18 MeV photon depth dose changes by up to 0.6 % of its
+  maximum. Against TOPAS the 15 MeV R50 difference falls from +0.57 to -0.08 mm. GPU run
+  time changes by -4 to +3 %; the first run at each beam energy in a process adds 4 to 5 s
+  of table setup. `PhysicsOptions(bremsstrahlung="thin-target")` restores the
+  previous result (docs/decisions.md, "Bethe-Heitler bremsstrahlung at every energy").
 
 - **The matching-voxel rule is on by default for clinical electron runs (maintainer
   decision 2026-12-21); their default doses move.** `matching_voxel_tolerance` now

@@ -22,6 +22,7 @@ from scipy import integrate
 
 from pyradmc import ECUT_MEV, ELECTRON_MASS_MEV, PCUT_MEV
 from pyradmc.data import berger_seltzer
+from pyradmc.data import bethe_heitler as bethe_heitler_data
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.data.berger_seltzer import CLASSICAL_ELECTRON_RADIUS_CM
 from pyradmc.data.bethe_heitler import (
@@ -355,6 +356,26 @@ class TestShapeQuadrature:
         assert below == pytest.approx(ref_below, rel=1e-8)
         assert above == pytest.approx(ref_above, rel=1e-9)
         assert count == pytest.approx(ref_count, rel=1e-9)
+
+
+def test_a_second_source_reuses_the_integrals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tables for the same grid cost one quadrature pass per process, not one per engine.
+
+    The integrals depend on the energy, the threshold and the material alone, and a full
+    pass takes seconds; every engine builds its own tables.
+    """
+    kwargs = dict(ecut=0.2, pcut=0.05, e_max=7.0, n_points=16)
+    first = build_bethe_heitler_tables(AnalyticCrossSections(), **kwargs)  # type: ignore[arg-type]
+
+    def no_quadrature(*args: object) -> None:
+        raise AssertionError("the integrals were computed again")
+
+    monkeypatch.setattr(bethe_heitler_data, "_quadrature", no_quadrature)
+    second = build_bethe_heitler_tables(AnalyticCrossSections(), **kwargs)  # type: ignore[arg-type]
+    np.testing.assert_array_equal(first.cross_section, second.cross_section)
+    np.testing.assert_array_equal(
+        first.stopping_radiative_restricted, second.stopping_radiative_restricted
+    )
 
 
 class TestScreeningConstants:

@@ -34,7 +34,7 @@ from pyradmc.transport.photon import photon_steps
 from tests.conftest import SEED
 
 EXPLICIT = PhysicsOptions(
-    bremsstrahlung="thin-target", pair="uniform-split", positron="moller-at-rest"
+    bremsstrahlung="bethe-heitler", pair="uniform-split", positron="moller-at-rest"
 )
 ENERGY_MEV = 10.0
 
@@ -113,7 +113,7 @@ class TestResolutionIsRecorded:
         assert len(records) == 1
         message = records[0].getMessage()
         assert records[0].levelno == logging.INFO
-        assert "bremsstrahlung=thin-target" in message
+        assert "bremsstrahlung=bethe-heitler" in message
         assert "photon primaries up to 10 MeV" in message
         assert "at or below the 30 MeV" in message
 
