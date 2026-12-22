@@ -214,7 +214,7 @@ def test_sample_beamlet_batch_geometry_and_spectrum() -> None:
     source = _source()
     n = 20_000
     batch = source.sample_beamlet_batch(SEED, 0, n, beamlet=1)
-    assert np.all(batch["particle_type"] == 1)  # photons
+    assert np.all(batch["particle_type"] == 0)  # kind unset: a photon in a Dij
     assert np.all(batch["weight"] == 1.0)
     assert batch["x"] == pytest.approx(FOCAL[0]) and batch["z"] == pytest.approx(FOCAL[2])
 

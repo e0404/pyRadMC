@@ -110,7 +110,13 @@ from pyradmc.data.interface import CrossSectionSource
 from pyradmc.geometry.collimation import MLC, BeamFrame, BeamLimitingStack, CompiledStack, JawPair
 from pyradmc.geometry.fan import fan_primary_aperture, select_by_cdf
 from pyradmc.geometry.head import _MuTables
-from pyradmc.geometry.source import BeamletSource, Primary, Source, SpectralBeamSource
+from pyradmc.geometry.source import (
+    UNSET_KIND_CODE,
+    BeamletSource,
+    Primary,
+    Source,
+    SpectralBeamSource,
+)
 from pyradmc.geometry.spectrum import Spectrum
 from pyradmc.rng import RNGState, uniform
 
@@ -927,7 +933,8 @@ class SegmentedFanSource(BeamletSource):
         dz = a[2] + du * ua[2] + dv * va[2] - f[2]
         inv_norm = 1.0 / np.sqrt(dx * dx + dy * dy + dz * dz)
         columns: dict[str, npt.NDArray[Any]] = {
-            "particle_type": np.ones(n, dtype=np.int32),
+            # _emit_aperture leaves the kind unset (the engine decides).
+            "particle_type": np.full(n, UNSET_KIND_CODE, dtype=np.int32),
             "energy": energy.astype(np.float32),
             "x": np.full(n, f[0], dtype=np.float32),
             "y": np.full(n, f[1], dtype=np.float32),
