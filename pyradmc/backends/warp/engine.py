@@ -1752,8 +1752,9 @@ class WarpEngine:
         exact :class:`~pyradmc.geometry.source.SpectralBeamSource` type (alone or
         behind a transmission mask) and the exact segmented plan from their uploaded
         tables. Any other source (a phase space, a beam *subclass*, a mixture, a
-        user :class:`~pyradmc.geometry.source.Source`, or a spectral source in an
-        electron run, whose generators emit photons only) is transported by
+        user :class:`~pyradmc.geometry.source.Source`, or, in an electron run, a
+        spectral source, whose generators emit photons only, or a source with a
+        ``warp_sampler`` that does not declare its ``particle_kinds``) is transported by
         host-sampling each chunk via ``sample_batch`` and seeding the photon and
         electron queues by the per-record kind: an explicit kind is transported as
         itself, an unset one (upload code 0) as ``primary_kind``; ``energy_emitted``
@@ -1944,7 +1945,11 @@ class WarpEngine:
             and not is_spectral_mask
             and not is_segment_plan
         )
-        if wraps and source.warp_sampler is not None:
+        # The sampler returns its own kind and cannot see primary_kind: an electron run
+        # uses it only for a source that declares its kinds. Otherwise emit leaves the
+        # kind unset, and the host route makes it primary_kind, as on the reference.
+        sampler_knows_kind = photon_run or getattr(source, "particle_kinds", None) is not None
+        if wraps and source.warp_sampler is not None and sampler_knows_kind:
             generator = kernels.make_generator_kernel(source.warp_sampler)
             emitted = counters.book("emitted")
         if is_device_ps:

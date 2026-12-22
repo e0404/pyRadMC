@@ -6151,7 +6151,10 @@ resolves 0 before it reads the codes (`resolve_unset_kinds`): a forward run to i
 `primary_kind`, a Dij and the head pre-solves, which have no `primary_kind`, to a
 photon. Warp resolves a run's kinds from `primary_kind` on every route, validates it on
 every route, and takes its photon-only generators (the exact spectral type, alone or
-behind a transmission mask, and the exact segmented plan) in photon runs only.
+behind a transmission mask, and the exact segmented plan) in photon runs only. A user
+source's `warp_sampler` returns its own kind and cannot see `primary_kind`, so an
+electron run uses it only if the source declares its `particle_kinds`; otherwise the
+run is host-sampled through `emit`.
 
 **Why.** The contract (`Source.particle_kinds`) is that an unset kind is the engine's
 `primary_kind`, and the reference engine, the oracle, honours it per primary. Warp

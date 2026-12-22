@@ -460,7 +460,8 @@ runs, Warp Dijs and the reference are bit-identical.
   so a user sampler that writes 1 still gets a photon; every built-in sampler writes
   0 where its `emit` leaves the kind unset. `primary_kind` is validated on every Warp
   route, and the photon-only spectral and segmented generators serve photon runs
-  only (an electron run of those exact types is host-sampled). Phase spaces, the
+  only (an electron run of those exact types is host-sampled, and so is one of a user
+  source with a `warp_sampler` that does not declare its `particle_kinds`). Phase spaces, the
   electron spot sources and other sources that set the kind are unchanged. Photon
   runs on the host route and Dijs are bit-identical on Warp CPU and CUDA, dose,
   sigma and energy books (docs/decisions.md, "An unset primary kind on Warp").

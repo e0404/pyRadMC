@@ -48,13 +48,17 @@ from tests.conftest import SEED, assert_chi2_consistent_batched
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
+from pyradmc.backends.warp.kernels import PHOTON  # noqa: E402
+from pyradmc.rng.warp_shim import WarpRNGState  # noqa: E402
+from pyradmc.rng.warp_shim import uniform as warp_uniform  # noqa: E402
+
 pytestmark = pytest.mark.warp
 
 DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)]
 
 SPACING = 0.25
 SHAPE = (12, 12, 16)  # 3 x 3 x 4 cm of water: a 6 MeV electron's range fits
-CENTRE = (1.5, 1.5)
+CENTRE_X, CENTRE_Y = CENTRE = (1.5, 1.5)
 
 
 def _grid() -> VoxelGrid:
@@ -331,3 +335,60 @@ def test_the_photon_only_generators_serve_photon_runs_only(
     monkeypatch.setattr(type(source), "sample_batch", spy)
     _warp(device).run(source, n_histories=64, n_batches=2, seed=SEED, primary_kind=primary_kind)
     assert bool(calls) == (primary_kind == "electron")
+
+
+@wp.func
+def _photon_sampler(history_index: int, state: WarpRNGState):
+    """``JitterSource.emit`` in-kernel. The kind is the sampler's own: a photon."""
+    x = CENTRE_X - 0.25 + 0.5 * warp_uniform(state)
+    return PHOTON, 6.0, x, CENTRE_Y, -0.1, 0.0, 0.0, 1.0, 1.0
+
+
+class InKernelJitter(JitterSource):
+    """``JitterSource`` with an in-kernel sampler that cannot see ``primary_kind``."""
+
+    warp_sampler = _photon_sampler
+
+
+class DeclaredInKernelJitter(InKernelJitter):
+    """The same source declaring its kind: ``primary_kind`` has no say."""
+
+    @property
+    def particle_kinds(self) -> frozenset[str]:
+        return frozenset({"photon"})
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("source_type", "primary_kind", "host_sampled"),
+    [
+        (InKernelJitter, "photon", False),
+        (InKernelJitter, "electron", True),
+        (DeclaredInKernelJitter, "electron", False),
+    ],
+)
+def test_a_user_sampler_serves_an_electron_run_only_if_the_source_declares_its_kinds(
+    device: str,
+    source_type: type[JitterSource],
+    primary_kind: str,
+    host_sampled: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``warp_sampler`` returns its own kind, so an undeclared source is host-sampled.
+
+    ``emit`` leaves the kind unset and the reference makes electrons of it. The sampler
+    would transport photons under physics resolved for electrons.
+    """
+    calls = []
+    original = source_type.sample_batch
+
+    def spy(self, seed: int, history_offset: int, n: int):
+        calls.append(n)
+        return original(self, seed, history_offset, n)
+
+    monkeypatch.setattr(source_type, "sample_batch", spy)
+    kwargs = dict(n_histories=2_000, n_batches=2, seed=SEED, primary_kind=primary_kind)
+    result = _warp(device).run(source_type(), **kwargs)
+    assert bool(calls) == host_sampled
+    if host_sampled:
+        _assert_bit_identical(result, _warp(device).run(JitterSource(), **kwargs))

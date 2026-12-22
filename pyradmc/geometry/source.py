@@ -164,6 +164,9 @@ class Source(ABC):
     #: Optional ``@wp.func`` for the advanced Warp route; ``None`` selects pre-sampling.
     #: Signature ``(history_index: int, state) -> (kind, energy, x, y, z, ux, uy, uz,
     #: weight)``. Left untyped because it is a Warp object the core never imports.
+    #: The sampler sets the kind itself and never sees ``primary_kind``, so a run with
+    #: ``primary_kind="electron"`` uses it only if the source declares
+    #: :attr:`particle_kinds`; otherwise that run is host-sampled through ``emit``.
     warp_sampler: ClassVar[Any] = None
 
     @property

@@ -928,7 +928,8 @@ These outlive the work that produced them. Each is a live constraint, not histor
   (`resolve_unset_kinds`). Written as 1 until then, it made every host-sampled
   source a photon beam on Warp under `primary_kind="electron"` (docs/decisions.md,
   "An unset primary kind on Warp"). A sampler writes 0 where its `emit` leaves the
-  kind unset; an in-kernel generator of a fixed kind serves only runs of that kind.
+  kind unset; an in-kernel generator of a fixed kind serves only runs of that kind, and
+  a user `warp_sampler` serves an electron run only if its source declares its kinds.
 - **Outside the transport grid there is no magnetic field.** The world beyond the grid
   is vacuum and field-free: a charged particle born outside flies straight to the entry
   face, and one that leaves does not come back. An `AirGap` transported as air
