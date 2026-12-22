@@ -149,7 +149,7 @@ class TestBatchRoute:
         assert np.all(batch["z"] == np.float32(CENTER[2]))
         assert np.all(np.abs(batch["x"] - CENTER[0]) <= WIDTHS[0] / 2 + 1e-6)
         assert np.all(batch["weight"] == 1.0)
-        assert np.all(batch["particle_type"] == 1)
+        assert np.all(batch["particle_type"] == 0)  # kind unset: primary_kind decides
 
 
 class TestBeamletVariant:

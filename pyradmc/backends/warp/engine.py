@@ -80,6 +80,7 @@ from pyradmc.geometry.source import (
     Source,
     SpectralBeamletSource,
     SpectralBeamSource,
+    resolve_unset_kinds,
 )
 from pyradmc.physics_options import (
     CLINICAL_PHYSICS,
@@ -129,7 +130,9 @@ _AIR_GAP_MODELS_WITH_DATA = ("analytic", "transport")
 _PRESOLVE_SAMPLING_SALT = 0x50524553
 
 # IAEA particle code (from a source's sample_batch columns) -> transport constant,
-# as a lookup indexed by the code (1/2/3); slot 0 is unused.
+# as a lookup indexed by the code (1/2/3). Slot 0 is the unset kind, which never
+# reaches it: every reader resolves code 0 first (resolve_unset_kinds), to the
+# run's primary_kind forward and to a photon in a Dij.
 _IAEA_TO_TRANSPORT = np.array([-1, PHOTON, ELECTRON, POSITRON], dtype=np.int32)
 
 
@@ -1285,7 +1288,8 @@ class _PresampledPlan:
         per = self._per_batch
         offset = (0 if self._correlated else beamlet * self._n_per) + batch * per
         cols = self._source.sample_beamlet_batch(self._seed, offset, per, beamlet)
-        pt = cols["particle_type"]
+        # A Dij has no primary_kind: an unset kind (code 0) is a photon.
+        pt = resolve_unset_kinds(cols["particle_type"], "photon")
         # A source positron brings 2 m_e c^2 of rest mass (see the run path).
         latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
         self.emitted[batch] = self.emitted.get(batch, 0.0) + float(
@@ -1737,16 +1741,24 @@ class WarpEngine:
         dose-to-water weights each deposit in-kernel by the stopping-power ratio
         from the flattened tables while the books stay physical; ``progress``: one
         tick per completed batch, the identical cadence to the reference engine —
-        see :mod:`pyradmc.progress`). A source with an in-kernel generator is
-        generated on-device: the built-in mono beams from analytic parameters (all
-        of one ``primary_kind``) and the exact
-        :class:`~pyradmc.geometry.source.SpectralBeamSource` type from its uploaded
-        spectrum tables (photons; ``primary_kind`` ignored). Any other source (a
-        phase space, a spectral *subclass*, or a user
-        :class:`~pyradmc.geometry.source.Source`) is transported by host-sampling
-        each chunk via ``sample_batch`` and seeding the photon and electron queues
-        by the per-record kind; ``primary_kind`` is then ignored and
-        ``energy_emitted`` is booked from the sampled records.
+        see :mod:`pyradmc.progress`). ``primary_kind`` (``"photon"`` or
+        ``"electron"``, validated on every route) is, as on the reference engine,
+        the kind of every primary whose ``Primary.kind`` the source leaves unset,
+        and the physics, the energy ceiling and the matching-voxel ``"auto"`` are
+        resolved from the kinds that gives
+        (:func:`~pyradmc.physics_options.run_primary_kinds`). A source with an
+        in-kernel generator is generated on-device: the built-in mono beams from
+        analytic parameters (all of one ``primary_kind``) and, in a photon run, the
+        exact :class:`~pyradmc.geometry.source.SpectralBeamSource` type (alone or
+        behind a transmission mask) and the exact segmented plan from their uploaded
+        tables. Any other source (a phase space, a beam *subclass*, a mixture, a
+        user :class:`~pyradmc.geometry.source.Source`, or, in an electron run, a
+        spectral source, whose generators emit photons only, or a source with a
+        ``warp_sampler`` that does not declare its ``particle_kinds``) is transported by
+        host-sampling each chunk via ``sample_batch`` and seeding the photon and
+        electron queues by the per-record kind: an explicit kind is transported as
+        itself, an unset one (upload code 0) as ``primary_kind``; ``energy_emitted``
+        is booked from the sampled records.
 
         ``concurrent_batches`` overlaps whole statistical batches on independent
         CUDA streams, with private queues, RNG slots, and fixed-point dose maps.
@@ -1803,26 +1815,36 @@ class WarpEngine:
             )
         from pyradmc.backends.warp.presolve import DevicePhaseSpace
 
+        # Validated on every route, as on the reference: it is the kind of every
+        # primary the source leaves unset, whichever route generates it.
+        if primary_kind not in ("photon", "electron"):
+            raise ValueError(f"unknown primary_kind {primary_kind!r}")
         # Exact type, not isinstance: a subclass may override emit/sample_batch, and
         # the built-in generator would silently bypass the override; a subclass keeps
         # the host pre-sampling route (test-pinned, for every built-in generator).
         in_kernel = type(source) in (PencilBeamSource, ParallelBeamSource)
         is_device_ps = isinstance(source, DevicePhaseSpace)
-        is_spectral = type(source) is SpectralBeamSource
+        # The spectral and segmented generators below emit photons only, while the
+        # sources' emit leaves the kind to primary_kind: an electron run of one of
+        # them takes the host route, where an unset kind becomes primary_kind.
+        photon_run = primary_kind == "photon"
+        is_spectral = photon_run and type(source) is SpectralBeamSource
         is_spectral_mask = (
-            type(source) is TransmissionMaskSource and type(source.inner) is SpectralBeamSource
+            photon_run
+            and type(source) is TransmissionMaskSource
+            and type(source.inner) is SpectralBeamSource
         )
         # A segmented plan: exact plan, segments and fan types (an override of any
         # of them, or of any segment's fan, keeps the host route).
-        is_segment_plan = type(source) is SegmentedPlanSource and _exact_segments(source.segments)
+        is_segment_plan = (
+            photon_run and type(source) is SegmentedPlanSource and _exact_segments(source.segments)
+        )
         if is_device_ps and source.device != self.device:
             raise ValueError(
                 f"the device pre-solve buffer is on {source.device!r} but this engine "
                 f"runs on {self.device!r}; pre-solve on the engine's device"
             )
         if in_kernel:
-            if primary_kind not in ("photon", "electron"):
-                raise ValueError(f"unknown primary_kind {primary_kind!r}")
             kind = PHOTON if primary_kind == "photon" else ELECTRON
 
         dose_to_water = 1 if validate_scoring_mode(scoring_mode, transport_electrons) else 0
@@ -1835,9 +1857,11 @@ class WarpEngine:
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
         check_matching_voxel_tolerance(matching_voxel_tolerance)
-        # ``primary_kind`` decides the kind only for the in-kernel mono beams; every
-        # other route takes it per record, where an unset kind is a photon.
-        kinds = run_primary_kinds(source, primary_kind if in_kernel else "photon")
+        # An unset Primary.kind is primary_kind on every route, as on the reference:
+        # the in-kernel mono beams generate it, the host route resolves upload code
+        # 0 to it (resolve_unset_kinds), and the photon-only generators are not
+        # taken for an electron run.
+        kinds = run_primary_kinds(source, primary_kind)
         resolved = resolve_physics(
             physics,
             max_energy_mev=source.max_energy,
@@ -1921,7 +1945,11 @@ class WarpEngine:
             and not is_spectral_mask
             and not is_segment_plan
         )
-        if wraps and source.warp_sampler is not None:
+        # The sampler returns its own kind and cannot see primary_kind: an electron run
+        # uses it only for a source that declares its kinds. Otherwise emit leaves the
+        # kind unset, and the host route makes it primary_kind, as on the reference.
+        sampler_knows_kind = photon_run or getattr(source, "particle_kinds", None) is not None
+        if wraps and source.warp_sampler is not None and sampler_knows_kind:
             generator = kernels.make_generator_kernel(source.warp_sampler)
             emitted = counters.book("emitted")
         if is_device_ps:
@@ -1994,6 +2022,7 @@ class WarpEngine:
                 chunk,
                 source=source,
                 kind=kind if in_kernel else None,
+                primary_kind=primary_kind,
                 in_kernel=in_kernel,
                 is_device_ps=is_device_ps,
                 is_spectral=is_spectral,
@@ -2275,6 +2304,7 @@ class WarpEngine:
                         dose_to_water,
                         device,
                         workspace=counters,
+                        primary_kind=primary_kind,
                         columns=ahead.take(history, n_chunk),
                         while_draining=(
                             (lambda o=next_offset, n=next_n: ahead.fetch(o, n))
@@ -4023,6 +4053,7 @@ class WarpEngine:
         *,
         source,
         kind,
+        primary_kind,
         in_kernel,
         is_device_ps,
         is_spectral,
@@ -4149,6 +4180,7 @@ class WarpEngine:
                     device,
                     res.stream,
                     res.workspace,
+                    primary_kind=primary_kind,
                 )
             history += n_chunk
             remaining -= n_chunk
@@ -4670,6 +4702,7 @@ class WarpEngine:
         device,
         stream=None,
         workspace=None,
+        primary_kind="photon",
         columns=None,
         while_draining=None,
     ) -> float:
@@ -4683,6 +4716,11 @@ class WarpEngine:
         deposited/escaped (so the emitted = deposited + escaped ledger closes, as on
         the reference backend).
 
+        ``primary_kind`` is the run's: a record whose kind the source left unset
+        (upload code 0) is transported as that kind, before anything reads the
+        codes (the queue split, the positron latent energy); an explicit code is
+        transported as itself.
+
         ``columns`` is this chunk's ``sample_batch`` output when the caller sampled
         it already (:class:`_HostAhead`); ``while_draining`` is passed to the drain.
         """
@@ -4693,7 +4731,7 @@ class WarpEngine:
         batch = (
             columns if columns is not None else source.sample_batch(seed, history_offset, n_chunk)
         )
-        pt = batch["particle_type"]
+        pt = resolve_unset_kinds(batch["particle_type"], primary_kind)
         hist = (history_offset + np.arange(n_chunk, dtype=np.int64)).astype(np.int32)
         transport_kind = _IAEA_TO_TRANSPORT[pt]
 
