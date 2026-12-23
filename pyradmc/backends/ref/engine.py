@@ -55,7 +55,10 @@ from pyradmc.scoring.dij import (
     BatchedBeamletScorer,
     DijAssembler,
     DijResult,
+    DijStorage,
     TruncationMode,
+    check_storage,
+    dij_voxel_mask,
     region_voxel_indices,
     resolve_truncation,
 )
@@ -516,6 +519,8 @@ class ReferenceEngine:
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
         region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DijResult:
         """Compute the beamlet-resolved dose influence matrix over the lattice.
 
@@ -625,6 +630,18 @@ class ReferenceEngine:
             :meth:`~pyradmc.scoring.dij.DijResult.region_dose` gives a plan's region
             mean or sum with its exact batch sigma in either sampling mode. ``None``
             (default) tallies nothing and costs nothing.
+        voxel_mask
+            Optional boolean mask on the scoring grid (a body contour, say): only voxels
+            inside it are stored. The result is the unmasked matrix with the other rows
+            removed, bit for bit, because the truncation threshold stays relative to the
+            whole column's maximum. It saves memory, not transport time. The energy books
+            and ``region_masks`` still cover the whole grid. Recorded in
+            ``DijResult.voxel_mask``.
+        storage
+            ``"full"`` (default) stores an entry in 24 bytes: int64 voxel index, float64
+            dose and sigma. ``"compact"`` takes 12: int32, float32 and float32, which
+            rounds each dose and sigma by at most 6e-8 of itself. Recorded in
+            ``DijResult.storage``.
         """
         check_launch_domain(self.cross_sections, source.max_energy)
         check_matching_voxel_tolerance(matching_voxel_tolerance)
@@ -672,6 +689,8 @@ class ReferenceEngine:
                 physics=physics,
                 truncation_mode=truncation_mode,
                 region_masks=region_masks,
+                voxel_mask=voxel_mask,
+                storage=storage,
             )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
@@ -679,6 +698,7 @@ class ReferenceEngine:
         per_batch = n_histories_per_beamlet // n_batches
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
         regions = region_voxel_indices(region_masks, scoring.shape)
+        check_storage(storage)
         scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets, regions)
         # Built before transport so a bad truncation argument fails before the run.
         assembler = DijAssembler(
@@ -690,6 +710,8 @@ class ReferenceEngine:
             correlated=correlated,
             scoring_mode=scoring_mode,
             truncation_mode=truncation_mode,
+            voxel_mask=dij_voxel_mask(voxel_mask, scoring.shape),
+            storage=storage,
             seed=seed,
             provenance=self._provenance(
                 seed,

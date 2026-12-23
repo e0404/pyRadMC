@@ -34,6 +34,13 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **`run_dij(voxel_mask=..., storage="compact")` on both engines, and on
+  `run_dij_device`, for a smaller matrix.** `voxel_mask` stores only the voxels inside a
+  boolean mask, bit-identical to those rows of the full matrix; `storage="compact"` stores
+  12 bytes an entry instead of 24 (int32 index, float32 dose and sigma). Together they
+  shrink the matrix 3.3 to 4 times on a thorax CT at no cost in run time. Both are recorded
+  on the result. Off by default; default output is bit-identical.
+
 - **A rule to keep a hinge chord uncut at a voxel face into a matching voxel
   (maintainer decisions 2026-12-18 and 2026-12-19; on by default for clinical
   electron runs since 2026-12-21, see `Changed`).** The random

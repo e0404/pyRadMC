@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyradmc.scoring.dij import DijResult, RegionTally, TruncationMode
+from pyradmc.scoring.dij import DijResult, DijStorage, RegionTally, TruncationMode
 
 if TYPE_CHECKING:
+    import numpy.typing as npt
     import warp as wp
 
     from pyradmc.backends.results import RunProvenance
@@ -40,7 +41,8 @@ class DeviceDijResult:
     error, the same correlated-sampling caveat on combining sigmas across columns),
     except that ``indptr`` (``wp.int64``, ``n_beamlets + 1``), ``indices``
     (``wp.int64``), ``dose`` and ``sigma`` (``wp.float64``) are Warp arrays on
-    :attr:`device`. The engine synchronizes the device before returning, so the
+    :attr:`device` (``wp.int32`` and ``wp.float32`` under ``storage="compact"``).
+    The engine synchronizes the device before returning, so the
     arrays are complete on any stream.
 
     The arrays are the engine's output buffers, handed over: the engine keeps no
@@ -71,6 +73,10 @@ class DeviceDijResult:
     region_tallies: dict[str, RegionTally] | None = None
     """As :attr:`pyradmc.scoring.dij.DijResult.region_tallies`: host arrays (they are
     ``n_beamlets * n_batches`` floats a region, read back per group)."""
+    voxel_mask: npt.NDArray[np.bool_] | None = None
+    """As :attr:`pyradmc.scoring.dij.DijResult.voxel_mask` (a host array)."""
+    storage: DijStorage = "full"
+    """As :attr:`pyradmc.scoring.dij.DijResult.storage`."""
 
     @property
     def n_voxels(self) -> int:
@@ -109,4 +115,6 @@ class DeviceDijResult:
             provenance=self.provenance,
             truncation_mode=self.truncation_mode,
             region_tallies=self.region_tallies,
+            voxel_mask=self.voxel_mask,
+            storage=self.storage,
         )

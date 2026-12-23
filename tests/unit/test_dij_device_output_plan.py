@@ -141,3 +141,23 @@ def test_empty_columns_project_nothing() -> None:
     plan = _plan(free=1_000, group=1)
     plan.admit(1, nnz=0)
     assert plan.next_group() == 1
+
+
+def test_compact_entries_are_booked_at_their_own_size() -> None:
+    """12 bytes kept, 16 more while a group's block is converted, 16 to concatenate."""
+    room = 10 * DENSE + 28 * 1000
+    for short, fits in ((0, True), (200, False)):
+        plan = _DeviceOutputPlan(
+            device="cuda:0",
+            free=_free_for_room(room - short, 10),
+            dense_per_beamlet=DENSE,
+            group=10,
+            n_beamlets=20,
+            shrinkable=False,
+            storage="compact",
+        )
+        if fits:
+            plan.admit(10, nnz=1000)
+        else:
+            with pytest.raises(MemoryError, match="12 bytes"):
+                plan.admit(10, nnz=1000)

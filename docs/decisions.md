@@ -6492,3 +6492,49 @@ tables, so `run_dij` now holds the matrix once.
 **Tried and dropped.** A correlated Dij asks every spot for the same histories, so the spot
 source can draw them once. It is bit-inert, but `run_dij_device` took 12.05 s without and
 12.10 s with it at 50 MeV: the sampling already runs while the device transports. Not kept.
+
+## Smaller Dij matrices: voxel mask and compact storage, 2026-12-24
+
+**Question.** Dij matrices are large at the 1e-4 threshold. What fills them, and can the
+sampling, the cutoffs or the storage make them smaller?
+
+**Setup.** The synthetic thorax CT of the perf tier (128 x 64 x 80 voxels of 3 mm, 27 % in the
+body), 49 beamlets at 5 mm pitch, EPICS data, RTX A6000. Histories per beamlet for about 2 %
+column sigma: 4.5e4 at 200 MeV, 6.3e4 at 100 MeV, 8e5 at 6 MV. Untruncated columns, rules
+applied afterwards. Dose changes are region sums relative to the untruncated matrix.
+
+**What fills a column** at 1e-4:
+
+| | Entries | Outside the body | Below 1e-3 of the maximum |
+|---|---|---|---|
+| 200 MeV | 76k | 51 % | 58k, median sigma/dose 0.5 to 1.0 |
+| 100 MeV | 99k | 53 % | 71k, 0.4 to 0.8 |
+| 6 MV | 108k | 40 % | 97k, 0.7 to 1.0 |
+
+**A higher hard threshold is not the way.** At 3e-4 the entries halve, and the region at 1 to
+10 % of the maximum loses 2.4 / 1.9 / 9.5 % of its dose (200 MeV / 100 MeV / 6 MV). At 1e-3 it
+loses 11 / 11 / 45 %. The default stays 1e-4.
+
+**Neither are the transport cutoffs.** ECUT at 0.5 and 1.0 MeV and PCUT at 0.1 and 0.2 MeV,
+100 spots at 200 and 50 MeV, three interleaved runs in one process: times scattered between
+0.83 and 1.14 of the default's with no consistent gain, and region doses in lung, soft tissue
+and bone moved by up to 0.4 %. They do not shrink the matrix by design. The defaults stay.
+
+**Decision (maintainer, 2026-12-24).** Two options, both off by default:
+
+- `voxel_mask`: store only the voxels asked for. The threshold stays relative to the whole
+  column's maximum and the stochastic draw is keyed on the voxel, so a masked matrix is the
+  unmasked one with rows removed, bit for bit. The energy books and region tallies still
+  cover the whole grid.
+- `storage="compact"`: int32 index, float32 dose and sigma. `variance_csc` squares in
+  float64, because a variance in Gy^2 can underflow float32.
+
+| MB per beamlet | default | mask | compact | both | both, stochastic 1e-3 |
+|---|---|---|---|---|---|
+| 200 MeV | 1.83 | 0.88 | 0.92 | 0.44 | 0.25 |
+| 6 MV | 2.60 | 1.55 | 1.30 | 0.78 | 0.33 |
+
+Run times agree within 5 % for all of them on both routes. The stochastic column is unbiased,
+but its roulette adds a median 3 % noise per voxel in the 1 to 10 % region at 200 MeV and 12 %
+at 6 MV, so it stays a separate choice. On the device a compact block is converted after
+compaction, one field at a time, and peaks at 28 bytes an entry; `run_dij_device` books that.

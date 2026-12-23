@@ -30,7 +30,7 @@ import math
 import warnings
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -53,9 +53,12 @@ __all__ = [
     "BeamletDoseBlock",
     "DijAssembler",
     "DijResult",
+    "DijStorage",
     "RegionTally",
     "TruncationMode",
+    "check_storage",
     "check_truncation",
+    "dij_voxel_mask",
     "region_voxel_indices",
     "resolve_truncation",
 ]
@@ -64,6 +67,40 @@ TruncationMode: TypeAlias = Literal["hard", "stochastic"]
 """How sub-threshold Dij entries are treated; see :class:`DijAssembler`."""
 
 _TRUNCATION_MODES: tuple[str, ...] = ("hard", "stochastic")
+
+DijStorage: TypeAlias = Literal["full", "compact"]
+"""Number formats of a stored Dij entry; see :data:`STORAGE_DTYPES`."""
+
+STORAGE_DTYPES: dict[str, tuple[np.dtype[Any], np.dtype[Any]]] = {
+    "full": (np.dtype(np.int64), np.dtype(np.float64)),
+    "compact": (np.dtype(np.int32), np.dtype(np.float32)),
+}
+"""``(index, dose and sigma)`` types by storage: 24 and 12 bytes an entry."""
+
+
+def check_storage(storage: str) -> None:
+    """Refuse an unknown ``storage``; engines call it before transport."""
+    if storage not in STORAGE_DTYPES:
+        raise ValueError(f"unknown storage {storage!r}; expected one of {tuple(STORAGE_DTYPES)}")
+
+
+def dij_voxel_mask(
+    mask: npt.ArrayLike | None, shape: tuple[int, int, int]
+) -> npt.NDArray[np.bool_] | None:
+    """Validate ``run_dij``'s ``voxel_mask`` and return a copy of it, or ``None``.
+
+    Engines call this before transport, so a bad mask fails before the run.
+    """
+    if mask is None:
+        return None
+    m = np.asarray(mask)
+    if m.dtype != np.bool_:
+        raise TypeError(f"voxel_mask must be boolean, got {m.dtype}")
+    if m.shape != tuple(shape):
+        raise ValueError(f"voxel_mask shape {m.shape} != scoring grid {shape}")
+    if not m.any():
+        raise ValueError("voxel_mask selects no voxels")
+    return np.array(m)
 
 
 def check_truncation(truncation: float, truncation_mode: str) -> None:
@@ -465,6 +502,11 @@ class DijResult:
     given ``region_masks`` (:class:`RegionTally`); ``None`` otherwise. The exact
     route to a plan's region uncertainty in either sampling mode:
     :meth:`region_dose`."""
+    voxel_mask: npt.NDArray[np.bool_] | None = None
+    """The ``grid_shape`` mask ``run_dij`` was given, or ``None``. Voxels outside it
+    are not stored: their rows are empty whatever dose they received."""
+    storage: DijStorage = "full"
+    """Number formats of ``indices``, ``dose`` and ``sigma`` (:data:`STORAGE_DTYPES`)."""
 
     @property
     def n_voxels(self) -> int:
@@ -623,7 +665,9 @@ class DijResult:
                 UserWarning,
                 stacklevel=2,
             )
-        return self._csc(self.sigma**2, self._unit_factor(unit) ** 2)
+        # float64 whatever the storage: a variance in Gy^2 can underflow float32.
+        sigma = self.sigma.astype(np.float64, copy=False)
+        return self._csc(sigma**2, self._unit_factor(unit) ** 2)
 
     @staticmethod
     def _unit_factor(unit: str) -> float:
@@ -702,6 +746,11 @@ class DijAssembler:
     region_tallies: dict[str, RegionTally] | None = None
     """Passed straight through to the assembled :class:`DijResult`: tallies are
     scored before truncation, so the assembler never touches them."""
+    voxel_mask: npt.NDArray[np.bool_] | None = None
+    """Voxels to store (:func:`dij_voxel_mask`), ``None`` for all. Applied by
+    :meth:`add_block`, after the column maximum is taken."""
+    storage: DijStorage = "full"
+    """Number formats of the stored entries (:data:`STORAGE_DTYPES`)."""
     _next_beamlet: int = 0
     _indices: list[np.ndarray] = field(default_factory=list)
     _dose: list[np.ndarray] = field(default_factory=list)
@@ -713,6 +762,21 @@ class DijAssembler:
         check_truncation(self.truncation, self.truncation_mode)
         if self.truncation_mode == "stochastic" and self.seed is None:
             raise ValueError("truncation_mode='stochastic' needs the run seed (seed=...)")
+        check_storage(self.storage)
+        n_voxels = math.prod(self.grid_shape)
+        if self.storage == "compact" and n_voxels > np.iinfo(np.int32).max:
+            raise ValueError(f"{n_voxels} voxels exceed the int32 index of storage='compact'")
+
+    def _append(self, idx: np.ndarray, dose: np.ndarray, sigma: np.ndarray) -> None:
+        """Store one column's kept entries, less those outside the mask."""
+        if self.voxel_mask is not None:
+            inside = self.voxel_mask.ravel()[idx]
+            idx, dose, sigma = idx[inside], dose[inside], sigma[inside]
+        index_type, value_type = STORAGE_DTYPES[self.storage]
+        self._indices.append(idx.astype(index_type))
+        self._dose.append(dose.astype(value_type, copy=False))
+        self._sigma.append(sigma.astype(value_type, copy=False))
+        self._counts.append(int(idx.size))
 
     def add_block(self, start: int, dose: np.ndarray, sigma: np.ndarray) -> None:
         """Truncate and append a dense block whose first beamlet is column ``start``."""
@@ -728,10 +792,7 @@ class DijAssembler:
             keep = row_dose >= self.truncation * col_max
             keep &= row_dose > 0.0
             idx = np.flatnonzero(keep)
-            self._indices.append(idx.astype(np.int64))
-            self._dose.append(row_dose[idx])
-            self._sigma.append(row_sigma[idx])
-            self._counts.append(int(idx.size))
+            self._append(idx, row_dose[idx], row_sigma[idx])
         self._next_beamlet += dose.shape[0]
 
     def _add_block_stochastic(self, start: int, dose: np.ndarray, sigma: np.ndarray) -> None:
@@ -750,10 +811,7 @@ class DijAssembler:
             )
             value, stored = _roulette_row(row_dose, row_sigma, threshold, u)
             idx = np.flatnonzero(value > 0.0)
-            self._indices.append(idx.astype(np.int64))
-            self._dose.append(value[idx])
-            self._sigma.append(stored[idx])
-            self._counts.append(int(idx.size))
+            self._append(idx, value[idx], stored[idx])
         self._next_beamlet += dose.shape[0]
 
     def add_sparse_block(
@@ -773,7 +831,7 @@ class DijAssembler:
         result :meth:`add_block` would build from the dense dose maps, without the
         dense readback. ``counts`` sums to the block's entry total; the caller is
         responsible for having applied :attr:`truncation` under
-        :attr:`truncation_mode`.
+        :attr:`truncation_mode`, and :attr:`voxel_mask`.
 
         The arrays are kept, not copied, and a matrix of one block is returned as
         they are: hand over arrays that nothing else writes to.
@@ -783,9 +841,10 @@ class DijAssembler:
         counts = np.asarray(counts, dtype=np.int64)
         if int(counts.sum()) != int(indices.size):
             raise ValueError("counts do not sum to the number of sparse entries")
-        self._indices.append(np.asarray(indices, dtype=np.int64))
-        self._dose.append(np.asarray(dose, dtype=np.float64))
-        self._sigma.append(np.asarray(sigma, dtype=np.float64))
+        index_type, value_type = STORAGE_DTYPES[self.storage]
+        self._indices.append(np.asarray(indices, dtype=index_type))
+        self._dose.append(np.asarray(dose, dtype=value_type))
+        self._sigma.append(np.asarray(sigma, dtype=value_type))
         self._counts.extend(int(c) for c in counts)
         self._next_beamlet += int(counts.size)
 
@@ -806,6 +865,7 @@ class DijAssembler:
             raise RuntimeError(f"assembled {self._next_beamlet}/{self.n_beamlets} beamlet columns")
         indptr = np.zeros(self.n_beamlets + 1, dtype=np.int64)
         np.cumsum(self._counts, out=indptr[1:])
+        index_type, value_type = STORAGE_DTYPES[self.storage]
         return DijResult(
             grid_shape=self.grid_shape,
             n_beamlets=self.n_beamlets,
@@ -813,9 +873,9 @@ class DijAssembler:
             n_batches=self.n_batches,
             truncation=self.truncation,
             indptr=indptr,
-            indices=_join_blocks(self._indices, np.dtype(np.int64)),
-            dose=_join_blocks(self._dose, np.dtype(np.float64)),
-            sigma=_join_blocks(self._sigma, np.dtype(np.float64)),
+            indices=_join_blocks(self._indices, index_type),
+            dose=_join_blocks(self._dose, value_type),
+            sigma=_join_blocks(self._sigma, value_type),
             energy_emitted=energy_emitted,
             energy_deposited=energy_deposited,
             energy_escaped=energy_escaped,
@@ -825,4 +885,6 @@ class DijAssembler:
             provenance=self.provenance,
             truncation_mode=self.truncation_mode,
             region_tallies=self.region_tallies,
+            voxel_mask=self.voxel_mask,
+            storage=self.storage,
         )

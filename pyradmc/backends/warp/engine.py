@@ -55,7 +55,7 @@ from pyradmc import (
 )
 from pyradmc.backends.extension import covering_engine
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.backends.warp import kernels, sparsify
+from pyradmc.backends.warp import dij_output, kernels, sparsify
 from pyradmc.backends.warp.dij import DeviceDijResult
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
 from pyradmc.data.interface import CrossSectionSource
@@ -97,9 +97,12 @@ from pyradmc.scoring.dij import (
     DIJ_ROULETTE_SALT,
     DijAssembler,
     DijResult,
+    DijStorage,
     RegionTally,
     TruncationMode,
+    check_storage,
     check_truncation,
+    dij_voxel_mask,
     region_voxel_indices,
     resolve_truncation,
 )
@@ -476,6 +479,13 @@ def _auto_group_size(
 _DIJ_ENTRY_BYTES = 24
 """Device bytes per stored Dij entry: int64 row index, float64 dose, float64 sigma."""
 
+_COMPACT_ENTRY_BYTES = 12
+"""The same under ``storage="compact"``: int32 row index, float32 dose, float32 sigma."""
+
+_COMPACT_CONVERSION_BYTES = 16
+"""Extra bytes per entry of the block being converted: compacted at 24 bytes, its first
+field is converted beside it, so a block peaks at 28 before it is down to 12."""
+
 _DEVICE_OUTPUT_FRACTION = 0.9
 """Fraction of the memory free at the start of a device-resident Dij's group loop
 that :class:`_DeviceOutputPlan` may fill; the rest absorbs the per-group transients
@@ -494,7 +504,8 @@ class _DeviceOutputPlan:
     entries the run needs ``dense + 24 * nnz`` while the blocks accumulate and
     ``32 * nnz`` for the concatenation, which builds the matrix one 8-byte field at
     a time and frees each block's field once copied (a single block is handed over
-    without one).
+    without one). Under ``storage="compact"`` those are 12 and 16 bytes an entry, plus
+    :data:`_COMPACT_CONVERSION_BYTES` for the block being converted.
 
     After each group, :meth:`admit` books its block before it is allocated (exact:
     the entry count is known), and :meth:`next_group` projects the matrix from the
@@ -514,7 +525,12 @@ class _DeviceOutputPlan:
         group: int,
         n_beamlets: int,
         shrinkable: bool,
+        storage: DijStorage = "full",
     ) -> None:
+        compact = storage == "compact"
+        self.entry = _COMPACT_ENTRY_BYTES if compact else _DIJ_ENTRY_BYTES
+        self.concat_entry = self.entry + (4 if compact else 8)  # the matrix and one field
+        self.conversion = _COMPACT_CONVERSION_BYTES if compact else 0
         self.device = device
         self.free = free
         self.dense_per_beamlet = dense_per_beamlet
@@ -529,7 +545,8 @@ class _DeviceOutputPlan:
 
     def admit(self, group: int, nnz: int) -> None:
         """Book a finished group's block of ``nnz`` entries, or raise if it cannot fit."""
-        need = self.dense_per_beamlet * self.group + _DIJ_ENTRY_BYTES * (self.nnz + nnz)
+        need = self.dense_per_beamlet * self.group + self.entry * (self.nnz + nnz)
+        need += self.conversion * nnz
         if need > self.room:
             done = self.columns + group
             projected = self._project(self.nnz + nnz, done)
@@ -544,12 +561,15 @@ class _DeviceOutputPlan:
         if remaining == 0 and self.blocks == 1:
             return self.group  # handed over whole, and already admitted
         projected = self._project(self.nnz, self.columns)
-        concat = (_DIJ_ENTRY_BYTES + 8) * projected
+        concat = self.concat_entry * projected
         if concat > self.room:
             raise self._error(projected, concat, self.columns, fit=None)
         if remaining == 0:
             return self.group
-        fit = (self.room - _DIJ_ENTRY_BYTES * projected) // self.dense_per_beamlet
+        per_beamlet = self.dense_per_beamlet
+        if self.conversion:
+            per_beamlet += self.conversion * -(-self.nnz // max(self.columns, 1))
+        fit = (self.room - self.entry * projected) // per_beamlet
         if fit >= self.group:
             return self.group
         if fit >= 1 and self.shrinkable:
@@ -558,12 +578,12 @@ class _DeviceOutputPlan:
                 "projected %.3g GB matrix on %s",
                 self.group,
                 fit,
-                _DIJ_ENTRY_BYTES * projected / 1e9,
+                self.entry * projected / 1e9,
                 self.device,
             )
             self.group = fit
             return fit
-        need = self.dense_per_beamlet * self.group + _DIJ_ENTRY_BYTES * projected
+        need = per_beamlet * self.group + self.entry * projected
         raise self._error(projected, need, self.columns, fit=fit if fit >= 1 else None)
 
     def _project(self, nnz: int, columns: int) -> int:
@@ -572,7 +592,7 @@ class _DeviceOutputPlan:
         return nnz + -(-nnz * rest // max(columns, 1))
 
     def _error(self, projected: int, need: int, columns: int, fit: int | None) -> MemoryError:
-        per_call = self.room * self.n_beamlets // max((_DIJ_ENTRY_BYTES + 8) * projected, 1)
+        per_call = self.room * self.n_beamlets // max(self.concat_entry * projected, 1)
         remaining = self.n_beamlets - columns
         stopped = (
             f" Stopped before transporting the remaining {remaining} beamlets." if remaining else ""
@@ -585,8 +605,8 @@ class _DeviceOutputPlan:
         return MemoryError(
             f"run_dij_device cannot keep this Dij on {self.device}: after {columns} of "
             f"{self.n_beamlets} beamlets it is projected at "
-            f"{_gb(_DIJ_ENTRY_BYTES * projected)} GB ({projected} entries of "
-            f"{_DIJ_ENTRY_BYTES} bytes), and holding and concatenating it on the device "
+            f"{_gb(self.entry * projected)} GB ({projected} entries of "
+            f"{self.entry} bytes), and holding and concatenating it on the device "
             f"needs {_gb(need)} GB; it may use {_gb(self.room)} GB "
             f"({_DEVICE_OUTPUT_FRACTION:.0%} of the {self.free / 1e9:.2f} GB free once the "
             f"transport state was allocated, plus the {_gb(self.dense)} GB of dense group "
@@ -629,6 +649,15 @@ def _dij_dense_maps(workspaces: list, lanes: int, max_group: int, n_voxels: int,
     col_max = wp.zeros(max_group, dtype=wp.float64, device=device)
     chunk_counts = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
     return lane_resources, s1, s2, n_chunks, voxel_chunk, col_max, chunk_counts
+
+
+def _converted(src, kernel, dtype):
+    """Return ``src`` converted elementwise by ``kernel`` into a new ``dtype`` array."""
+    n = int(src.shape[0])
+    out = wp.empty(n, dtype=dtype, device=src.device)
+    if n:
+        wp.launch(kernel, dim=n, inputs=[src, out], device=src.device)
+    return out
 
 
 def _concatenate_field(blocks: list[list], field: int, nnz: int, dtype, device: str):
@@ -757,6 +786,7 @@ class _DijRun:
     energy_escaped: float
     energy_unscored: float
     region_tallies: dict[str, RegionTally] | None = None
+    voxel_mask: np.ndarray | None = None
 
 
 @dataclass
@@ -2459,6 +2489,8 @@ class WarpEngine:
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
         region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DijResult:
         """Compute the Dij over the lattice; same contract as the reference engine.
 
@@ -2598,6 +2630,18 @@ class WarpEngine:
             :meth:`~pyradmc.scoring.dij.DijResult.region_dose` turns it into a plan's
             region mean or sum with its exact batch sigma. ``None`` (default) launches
             nothing extra.
+        voxel_mask
+            Optional boolean mask on the scoring grid (a body contour, say): only voxels
+            inside it are stored. The result is the unmasked matrix with the other rows
+            removed, bit for bit, because the truncation threshold stays relative to the
+            whole column's maximum. It saves memory, not transport time. The energy books
+            and ``region_masks`` still cover the whole grid. Recorded in
+            ``DijResult.voxel_mask``.
+        storage
+            ``"full"`` (default) stores an entry in 24 bytes: int64 voxel index, float64
+            dose and sigma. ``"compact"`` takes 12: int32, float32 and float32, which
+            rounds each dose and sigma by at most 6e-8 of itself. Recorded in
+            ``DijResult.storage``.
 
         See Also
         --------
@@ -2629,6 +2673,8 @@ class WarpEngine:
             device_blocks=False,
             truncation_mode=truncation_mode,
             region_masks=region_masks,
+            voxel_mask=voxel_mask,
+            storage=storage,
         )
         assembler = DijAssembler(
             grid_shape=run.grid_shape,
@@ -2642,6 +2688,8 @@ class WarpEngine:
             truncation_mode=truncation_mode,
             seed=seed,
             region_tallies=run.region_tallies,
+            voxel_mask=run.voxel_mask,
+            storage=storage,
         )
         # The assembler takes blocks in ascending, gap-free beamlet order; shards
         # finish in whatever order the devices happen to, so feed it from the merged
@@ -2680,6 +2728,8 @@ class WarpEngine:
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
         region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DeviceDijResult:
         """Compute the Dij exactly as :meth:`run_dij` does, and leave it on the device.
 
@@ -2720,7 +2770,8 @@ class WarpEngine:
         -------
         DeviceDijResult
             ``indptr`` (``wp.int64``), ``indices`` (``wp.int64``), ``dose`` and
-            ``sigma`` (``wp.float64``) on the computing device, plus the metadata,
+            ``sigma`` (``wp.float64``; ``wp.int32`` and ``wp.float32`` under
+            ``storage="compact"``) on the computing device, plus the metadata,
             energy books and provenance a :class:`~pyradmc.scoring.dij.DijResult`
             carries.
 
@@ -2729,9 +2780,9 @@ class WarpEngine:
         MemoryError
             When the matrix cannot be held on the device. Unlike :meth:`run_dij`,
             which reads each group's block back, this method keeps the whole matrix
-            on the device: 24 bytes an entry (int64 index, float64 dose and sigma)
-            beside the dense group maps while the groups accumulate, and 32 bytes an
-            entry while they are concatenated. After each group it books that output
+            on the device: 24 bytes an entry (int64 index, float64 dose and sigma;
+            12 under ``storage="compact"``) beside the dense group maps while the groups
+            accumulate, and 32 (16) bytes an entry while they are concatenated. After each group it books that output
             against the memory free once the transport state was allocated,
             projecting the matrix from the entries per column so far. If the dense
             maps no longer fit beside it, an auto-sized ``beamlet_group_size``
@@ -2777,6 +2828,8 @@ class WarpEngine:
             device_blocks=True,
             truncation_mode=truncation_mode,
             region_masks=region_masks,
+            voxel_mask=voxel_mask,
+            storage=storage,
         )
         device = run.devices[0]
         n_beamlets = source.n_beamlets
@@ -2797,7 +2850,11 @@ class WarpEngine:
             fields = [list(run.blocks.pop(gs)[1:]) for gs in run.group_starts]
             indices, dose, sigma = (
                 _concatenate_field(fields, i, nnz, dtype, device)
-                for i, dtype in enumerate((wp.int64, wp.float64, wp.float64))
+                for i, dtype in enumerate(
+                    (wp.int32, wp.float32, wp.float32)
+                    if storage == "compact"
+                    else (wp.int64, wp.float64, wp.float64)
+                )
             )
         indptr = wp.array(indptr_host, dtype=wp.int64, device=device)
         wp.synchronize_device(device)
@@ -2821,6 +2878,8 @@ class WarpEngine:
             provenance=run.provenance,
             truncation_mode=truncation_mode,
             region_tallies=run.region_tallies,
+            voxel_mask=run.voxel_mask,
+            storage=storage,
         )
 
     def _compute_dij(
@@ -2849,6 +2908,8 @@ class WarpEngine:
         device_blocks: bool,
         truncation_mode: TruncationMode = "hard",
         region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> _DijRun:
         """Validate, schedule and run every beamlet group; merge shards and books.
 
@@ -2860,6 +2921,7 @@ class WarpEngine:
         # The host assembler's own check, made before any transport so the device
         # path (which has no assembler) refuses a bad argument equally early.
         check_truncation(truncation, truncation_mode)
+        check_storage(storage)
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -2921,6 +2983,8 @@ class WarpEngine:
                 device_blocks=device_blocks,
                 truncation_mode=truncation_mode,
                 region_masks=region_masks,
+                voxel_mask=voxel_mask,
+                storage=storage,
             )
         if kinds != frozenset({"photon"}) and source.warp_beamlet_sampler is not None:
             # The in-kernel sampler's signature returns no kind; it would start
@@ -2937,6 +3001,7 @@ class WarpEngine:
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
         regions = region_voxel_indices(region_masks, scoring.shape)
+        stored_voxels = dij_voxel_mask(voxel_mask, scoring.shape)
 
         device_list = [self.device] if devices is None else list(dict.fromkeys(devices))
         if not device_list:
@@ -3060,6 +3125,8 @@ class WarpEngine:
             truncation_mode=truncation_mode,
             group_size_auto=group_size_auto,
             regions=regions,
+            stored_voxels=stored_voxels,
+            storage=storage,
         )
         # Kernel modules are loaded up front whenever any host thread beyond this
         # one will launch (device workers or batch lanes): warp's module loading is
@@ -3091,6 +3158,8 @@ class WarpEngine:
                     from pyradmc.backends.warp import region_tally
 
                     wp.load_module(region_tally, device=d)
+                if stored_voxels is not None or storage == "compact":
+                    wp.load_module(dij_output, device=d)
                 for model_kernel in model_kernels:
                     wp.load_module(model_kernel.module, device=d)
             if type(source) is SegmentedFanSource:
@@ -3148,6 +3217,7 @@ class WarpEngine:
             energy_escaped=escaped_quanta * ENERGY_QUANTUM_MEV,
             energy_unscored=unscored_quanta * ENERGY_QUANTUM_MEV,
             region_tallies=region_tallies,
+            voxel_mask=stored_voxels,
         )
 
     def _run_dij_shard(
@@ -3180,6 +3250,8 @@ class WarpEngine:
         truncation_mode: TruncationMode = "hard",
         group_size_auto: bool = False,
         regions: dict[str, np.ndarray] | None = None,
+        stored_voxels: np.ndarray | None = None,
+        storage: DijStorage = "full",
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -3353,7 +3425,14 @@ class WarpEngine:
                     group=max_group,
                     n_beamlets=n_beamlets,
                     shrinkable=group_size_auto,
+                    storage=storage,
                 )
+
+        mask_dev = None
+        if stored_voxels is not None:
+            mask_dev = wp.array(
+                stored_voxels.ravel().astype(np.uint8), dtype=wp.uint8, device=device
+            )
 
         while (pulled := next_group(beamlet_group_size)) is not None:
             group_start, group = pulled
@@ -3481,6 +3560,15 @@ class WarpEngine:
                 inputs=[mean_dev, n_voxels, col_max_dev],
                 device=device,
             )
+            if mask_dev is not None:
+                # After the maximum, so the threshold is the unmasked column's; a zero
+                # entry is dropped by both modes' keep test.
+                wp.launch(
+                    dij_output.clear_unmasked,
+                    dim=group * n_voxels,
+                    inputs=[mean_dev, n_voxels, mask_dev],
+                    device=device,
+                )
             if stochastic:
                 # Russian roulette on the tail (sparsify module): the same tiling and
                 # threshold, the roulette's uniform keyed on the *global* column
@@ -3571,6 +3659,12 @@ class WarpEngine:
                     ],
                     device=device,
                 )
+            if storage == "compact":
+                # One field at a time, each released once converted (rebinding drops
+                # the wide array), so a block peaks at 28 bytes an entry.
+                out_indices = _converted(out_indices, dij_output.to_int32, wp.int32)
+                out_dose = _converted(out_dose, dij_output.to_float32, wp.float32)
+                out_sigma = _converted(out_sigma, dij_output.to_float32, wp.float32)
             if device_blocks:
                 # run_dij_device: the compaction buffers are fresh per group, so they
                 # are the block itself — handed over without a readback or a copy.

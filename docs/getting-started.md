@@ -306,6 +306,35 @@ reference engine computes on the host and has no device to leave a result on.
 `examples/device_dij_demo.py` forms a plan dose `D w` from the device arrays with a
 ten-line Warp kernel and shows the host time the route saves.
 
+### A smaller matrix
+
+Two options shrink what is stored without moving the dose where it matters. Both engines
+take them, `run_dij_device` too, and neither costs run time:
+
+```python
+dij = engine.run_dij(source, n_histories_per_beamlet=50_000, n_batches=10,
+                     seed=20260726, voxel_mask=body_mask, storage="compact")
+```
+
+- **`voxel_mask`** is a boolean array on the scoring grid, such as the body contour. Only
+  voxels inside it are stored. Those entries are the ones the unmasked matrix has, bit for
+  bit; voxels outside have empty rows, whatever dose they received. On a CT a large part of
+  the entries lies in the air around the patient.
+- **`storage="compact"`** stores an entry in 12 bytes instead of 24: int32 voxel index,
+  float32 dose and sigma. That rounds each value by at most 6e-8 of itself.
+
+Megabytes per beamlet on a synthetic thorax CT in 3 mm voxels, 27 % of them in the body:
+
+| | 200 MeV electron spot | 5 mm 6 MV beamlet |
+|---|---|---|
+| default | 1.83 | 2.60 |
+| `voxel_mask` | 0.88 | 1.55 |
+| `storage="compact"` | 0.92 | 1.30 |
+| both | 0.44 | 0.78 |
+
+The saving from the mask depends on how much air the CT contains. Include in the mask every
+voxel an objective or a DVH reads.
+
 ## Pencil-beam kernels
 
 A mono-energetic pencil-beam kernel is the dose an infinitely narrow beam deposits in a
