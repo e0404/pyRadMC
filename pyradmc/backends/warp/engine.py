@@ -2647,8 +2647,8 @@ class WarpEngine:
         # finish in whatever order the devices happen to, so feed it from the merged
         # map rather than as the blocks arrive.
         for group_start in run.group_starts:
-            counts, indices, dose, sigma = run.blocks[group_start]
-            assembler.add_sparse_block(group_start, counts, indices, dose, sigma)
+            # pop: the assembler releases each block as it joins it.
+            assembler.add_sparse_block(group_start, *run.blocks.pop(group_start))
         return assembler.finalize(
             energy_emitted=run.energy_emitted,
             energy_deposited=run.energy_deposited,
@@ -3576,16 +3576,16 @@ class WarpEngine:
                 # are the block itself — handed over without a readback or a copy.
                 shard.blocks[group_start] = (counts, out_indices, out_dose, out_sigma)
             else:
-                # Copy, do not alias: on a cpu device ``numpy()`` is a *view* of the
-                # warp array, and these blocks outlive both the reused ``counts_dev``
-                # and this group's compaction buffers. (The blocks are the sparse
-                # result itself, so owning them costs nothing beyond what the
-                # DijResult holds anyway.)
+                # ``numpy()`` is a fresh host array for a CUDA device. On a cpu device
+                # it is a view that keeps the compaction buffer alive, and that buffer
+                # is fresh per group and written by nothing after this. Either way the
+                # block is the sparse result itself, and copying it again only costs
+                # time and a second matrix of host memory.
                 shard.blocks[group_start] = (
-                    counts.copy(),
-                    out_indices.numpy().copy(),
-                    out_dose.numpy().copy(),
-                    out_sigma.numpy().copy(),
+                    counts,
+                    out_indices.numpy(),
+                    out_dose.numpy(),
+                    out_sigma.numpy(),
                 )
             # Tick only now, with the group *complete*. Ticking right after transport
             # instead charged each group's reduction, truncation and readback to its

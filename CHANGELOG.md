@@ -837,6 +837,11 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Changed
 
+- **`run_dij` on Warp holds its matrix once in host memory and hands it over faster.** The
+  finished matrix was copied three times on its way out. A 400-spot VHEE field takes 16 to
+  18 % less time and peaks at the matrix plus about 1.3 GB instead of at more than twice the
+  matrix. Bit-identical output; `run_dij_device` is unchanged.
+
 - **Pairs and positrons use the detailed models at every energy (maintainer decision
   2026-12-23); photon doses at or below 30 MeV move, on both backends.** `physics="auto"`
   took `uniform-split` and `moller-at-rest` there and now takes `pair="bethe-heitler"` and
