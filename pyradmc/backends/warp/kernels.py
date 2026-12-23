@@ -76,6 +76,9 @@ __all__ = [
     "DRAIN_STATUS_SLOTS",
     "ENERGY_QUANTUM_MEV",
     "KERNEL_PHYSICS_CODES",
+    "LEPTONS_BOTH",
+    "LEPTONS_ELECTRONS",
+    "LEPTONS_POSITRONS",
     "PAIR_BETHE_HEITLER",
     "PAIR_UNIFORM_SPLIT",
     "POSITRON_BHABHA_IN_FLIGHT",
@@ -107,6 +110,7 @@ __all__ = [
     "generate_spectral_beam",
     "generate_spectral_beamlets",
     "generate_spectral_masked_beam",
+    "list_positrons",
     "make_beamlet_generator_kernel",
     "make_electron_kernel",
     "make_generator_kernel",
@@ -115,6 +119,7 @@ __all__ = [
     "photon_kernel_for",
     "retire_queue",
     "snapshot_drain_status",
+    "splits_positrons",
     "truncation_chunk_layout",
 ]
 
@@ -143,6 +148,11 @@ PAIR_UNIFORM_SPLIT = 0
 PAIR_BETHE_HEITLER = 1
 POSITRON_MOLLER_AT_REST = 0
 POSITRON_BHABHA_IN_FLIGHT = 1
+
+# Which of the electron queue's particles a kernel transports (make_electron_kernel).
+LEPTONS_BOTH = 0
+LEPTONS_ELECTRONS = 1
+LEPTONS_POSITRONS = 2
 AIR_GAP_VACUUM = 0
 AIR_GAP_ANALYTIC = 1
 AIR_GAP_TRANSPORT = 2
@@ -399,7 +409,8 @@ class Queue:
 
     ``primary`` is 1 for a source photon and 0 for every secondary. Only a
     primary splits at its first Compton scatter (Compton splitting);
-    the generators set it, ``_queue_push`` always pushes 0.
+    the generators set it, ``_queue_push`` always pushes 0. In an electron queue
+    nothing reads it, and :func:`list_positrons` keeps its list there.
     """
 
     kind: wp.array(dtype=wp.int32)
@@ -1393,6 +1404,25 @@ def retire_queue(
     if n > capacity:
         status[DRAIN_OVERFLOW] = wp.max(status[DRAIN_OVERFLOW], n)
     count[0] = 0
+
+
+@wp.kernel
+def list_positrons(q: Queue, positron_count: wp.array(dtype=wp.int32)):
+    """List the queue slots holding positrons, for the launch that transports them alone.
+
+    Launched before the electron and the positron kernel consume ``q``
+    (:func:`splits_positrons`). Positrons are a few per cent of the queue, so their
+    kernel runs over this packed list and not over the queue: one positron among 31
+    idle threads would cost its warp a whole history. The list is written into the
+    queue's ``primary`` column, which only the photon kernel reads and every push
+    and generator writes anew, so it needs no memory of its own. Its order depends
+    on thread timing and moves no bit: a history does not depend on its thread.
+    """
+    tid = wp.tid()
+    if tid >= wp.min(q.count[0], q.capacity):
+        return
+    if q.kind[tid] == POSITRON:
+        q.primary[wp.atomic_add(positron_count, 0, 1)] = tid
 
 
 @wp.kernel
@@ -2596,6 +2626,7 @@ def make_electron_kernel(
     air_gap_model: int = AIR_GAP_VACUUM,
     field: bool = False,
     matching: bool = False,
+    leptons: int = LEPTONS_BOTH,
 ) -> wp.Kernel:
     """Compile-time specialisation of the electron kernel on its physics models (cached).
 
@@ -2664,8 +2695,15 @@ def make_electron_kernel(
     Warp module of its own, and only a run whose resolved tolerance is not ``None``
     takes it (by default, clinical electron runs without a field:
     :func:`pyradmc.transport.electron.resolve_matching_voxel_tolerance`).
+
+    ``leptons`` is the sixth key and no physics: which of the queue's particles the
+    kernel transports. ``LEPTONS_BOTH`` takes every one. ``LEPTONS_ELECTRONS``
+    returns on a positron and holds no positron code; ``LEPTONS_POSITRONS`` takes
+    the positrons :func:`list_positrons` listed, whose number is the kernel argument
+    ``positron_count`` (an ``int`` placeholder in the other two). The engine launches
+    the last two after one another where :func:`splits_positrons` says so.
     """
-    key = (brems_model, positron_model, air_gap_model, bool(field), bool(matching))
+    key = (brems_model, positron_model, air_gap_model, bool(field), bool(matching), leptons)
     cached = _ELECTRON_KERNELS.get(key)
     if cached is not None:
         return cached
@@ -2675,14 +2713,18 @@ def make_electron_kernel(
         raise ValueError(f"no electron kernel for positron model code {positron_model}")
     if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC, AIR_GAP_TRANSPORT):
         raise ValueError(f"no electron kernel for air-gap model code {air_gap_model}")
+    if leptons not in (LEPTONS_BOTH, LEPTONS_ELECTRONS, LEPTONS_POSITRONS):
+        raise ValueError(f"no electron kernel for lepton selection {leptons}")
+    only_electrons = leptons == LEPTONS_ELECTRONS
+    only_positrons = leptons == LEPTONS_POSITRONS
     bethe_heitler = brems_model == BREMS_BETHE_HEITLER
-    in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT
+    in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT and not only_electrons
     analytic_air = air_gap_model == AIR_GAP_ANALYTIC
     transport_air = air_gap_model == AIR_GAP_TRANSPORT
     with_field = bool(field)
     with_matching = bool(matching)
     default_models = key[:3] == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM)
-    if default_models and not with_field and not with_matching:
+    if default_models and not with_field and not with_matching and leptons == LEPTONS_BOTH:
         decorate = wp.kernel
     else:
         decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
@@ -2711,6 +2753,7 @@ def make_electron_kernel(
         matching_tolerance: float,
         msc_model_gs: int,
         dose_to_water: int,
+        positron_count: int,
     ):
         """One thread transports one electron or positron; Class II condensed history.
 
@@ -2727,11 +2770,24 @@ def make_electron_kernel(
         with the rule (``matching=True``); the others take it unread.
         """
         tid = wp.tid()
-        # Blind drain rounds launch at capacity; see photon_kernel.
-        if tid >= wp.min(q_in.count[0], q_in.capacity):
-            return
-        is_positron = q_in.kind[tid] == POSITRON
-        e = q_in.energy[tid]
+        # Blind drain rounds launch at capacity; see photon_kernel. ``slot`` is the
+        # particle's place in the queue: this thread's, or the listed positron's.
+        if wp.static(only_positrons):
+            if tid >= positron_count[0]:
+                return
+            slot = q_in.primary[tid]
+            is_positron = True
+        else:
+            if tid >= wp.min(q_in.count[0], q_in.capacity):
+                return
+            slot = tid
+            if wp.static(only_electrons):
+                if q_in.kind[slot] == POSITRON:  # transported by the next launch
+                    return
+                is_positron = False
+            else:
+                is_positron = q_in.kind[slot] == POSITRON
+        e = q_in.energy[slot]
         # Nudge walked into the current voxel, charged by its first substep there.
         carry = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
         # Mean free paths left to the next discrete event, negative before one is
@@ -2739,19 +2795,21 @@ def make_electron_kernel(
         # an event fires (mirror of the reference loop). A thread carries one
         # particle from start to end, so it lives here, not in the queue.
         mfp_left = float(-1.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
-        beamlet = q_in.beamlet[tid]
+        beamlet = q_in.beamlet[slot]
         base = beamlet * si.n_voxels
-        w = q_in.weight[tid]
-        x = q_in.x[tid]
-        y = q_in.y[tid]
-        z = q_in.z[tid]
-        ux = q_in.ux[tid]
-        uy = q_in.uy[tid]
-        uz = q_in.uz[tid]
-        slots[tid] = q_in.rng[tid]
+        w = q_in.weight[slot]
+        x = q_in.x[slot]
+        y = q_in.y[slot]
+        z = q_in.z[slot]
+        ux = q_in.ux[slot]
+        uy = q_in.uy[slot]
+        uz = q_in.uz[slot]
+        # The stream lives at the particle's queue slot, not the thread's index: the
+        # electron and the positron launch of one queue run at the same time.
+        slots[slot] = q_in.rng[slot]
         state = WarpRNGState()
         state.slots = slots
-        state.idx = tid
+        state.idx = slot
 
         latent = 0.0
         if is_positron:
@@ -4172,11 +4230,13 @@ def make_electron_kernel(
                 ux, uy, uz = rotate_direction(ux, uy, uz, cos_primary, phi + math.pi)
                 e -= delta_energy
 
-    # The type of ``model`` is the one thing about the signature that depends on
-    # the models, so it is set here rather than written in the ``def``: the
+    # The types of ``model`` and ``positron_count`` are all of the signature that
+    # depends on the keys, so they are set here rather than written in the ``def``: the
     # annotations of this module are strings, which Warp evaluates in the module's
     # globals and which therefore cannot name a per-kernel type.
     electron_kernel.__annotations__["model"] = model_type
+    if only_positrons:
+        electron_kernel.__annotations__["positron_count"] = wp.array(dtype=wp.int32)
     kernel = decorate(electron_kernel)
     _ELECTRON_KERNELS[key] = kernel
     return kernel
@@ -4186,8 +4246,24 @@ electron_kernel = make_electron_kernel(BREMS_THIN_TARGET, POSITRON_MOLLER_AT_RES
 """The electron kernel of the default physics models; see :func:`make_electron_kernel`."""
 
 
+def splits_positrons(positron_model: int) -> bool:
+    """Return whether positrons get an electron-kernel launch of their own.
+
+    Under ``"bhabha-in-flight"`` a positron runs code no electron does, and that code
+    held every electron back while both shared a kernel. Scheduling only: the two
+    launches run the histories of the one kernel carrying both, to the bit but for
+    the compiler's freedom to fuse operations differently in each kernel
+    (``docs/decisions.md``, "Positrons in a kernel of their own").
+    """
+    return positron_model == POSITRON_BHABHA_IN_FLIGHT
+
+
 def electron_kernel_for(
-    tab: Tables, air_gap_model: int, field: bool = False, matching: bool = False
+    tab: Tables,
+    air_gap_model: int,
+    field: bool = False,
+    matching: bool = False,
+    leptons: int = LEPTONS_BOTH,
 ) -> wp.Kernel:
     """Return the electron kernel compiled for the models ``tab`` was built under.
 
@@ -4196,11 +4272,16 @@ def electron_kernel_for(
     are chosen from the same record. The air-gap model's code rides on the host
     instead, in the engine's record of the resident struct (see :class:`Tables`).
     ``field`` selects the kernel holding the field code, ``matching`` the one holding
-    the matching-voxel rule (:func:`make_electron_kernel`). Called on the host, before
-    a launch.
+    the matching-voxel rule, ``leptons`` the particles it transports
+    (:func:`make_electron_kernel`). Called on the host, before a launch.
     """
     return make_electron_kernel(
-        int(tab.brems_model), int(tab.positron_model), int(air_gap_model), field, matching
+        int(tab.brems_model),
+        int(tab.positron_model),
+        int(air_gap_model),
+        field,
+        matching,
+        leptons,
     )
 
 

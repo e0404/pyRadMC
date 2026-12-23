@@ -873,6 +873,16 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   0.69 for 6 MeV photons and 0.91 for 200 MeV electrons (RTX A6000, 2.5 mm water);
   runs in a field are unchanged (0.99 to 1.00). Dose is bit-identical on CUDA and CPU.
 
+- **Warp runs with `positron="bhabha-in-flight"` are faster on CUDA; no dose moves beyond
+  rounding.** Positrons now run in a kernel of their own, at the same time as the
+  electrons, which no longer carry the positron code. The model is the default above
+  30 MeV: 150 MeV electrons take 0.66 of the time (RTX A6000, 3 mm thorax CT). Chosen
+  below 30 MeV together with `pair="bethe-heitler"`, it costs 4 % at 6 MV and 6 % at
+  15 MV over the default models, instead of 36 and 52 %. Runs without the model are
+  unchanged (1.00 to 1.01). The histories are the same; on CUDA the last bits of a
+  deposit can differ, because the compiler fuses operations differently in each kernel
+  (2 parts in 10^6 of the deposited energy in the one case of eight that moved).
+
 - **The correlated-Dij warning of `variance_csc` names region aggregates.** It now says
   the quadrature under-reports by up to about 1.5x in variance per voxel and by one to
   two orders of magnitude for a mean dose, an integral or a DVH point, and points to
