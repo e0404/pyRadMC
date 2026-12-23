@@ -224,7 +224,9 @@ def test_device_table_cache_is_bounded(device: str) -> None:
         engine._upload_tables(6.0, pcut=0.05, ecut=0.3 + 0.05 * k, device=device, with_gs=True)
     state = engine._state(device)
     assert len(state.tables) == bound
-    assert len(state.table_arrays) <= 2 * bound
+    kinds = [key[0] for key in state.table_arrays]
+    assert kinds.count("gs") == bound
+    assert max(kinds.count(kind) for kind in set(kinds)) <= bound
     # The oldest key was evicted; asking again re-uploads it (a new struct).
     assert engine._upload_tables(6.0, pcut=0.05, ecut=0.2, device=device, with_gs=True) is not first
 
