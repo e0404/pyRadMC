@@ -488,7 +488,7 @@ voxels roughly double it. On the other hand, a spot needs only 4.5e4 (200 to 250
 to 1.4e5 (50 MeV) histories for a 2 % column sigma, against about 8e5 for that photon
 beamlet.
 
-`run_dij` needs about twice the matrix in host memory and fits any GPU, because it
+`run_dij` needs the matrix plus 1 to 1.5 GB in host memory and fits any GPU, because it
 shrinks the beamlet group to fit. `run_dij_device` keeps the whole matrix on the GPU:
 24 bytes an entry beside the dense group maps while the groups accumulate, and 32
 bytes an entry (the matrix and a third) while they are concatenated. After each group

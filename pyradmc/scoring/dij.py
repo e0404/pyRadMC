@@ -170,6 +170,24 @@ transport streams; give separately computed matrices distinct seeds when their d
 must be independent."""
 
 
+def _join_blocks(blocks: list[np.ndarray], dtype: np.dtype) -> np.ndarray:
+    """Concatenate ``blocks`` and leave the result as their only element.
+
+    One block is returned as it is. Several are released one by one as they are
+    copied, so a field's own blocks do not outlive its joined array; a matrix is
+    gigabytes, and holding it twice was the host-memory peak of ``run_dij``.
+    """
+    if len(blocks) != 1:
+        joined = np.empty(sum(b.size for b in blocks), dtype=dtype)
+        end = joined.size
+        while blocks:
+            block = blocks.pop()
+            joined[end - block.size : end] = block
+            end -= block.size
+        blocks.append(joined)
+    return blocks[0]
+
+
 def _roulette_uniforms(seed: int, column: int, n_voxels: int) -> npt.NDArray[np.float64]:
     """Uniforms of column ``column``'s roulette, element ``v`` for voxel ``v``.
 
@@ -756,6 +774,9 @@ class DijAssembler:
         dense readback. ``counts`` sums to the block's entry total; the caller is
         responsible for having applied :attr:`truncation` under
         :attr:`truncation_mode`.
+
+        The arrays are kept, not copied, and a matrix of one block is returned as
+        they are: hand over arrays that nothing else writes to.
         """
         if start != self._next_beamlet:
             raise RuntimeError(f"block starts at {start}, expected {self._next_beamlet}")
@@ -785,7 +806,6 @@ class DijAssembler:
             raise RuntimeError(f"assembled {self._next_beamlet}/{self.n_beamlets} beamlet columns")
         indptr = np.zeros(self.n_beamlets + 1, dtype=np.int64)
         np.cumsum(self._counts, out=indptr[1:])
-        empty = np.zeros(0, dtype=np.float64)
         return DijResult(
             grid_shape=self.grid_shape,
             n_beamlets=self.n_beamlets,
@@ -793,11 +813,9 @@ class DijAssembler:
             n_batches=self.n_batches,
             truncation=self.truncation,
             indptr=indptr,
-            indices=(
-                np.concatenate(self._indices) if self._indices else np.zeros(0, dtype=np.int64)
-            ),
-            dose=np.concatenate(self._dose) if self._dose else empty,
-            sigma=np.concatenate(self._sigma) if self._sigma else empty,
+            indices=_join_blocks(self._indices, np.dtype(np.int64)),
+            dose=_join_blocks(self._dose, np.dtype(np.float64)),
+            sigma=_join_blocks(self._sigma, np.dtype(np.float64)),
             energy_emitted=energy_emitted,
             energy_deposited=energy_deposited,
             energy_escaped=energy_escaped,

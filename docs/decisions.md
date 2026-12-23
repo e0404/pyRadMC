@@ -6454,3 +6454,41 @@ own (the entry above), which is why this was not proposed earlier.
 - Two tests moved to the next declared seed after a scan with both model sets: the DVH
   truncation gate (1 of 42 runs outside against 0 of 42) and the photon-splitting variance
   test (its region-size guard, 4 of 8 against 2 of 8). No gate or history count changed.
+
+## Host hand-over of a VHEE Dij, 2026-12-23
+
+**Question.** Where does the time of a VHEE spot Dij go at clinical resolution, now that
+the kernels are split, and what can be saved without touching a dose bit?
+
+**Setup.** RTX A6000, EPICS data, 30 x 30 x 36 cm in 2.5 mm voxels with a bone and a lung
+slab, 3 mm spots at 5 mm pitch, ten batches, shipped defaults (hard truncation at 1e-4).
+
+**Where it goes.** 100 spots of 1e5 histories at 200 MeV take 3.1 s with `run_dij_device`:
+the electron kernel 2.1 s, positrons 0.3, photons 0.2, the per-batch fold 0.15, the final
+reduction 0.1. The device is active for 2.95 of the 3.1 s. At 50 MeV it is active for 2.0 of
+2.5 s. A forward run of the same histories takes 2.6 s at 200 MeV.
+
+`run_dij` added a third to that at 400 spots, all of it the hand-over: each block was read
+back, copied once more, and copied again when the blocks were joined, with every version
+alive at once.
+
+**Change.** The block that is read back is the block that is kept. One block is returned as
+the matrix; several are joined one field at a time, each released as it is copied. The
+matrix is bit-identical (cpu and cuda, one and several groups, correlated and not, both
+truncation modes).
+
+Medians of three alternating processes per version, 400 spots, 4.5e4 histories per spot at
+200 MeV and 1.4e5 at 50 MeV:
+
+| | Matrix | Before | After | Host peak before | after |
+|---|---|---|---|---|---|
+| 200 MeV | 3.3 GB | 8.40 s | 7.05 s | 7.8 GB | 4.4 GB |
+| 200 MeV, groups of 50 | 3.3 GB | 8.28 s | 7.49 s | 7.8 GB | 4.6 GB |
+| 50 MeV | 5.5 GB | 16.43 s | 13.51 s | 12.4 GB | 6.8 GB |
+
+`run_dij_device` is unchanged: 6.6 and 12.1 s. The peak includes 1.3 GB of process and
+tables, so `run_dij` now holds the matrix once.
+
+**Tried and dropped.** A correlated Dij asks every spot for the same histories, so the spot
+source can draw them once. It is bit-inert, but `run_dij_device` took 12.05 s without and
+12.10 s with it at 50 MeV: the sampling already runs while the device transports. Not kept.
