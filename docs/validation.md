@@ -248,23 +248,29 @@ The external one is TOPAS (Geant4 option 4), for electron pencils in water:
 - At the end of the falloff at 15 MeV it is 2 % low where the dose is 20 % of its
   maximum and 12 % low at 5 %.
 
-For 6 and 18 MeV photon beams the largest depth-dose difference from TOPAS is 0.5 and 0.8 %
-of the maximum. Most of the 18 MeV difference is a build-up 1.5 to 2 % low, which the
-detailed pair and positron models remove; those are not the clinical default.
-
 It has not been compared with measured depth doses.
 
-### The pair and positron models have no external benchmark either
+### The pair and positron models are benchmarked against one code
 
-The same holds for `pair="bethe-heitler"` and `positron="bhabha-in-flight"`. Established
-internally: each sampler against its differential cross-section on the host and, compiled,
+`"auto"` selects `pair="bethe-heitler"` and `positron="bhabha-in-flight"` at every energy.
+Against TOPAS (Geant4 option 4), for photon pencils in water:
+
+- At 18 MeV every depth window from 0 to 30 cm agrees within 0.6 %. The simple pair and
+  positron leave the build-up 1.6 to 1.8 % low
+  (`tests/validation/test_photon_depth_dose_topas.py`).
+- At 6 MeV every window agrees within 0.5 %. The simple ones agree within 0.3 % beyond
+  1 cm and are 1.4 % low in the first centimetre.
+- Each model alone is further off at 18 MeV than the two together.
+
+10 and 15 MeV were not compared. The comparison tests the two together; it does not say
+which part of either model matters. Established internally: each sampler against its differential cross-section on the host and, compiled,
 in float32 on both devices; in the reference loop the pair rate against the cross-section
 ratio, the sharing and angles against the model, the delta-ray rate and spectrum against
 Bhabha, the fraction annihilating in flight against the path integral of its
 cross-section, and the positron's rest mass booked once however it ends; reference
 against Warp for the positron model with a measured null and energy-conserving mutants;
-energy books for all eight model combinations on every target. Not established: which
-pair or positron model is closer to measurement or to EGSnrc/Geant4 at any energy.
+energy books for all eight model combinations on every target. Not established:
+agreement with measurement or with EGSnrc at any energy.
 
 Two limits of the internal evidence, stated plainly. The cross-backend dose comparison
 has no power against an error in the pair *sharing* (its dosimetric signature is 1.4 %

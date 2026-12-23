@@ -16,8 +16,7 @@ computed on CPU and CUDA GPU from a single physics source.
 It is a DPM-class code: macroscopic condensed-history electron transport with aggressive step
 sizes in low-Z media. Two beam modalities are in scope: **photon beams** of 1 to 20 MeV, and
 **electron beams**, up to very-high-energy electrons (VHEE, roughly 50 to 250 MeV) delivered
-as scanned pencil beams. Above ``HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`` the high-energy models
-apply (section 2.10). Electron beams are not certified yet (section 8). It is **not** a
+as scanned pencil beams. The physics models are chosen per run (section 2.10). Electron beams are not certified yet (section 8). It is **not** a
 general-purpose Monte Carlo code and must not grow into one. Photon dose in a **static magnetic field** (MR-linac geometries)
 is in scope: the field is world data handed to the engine (section 2.10), never a run option.
 
@@ -487,19 +486,17 @@ These outlive the work that produced them. Each is a live constraint, not histor
   with the screened spectrum. `tests/validation/test_electron_depth_dose_topas.py` gates it.
   A depth dose that is too deep at the right mean energy loss is a straggling question:
   compare exit-energy spectra behind a slab before touching scattering or stopping powers.
-- **At clinical energies positrons are Moller-approximated and pairs split uniformly; the
-  alternatives exist and are optional.** `"moller-at-rest"` (a positron transported as an
-  electron, annihilating only at rest) and `"uniform-split"` (kinetic energy shared
-  uniformly, both leptons forward) are what `"auto"` resolves to at or below
-  `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, so no clinical result moved when the alternatives
-  landed. `"bhabha-in-flight"` (Bhabha and two-photon annihilation in flight, one option
-  per section 2.10) and `"bethe-heitler"` pair sharing are registered, validated on their
-  own, and what `"auto"` takes above the threshold. They change a dose measurably when
-  chosen below it (18 MeV photons in water: build-up up to +1.4 % of the maximum from the
-  pair model, -0.8 to -1.1 % at every depth from the positron model;
-  `examples/pair_positron_model_demo.py`), so making either the clinical choice is
-  replacing a default: it needs the dosimetric evidence of section 2.8 and a benchmark
-  that says which is closer, not an argument. What stays approximate under each is named
+- **Pair sharing is `"bethe-heitler"` and the positron `"bhabha-in-flight"` at every energy
+  (maintainer decision 2026-12-23).** The simple ones, `"uniform-split"` (kinetic energy
+  shared uniformly, both leptons forward) and `"moller-at-rest"` (a positron transported as
+  an electron, annihilating only at rest), leave the build-up of 18 MeV photons in water
+  1.6 % low against TOPAS; the detailed pair is within 0.6 % in every depth window
+  (`tests/validation/test_photon_depth_dose_topas.py`). They act in opposite directions, so
+  one alone is worse than both: change them together. The simple ones stay registered, and
+  are documented as a reasonable explicit choice for photon beams below about 10 MV
+  (at most 0.14 % of the maximum dose at 6 MV, for 4 % of the run time). A test that needs
+  them names them; `CLINICAL_PHYSICS` no longer means them. What stays approximate under
+  each is named
   where it is implemented and listed in `docs/decisions.md`: under `"bhabha-in-flight"`
   the substep length, multiple scattering, radiative stopping and the dose-to-water
   stopping ratio are still the electron's, and one- and three-photon annihilation are

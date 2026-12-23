@@ -44,15 +44,15 @@ from pyradmc.data.materials import WATER
 from pyradmc.data.pair import pair_sharing_dcs
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import PencilBeamSource, Primary, Source
-from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics
+from pyradmc.physics_options import ResolvedPhysics
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON, StackEntry
 from pyradmc.transport.photon import photon_steps
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 from tests.integration.test_bethe_heitler_ref import _WideAnalyticWater
 
-BETHE_HEITLER = dataclasses.replace(CLINICAL_PHYSICS, pair="bethe-heitler")
+BETHE_HEITLER = dataclasses.replace(SIMPLE_PHYSICS, pair="bethe-heitler")
 ENERGY_MEV = 18.0
 N_PHOTONS = 40_000
 BLOCK_CM = 1.0e5  # nothing leaves
@@ -145,7 +145,7 @@ def bethe_heitler() -> _PairTally:
 
 @pytest.fixture(scope="module")
 def uniform_split() -> _PairTally:
-    return _first_interactions(CLINICAL_PHYSICS, stream=2)
+    return _first_interactions(SIMPLE_PHYSICS, stream=2)
 
 
 # -- expectations from the interface ------------------------------------------------
@@ -308,7 +308,7 @@ class TestLeptonAngles:
 class TestProductionThreshold:
     """A lepton born at or below ECUT is not transported, under either model."""
 
-    @pytest.mark.parametrize("physics", [BETHE_HEITLER, CLINICAL_PHYSICS])
+    @pytest.mark.parametrize("physics", [BETHE_HEITLER, SIMPLE_PHYSICS])
     def test_a_sub_threshold_positron_annihilates_where_it_is_made(
         self, physics: ResolvedPhysics
     ) -> None:
@@ -366,7 +366,7 @@ class TestThroughTheEngine:
             n_batches=4,
             seed=SEED,
             msc_model="gaussian",
-            physics=PhysicsOptions(pair="bethe-heitler"),
+            physics=PhysicsOptions(pair="bethe-heitler", positron="moller-at-rest"),
         )
         assert result.provenance is not None
         assert result.provenance.physics.pair == "bethe-heitler"
@@ -381,8 +381,8 @@ class TestThroughTheEngine:
         split = engine.run(beam, **common, physics=PhysicsOptions(pair="uniform-split"))
         default = engine.run(beam, **common)
         shared = engine.run(beam, **common, physics=PhysicsOptions(pair="bethe-heitler"))
-        assert split.dose.tobytes() == default.dose.tobytes()  # "auto" is the uniform split
-        assert shared.dose.tobytes() != default.dose.tobytes()
+        assert shared.dose.tobytes() == default.dose.tobytes()  # "auto" is bethe-heitler
+        assert split.dose.tobytes() != default.dose.tobytes()
 
     def test_auto_selects_the_model_above_the_threshold(
         self, caplog: pytest.LogCaptureFixture

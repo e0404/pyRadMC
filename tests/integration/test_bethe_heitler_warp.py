@@ -58,7 +58,7 @@ from pyradmc.geometry.source import BeamletGridSource, PencilBeamSource, Primary
 from pyradmc.physics_options import CLINICAL_PHYSICS
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
-from tests.conftest import SEED, assert_chi2_consistent_batched
+from tests.conftest import SEED, SIMPLE_PHYSICS, assert_chi2_consistent_batched
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -70,7 +70,9 @@ DEVICES = [
 ]
 BETHE_HEITLER = PhysicsOptions(bremsstrahlung="bethe-heitler")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
-THIN_TARGET = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
+# The kernel and table tests isolate this model: the simple pair and positron.
+THIN_TARGET = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="thin-target")
+MODEL_ALONE = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="bethe-heitler")
 
 COLUMN_SHAPE = (1, 1, 24)
 COLUMN_SPACING = (10.0, 10.0, 0.5)
@@ -356,7 +358,7 @@ class TestOneKernelPerModel:
 
         engine = _warp_engine(_phantom())
         thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
-        screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         assert kernels.electron_kernel_for(thin, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
         assert kernels.electron_kernel_for(
             screened, kernels.AIR_GAP_VACUUM

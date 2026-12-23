@@ -8,6 +8,7 @@ tolerance, and tells you nothing either way.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import inspect
 import math
@@ -20,6 +21,8 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from pyradmc.physics_options import CLINICAL_PHYSICS
+
 # Fixed so that statistical tests in the fast tiers are deterministic. If a fast-tier
 # test flakes, the seed is not reaching the code under test. Do not "fix" it with a
 # looser tolerance. See AGENTS.md section 2.4.
@@ -31,6 +34,15 @@ from scipy import stats
 # the z-score oracle "catches" a 0.10 sigma bias. If this seed must change, rerun the
 # whole power table, not just the failing case.
 SEED = 20260711
+
+SIMPLE_PHYSICS = dataclasses.replace(
+    CLINICAL_PHYSICS, pair="uniform-split", positron="moller-at-rest"
+)
+"""The default bremsstrahlung with the simple pair and positron models.
+
+What ``CLINICAL_PHYSICS`` was until 2026-12-23. For tests that isolate one detailed model
+against the simple ones; a test of the default uses ``CLINICAL_PHYSICS`` or ``"auto"``.
+"""
 
 
 @pytest.fixture(scope="session")

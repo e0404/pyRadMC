@@ -50,7 +50,7 @@ the cheapest sanity check available, and worth keeping in your own scripts.
 ```python
 print(result.provenance.summary())
 # pyradmc 0.2.1 ref/cpu seed=20260726 pcut=0.05 ecut=0.2 msc=gs step=0.2 deposit_res=None
-#   physics=[bremsstrahlung=bethe-heitler pair=uniform-split positron=moller-at-rest] xs=[analytic ...]
+#   physics=[bremsstrahlung=bethe-heitler pair=bethe-heitler positron=bhabha-in-flight] xs=[analytic ...]
 ```
 
 A dose array outlives the process that made it. `result.provenance` records the version,
@@ -66,12 +66,14 @@ handling. Leave them alone and the engine chooses:
 ```python
 result = engine.run(source, n_histories=100_000, n_batches=10, seed=20260726)  # physics="auto"
 print(result.provenance.physics.summary())
-# bremsstrahlung=bethe-heitler pair=uniform-split positron=moller-at-rest
+# bremsstrahlung=bethe-heitler pair=bethe-heitler positron=bhabha-in-flight
 ```
 
 `"auto"` is the certified path. It is resolved once per run from the source's maximum
 energy and the kinds of particle the run starts, and the choice is logged at INFO with
-its reason (`logging.getLogger("pyradmc")`). To pin a process, name its model:
+its reason (`logging.getLogger("pyradmc")`). To pin a process, name its model. This run
+uses the simple pair and positron models, a reasonable choice for photon beams
+[below about 10 MV](#turning-the-pair-and-positron-models-off):
 
 ```python
 from pyradmc import PhysicsOptions
@@ -81,7 +83,8 @@ result = engine.run(
     n_histories=100_000,
     n_batches=10,
     seed=20260726,
-    physics=PhysicsOptions(pair="uniform-split"),  # the other two stay on "auto"
+    # bremsstrahlung stays on "auto"
+    physics=PhysicsOptions(pair="uniform-split", positron="moller-at-rest"),
 )
 ```
 
@@ -94,11 +97,8 @@ result = engine.run(
 | `positron` | `moller-at-rest` | transported as an electron (no Bhabha), annihilation at rest |
 | | `bhabha-in-flight` | the positron's own collision stopping power, Bhabha delta rays, two-photon annihilation in flight |
 
-`"auto"` takes `bethe-heitler` bremsstrahlung at every energy. For the pair and the
-positron it takes the first model of the row for a source whose maximum energy is at or
-below `pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV, provisional) and the second
-above it.
-A source that high also needs cross-section data whose declared energy domain reaches it
+`"auto"` takes the second, more detailed model of each row at every energy.
+A source above 30 MeV also needs cross-section data whose declared energy domain reaches it
 (`CrossSectionSource.energy_max`: 1 GeV for the analytic source, the compiled grid top
 for a tabulated one, which the engines widen at launch, see
 [Cross-section data](data.md)); the engines refuse the run otherwise, whatever `physics`
@@ -120,16 +120,43 @@ within 4 percent. Each model has its own compiled kernel, so the first run after
 installation or update compiles it once.
 
 The pair and positron models are visible in a photon dose too
-(`examples/pair_positron_model_demo.py`). Against the clinical pair, `bethe-heitler`
+(`examples/pair_positron_model_demo.py`). Against the simple pair, `bethe-heitler`
 pair sharing raises the build-up of an 18 MeV beam in water by up to 1.4 percent of the
 maximum dose and leaves the dose behind the maximum alone; `bhabha-in-flight` lowers it
 at every depth by about 0.8 percent of the maximum, because a positron that annihilates
 in flight hands its remaining kinetic energy to photons. At 6 MeV the two are 0.8 and
-0.16 percent. What each model still approximates is listed in
+0.16 percent. Against TOPAS, the two together keep an 18 MeV photon depth dose in water
+within 0.6 percent in every depth window, where the simple ones leave the build-up
+1.6 percent low; that is why they are the default (until 2026-12-23 runs up to 30 MeV
+used the simple ones). What each model still approximates is listed in
 [Design decisions](decisions.md). One thing to know when a *source* emits positrons
 under `bhabha-in-flight`: an annihilation photon can be up to 0.77 MeV harder than the
 positron, so the cross-section data must reach that far above the source's maximum
 energy, and the engines refuse the run if it does not.
+
+#### Turning the pair and positron models off
+
+Below about 10 MV, few photons have the energy to make pairs, so the two detailed models
+change little and still cost some time. If speed matters more, turn them off:
+
+```python
+physics=PhysicsOptions(pair="uniform-split", positron="moller-at-rest")
+```
+
+What that changes, for a 10 x 10 cm² field in water, and what it saves (CUDA, thorax CT):
+
+| Beam | Largest dose change, % of maximum | Dose at 10 cm, % of maximum | Run time saved |
+|---|---|---|---|
+| 6 MV | -0.14 | +0.01 | 4 % |
+| 10 MV | -0.31 | +0.09 | not measured |
+| 15 MV | -0.34 | +0.14 | 6 % |
+| 18 MV | -0.39 | +0.21 | not measured |
+
+The largest change is in the first centimetre. Turn both off or neither: they act in
+opposite directions, and one alone agrees less well with TOPAS at 18 MeV than both. For
+electron beams and in a magnetic field there is no time to save. As with every explicit
+model, the validation tier does not certify the choice; `result.provenance.physics`
+records it.
 
 ## Running on the GPU
 
@@ -446,9 +473,8 @@ special at VHEE energies. A table compiled to the default 30 MeV is widened at l
 to cover the beam. The widened table is the same table, compiled once more from the
 cached EPICS libraries into `~/.cache/pyradmc/tables` and reused afterwards. Fetch the
 libraries first, because a run never downloads; see
-[Widening a table at launch](data.md#widening-a-table-at-launch). Above
-`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, `"auto"` runs the high-energy physics models
-described above.
+[Widening a table at launch](data.md#widening-a-table-at-launch). The physics models are
+the same as at clinical energies.
 
 ### How big a VHEE influence matrix gets
 

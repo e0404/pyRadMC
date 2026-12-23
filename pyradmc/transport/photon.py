@@ -25,8 +25,9 @@ Stated approximations, named here because this is where they are implemented:
 
   - ``"uniform-split"``: the kinetic energy is **split uniformly** between the
     electron and the positron (maintainer-approved), both emitted **forward**.
-    What ``"auto"`` selects at clinical energies.
-  - ``"bethe-heitler"`` (see :mod:`pyradmc.physics.pair`): the split follows the
+    An explicit choice since 2026-12-23.
+  - ``"bethe-heitler"``, what ``"auto"`` selects
+    (see :mod:`pyradmc.physics.pair`): the split follows the
     screened Bethe-Heitler sharing (uniform below 2 MeV; EGS4 effective-Z mixture
     rule; Coulomb correction at and above 50 MeV only), and each lepton takes the
     leading-order polar angle for its own energy. Approximate, and named here:
