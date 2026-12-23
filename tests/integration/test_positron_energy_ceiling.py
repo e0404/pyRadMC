@@ -30,14 +30,15 @@ from pyradmc.geometry.collimation import TransmissionMaskSource
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import CompositeSource, PencilBeamSource, Primary, Source
 from pyradmc.physics.annihilation import sample_annihilation_photon_energy
-from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, run_energy_ceiling
+from pyradmc.physics_options import ResolvedPhysics, run_energy_ceiling
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 
 IN_FLIGHT = ResolvedPhysics(
     bremsstrahlung="thin-target", pair="uniform-split", positron="bhabha-in-flight"
 )
+AT_REST = PhysicsOptions(positron="moller-at-rest")
 TWO_M = 2.0 * ELECTRON_MASS_MEV
 
 
@@ -73,8 +74,8 @@ class _AnalyticTo20MeV(AnalyticCrossSections):
     """Test instrument: the analytic source with its domain capped at 20 MeV.
 
     These tests need data whose domain ends just above a clinical positron source,
-    so that in-flight annihilation photons cross it while ``"auto"`` stays on the
-    clinical models. The analytic source itself now reaches 1 GeV.
+    so that in-flight annihilation photons cross it at a clinical energy. The analytic
+    source itself now reaches 1 GeV.
     """
 
     @property
@@ -109,14 +110,14 @@ class TestCeiling:
         [
             ({"photon"}, IN_FLIGHT),  # pair-born positrons stay below the photon
             ({"photon", "electron"}, IN_FLIGHT),
-            ({"positron"}, CLINICAL_PHYSICS),  # at rest: 511 keV photons only
-            ({"photon", "electron", "positron"}, CLINICAL_PHYSICS),
+            ({"positron"}, SIMPLE_PHYSICS),  # at rest: 511 keV photons only
+            ({"photon", "electron", "positron"}, SIMPLE_PHYSICS),
         ],
     )
     def test_every_other_run_is_bounded_by_its_source(
         self, kinds: set[str], physics: ResolvedPhysics
     ) -> None:
-        """Exactly the source energy: the default path's table key does not move."""
+        """Exactly the source energy: the table key does not move."""
         assert run_energy_ceiling(12.0, kinds, physics) == 12.0
 
 
@@ -137,13 +138,12 @@ class TestTheDomainIsCheckedAtTheCeiling:
         """19.8 MeV positrons on data that ends at 20 MeV: photons would reach 20.56."""
         engine = self._engine(backend)
         common = dict(n_histories=8, n_batches=2, seed=SEED, msc_model="gaussian")
-        with pytest.raises(ValueError, match="energy domain"):
-            engine.run(
-                _PositronPencil(19.8), **common, physics=PhysicsOptions(positron="bhabha-in-flight")
-            )
+        for physics in ("auto", PhysicsOptions(positron="bhabha-in-flight")):
+            with pytest.raises(ValueError, match="energy domain"):
+                engine.run(_PositronPencil(19.8), **common, physics=physics)
         # Annihilating at rest, the same source stays inside the domain and runs.
-        clinical = engine.run(_PositronPencil(19.8), **common)
-        assert clinical.dose.max() > 0.0
+        at_rest = engine.run(_PositronPencil(19.8), **common, physics=AT_REST)
+        assert at_rest.dose.max() > 0.0
 
     @pytest.mark.parametrize("wrap", [False, True], ids=["mixture", "wrapped-mixture"])
     def test_a_mixture_starting_positrons_is_refused_under_the_model(
@@ -163,8 +163,8 @@ class TestTheDomainIsCheckedAtTheCeiling:
 
         with pytest.raises(ValueError, match="energy domain"):
             engine.run(mixture(), **common, physics=PhysicsOptions(positron="bhabha-in-flight"))
-        clinical = engine.run(mixture(), **common)
-        assert clinical.dose.max() > 0.0
+        at_rest = engine.run(mixture(), **common, physics=AT_REST)
+        assert at_rest.dose.max() > 0.0
 
     def test_a_photon_source_at_the_domain_edge_runs_under_the_model(self, backend: str) -> None:
         engine = self._engine(backend)
@@ -189,7 +189,7 @@ def test_warp_tables_are_built_to_the_ceiling() -> None:
 
     grid = _grid()
     engine = WarpEngine(grid=grid, cross_sections=_xs(grid), device="cpu")
-    for physics in (PhysicsOptions(positron="bhabha-in-flight"), PhysicsOptions()):
+    for physics in (PhysicsOptions(positron="bhabha-in-flight"), AT_REST):
         engine.run(_PositronPencil(12.0), n_histories=400, n_batches=2, seed=SEED, physics=physics)
     tops = {}
     for tab in engine._state("cpu").tables.values():

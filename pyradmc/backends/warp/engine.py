@@ -1076,10 +1076,11 @@ _SPECTRA_RESIDENT = 8
 """Spectrum tables kept per device; a few hundred bytes each, bounded anyway."""
 
 _TABLES_RESIDENT = 4
-"""Table structs kept per device (and twice as many base or GS array sets), least
-recently used evicted. Each GS grid is about 12 MB of float32 on the device, so an
-unbounded cache would park one per ECUT of a sweep; the host cache keeps the
-flattened tables, so an evicted key costs only its re-upload."""
+"""Table structs kept per device, and array sets of each kind behind them (base
+tables, GS grids, one kind per physics model), least recently used evicted. Each GS
+grid is about 12 MB of float32 on the device, so an unbounded cache would park one per
+ECUT of a sweep; the host cache keeps the flattened tables, so an evicted key costs only
+its re-upload."""
 
 
 def _lru_get(cache: dict, key):
@@ -1095,6 +1096,18 @@ def _lru_put(cache: dict, key, value, bound: int) -> None:
     cache[key] = value
     while len(cache) > bound:
         cache.pop(next(iter(cache)))
+
+
+def _arrays_put(cache: dict, key: tuple, value) -> None:
+    """Insert an array set, evicting the oldest *of its kind* (``key[0]``) past the bound.
+
+    Bounded per kind, so that the small tables of the physics models, several per
+    struct, cannot push out the GS grid that the resident structs share.
+    """
+    cache[key] = value
+    kind = [k for k in cache if k[0] == key[0]]
+    for stale in kind[: max(0, len(kind) - _TABLES_RESIDENT)]:
+        del cache[stale]
 
 
 def _check_majorant(books: dict[str, int]) -> None:
@@ -6025,7 +6038,7 @@ class WarpEngine:
                     "coherent_cumulative",
                 )
             }
-            _lru_put(state.table_arrays, base_key, base, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, base_key, base)
         tab = Tables()
         for name, arr in base.items():
             setattr(tab, name, arr)
@@ -6043,7 +6056,7 @@ class WarpEngine:
             gs_values = _lru_get(state.table_arrays, gs_key)
             if gs_values is None:
                 gs_values = wp.array(grid.values.astype(np.float32), dtype=float, device=device)
-                _lru_put(state.table_arrays, gs_key, gs_values, 2 * _TABLES_RESIDENT)
+                _arrays_put(state.table_arrays, gs_key, gs_values)
             tab.gs_values = gs_values
             tab.gs_ix0 = grid.ix0
             tab.gs_iy0 = grid.iy0
@@ -6061,7 +6074,7 @@ class WarpEngine:
                     log_eta = wp.array(
                         gs_host.log_eta.astype(np.float32), dtype=float, device=device
                     )
-                    _lru_put(state.table_arrays, eta_key, log_eta, 2 * _TABLES_RESIDENT)
+                    _arrays_put(state.table_arrays, eta_key, log_eta)
                 tab.log_eta = log_eta
         else:
             # Placeholder the kernel never reads: the branch is on the launch
@@ -6114,7 +6127,7 @@ class WarpEngine:
         placeholder = _lru_get(state.table_arrays, ("model-placeholder",))
         if placeholder is None:
             placeholder = wp.zeros((1, 1), dtype=float, device=device)
-            _lru_put(state.table_arrays, ("model-placeholder",), placeholder, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, ("model-placeholder",), placeholder)
 
         if bh_host is not None:
             key = ("bethe-heitler", ecut, pcut, e_max)
@@ -6125,7 +6138,7 @@ class WarpEngine:
                     "stopping_radiative_restricted": upload(bh_host.stopping_radiative_restricted),
                     "brems_screening": upload(bh_host.screening),
                 }
-                _lru_put(state.table_arrays, key, arrays, 2 * _TABLES_RESIDENT)
+                _arrays_put(state.table_arrays, key, arrays)
         else:
             arrays = dict.fromkeys(
                 ("brems_cross_section", "stopping_radiative_restricted", "brems_screening"),
@@ -6146,7 +6159,7 @@ class WarpEngine:
                         positron_host.energy_of_restricted_range
                     ),
                 }
-                _lru_put(state.table_arrays, key, arrays, 2 * _TABLES_RESIDENT)
+                _arrays_put(state.table_arrays, key, arrays)
             model.positron_r_log_min = positron_host.range_log_r_min
             model.positron_r_inv_dlog = positron_host.range_inv_dlog
         else:
@@ -6188,9 +6201,7 @@ class WarpEngine:
             placeholder = _lru_get(state.table_arrays, ("model-placeholder",))
             if placeholder is None:
                 placeholder = wp.zeros((1, 1), dtype=float, device=device)
-                _lru_put(
-                    state.table_arrays, ("model-placeholder",), placeholder, 2 * _TABLES_RESIDENT
-                )
+                _arrays_put(state.table_arrays, ("model-placeholder",), placeholder)
             model.pair_screening = placeholder
             return model
         key = ("pair-bethe-heitler",)
@@ -6204,7 +6215,7 @@ class WarpEngine:
                 dtype=np.float32,
             )
             screening = wp.array(host, dtype=float, device=device)
-            _lru_put(state.table_arrays, key, screening, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, key, screening)
         model.pair_screening = screening
         return model
 

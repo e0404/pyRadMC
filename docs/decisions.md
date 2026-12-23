@@ -6406,3 +6406,51 @@ a Dij.
 
 **Standing consequence.** The run time argument against the detailed positron model below
 30 MeV is gone. Whether it becomes the clinical default is a separate maintainer decision.
+
+## The detailed pair and positron models at every energy, 2026-12-23
+
+**Decision (maintainer).** `"auto"` resolves `pair` to `"bethe-heitler"` and `positron` to
+`"bhabha-in-flight"` at every energy. Until now it took `"uniform-split"` and
+`"moller-at-rest"` at or below 30 MeV. This closes the point left open in "Bethe-Heitler
+bremsstrahlung at every energy". The simple models stay registered, and the user
+documentation names them as a reasonable explicit choice for photon beams below about
+10 MV.
+
+**Evidence.** Photon pencils on a 40 x 40 x 30 cm water box, energy within 19.5 cm of the
+axis, 2 x 10^8 pyRadMC histories against 10^7 TOPAS histories (Geant4 11.4.2, option 4).
+Difference in the energy of a depth window, %:
+
+| 18 MeV | 0-1 cm | 1-3 cm | 3-5 cm | 5-10 cm | 10-20 cm | 20-30 cm |
+|---|---|---|---|---|---|---|
+| both simple | -1.84 | -1.62 | -0.75 | +0.47 | +0.46 | +0.39 |
+| detailed pair only | +0.76 | +0.81 | +0.87 | +0.72 | +0.45 | +0.35 |
+| detailed positron only | -2.72 | -2.86 | -2.09 | -0.61 | -0.36 | -0.21 |
+| both detailed | -0.17 | -0.50 | -0.50 | -0.34 | -0.35 | -0.24 |
+
+| 6 MeV | 0-1 cm | 1-3 cm | 3-5 cm | 5-10 cm | 10-20 cm | 20-30 cm |
+|---|---|---|---|---|---|---|
+| both simple | -1.41 | +0.19 | -0.23 | -0.07 | -0.11 | -0.11 |
+| both detailed | +0.22 | +0.16 | -0.43 | -0.24 | -0.24 | -0.21 |
+
+At 6 MeV the first centimetre improves and the depth beyond 3 cm is 0.1 to 0.2 % further
+off. The maintainer decided without a comparison at 10 and 15 MeV.
+
+**Dose moved** (10 x 10 cm field in water, clinical spectra): at most +0.14, +0.31, +0.34
+and +0.39 % of the maximum at 6, 10, 15 and 18 MV, in the first centimetre.
+
+**Cost** (CUDA, thorax CT): 1.04 at 6 MV, 1.06 at 15 MV, 1.03 and 1.05 for the Dij, 1.00 for
+15 MeV electrons, 0.98 in 1.5 T. It was 1.36 and 1.52 before positrons had a kernel of their
+own (the entry above), which is why this was not proposed earlier.
+
+**Consequences.**
+
+- `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` selects no physics model any more. The matching-voxel
+  rule still reads it.
+- A source that emits positrons needs cross-section data 0.77 MeV above its maximum energy
+  by default (`run_energy_ceiling`).
+- `tests/validation/test_photon_depth_dose_topas.py` gates the 18 MeV depth dose at 1 % per
+  window and shows that the simple models fail it. Tests that used the default to mean the
+  simple models now name them (`tests/conftest.py`, `SIMPLE_PHYSICS`).
+- Two tests moved to the next declared seed after a scan with both model sets: the DVH
+  truncation gate (1 of 42 runs outside against 0 of 42) and the photon-splitting variance
+  test (its region-size guard, 4 of 8 against 2 of 8). No gate or history count changed.

@@ -44,6 +44,10 @@ def _grid() -> VoxelGrid:
     return VoxelGrid.uniform_water(shape=(12, 14, 20), spacing=(1.0, 1.0, 0.5))
 
 
+# Annihilation at rest: the only positron model a 19.8 MeV source can run on data to 20 MeV.
+AT_REST = PhysicsOptions(positron="moller-at-rest")
+
+
 class _AnalyticTo20MeV(AnalyticCrossSections):
     """Test instrument: the analytic source with its domain capped at 20 MeV.
 
@@ -118,7 +122,9 @@ class TestReference:
         assert depth_dose[15:].max() < 0.05 * depth_dose.max()  # beyond 7.5 cm: brems tail only
 
     def test_books_close_for_a_source_positron(self) -> None:
-        dij = _ref().run_dij(_PositronSpot(), n_histories_per_beamlet=200, n_batches=2, seed=SEED)
+        dij = _ref().run_dij(
+            _PositronSpot(), n_histories_per_beamlet=200, n_batches=2, seed=SEED, physics=AT_REST
+        )
         assert dij.energy_emitted == pytest.approx(200 * (19.8 + 2 * 0.51099895069), rel=1e-12)
         balance = dij.energy_deposited + dij.energy_escaped + dij.energy_unscored
         assert balance == pytest.approx(dij.energy_emitted, rel=1e-12)
@@ -199,7 +205,9 @@ class TestWarp:
             (_spots(), ENERGY),
             (_PositronSpot(), 19.8 + 2 * 0.51099895069),
         ):
-            dij = _warp(device).run_dij(source, n_histories_per_beamlet=500, n_batches=2, seed=SEED)
+            dij = _warp(device).run_dij(
+                source, n_histories_per_beamlet=500, n_batches=2, seed=SEED, physics=AT_REST
+            )
             n = source.n_beamlets * 500
             assert dij.energy_emitted == pytest.approx(n * per_history, rel=1e-6)
             balance = dij.energy_deposited + dij.energy_escaped + dij.energy_unscored
@@ -222,4 +230,6 @@ class TestWarp:
             warp_beamlet_sampler: ClassVar[Any] = object()
 
         with pytest.raises(ValueError, match="warp_beamlet_sampler"):
-            _warp(device).run_dij(_Declared(), n_histories_per_beamlet=2, n_batches=2, seed=SEED)
+            _warp(device).run_dij(
+                _Declared(), n_histories_per_beamlet=2, n_batches=2, seed=SEED, physics=AT_REST
+            )

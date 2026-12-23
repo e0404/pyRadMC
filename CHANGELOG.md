@@ -26,7 +26,9 @@ the analytic set is bit-identical. Hinge chords across matching voxels (`Added`)
 on by default for electron and positron runs at or below 30 MeV without a magnetic
 field (`Changed`): those default doses move; photon, VHEE and field runs do not.
 The Bethe-Heitler bremsstrahlung default (`Changed`) moves every electron and photon dose
-at or below 30 MeV on both backends. Warp's handling of an unset primary kind (`Fixed`)
+at or below 30 MeV on both backends. The detailed pair and positron models as the default
+(`Changed`) move every photon dose at or below 30 MeV whose beam makes pairs, and every
+dose with positrons, on both backends. Warp's handling of an unset primary kind (`Fixed`)
 moves Warp electron runs of host-sampled sources that leave the kind unset (they were
 photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
@@ -835,6 +837,20 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Changed
 
+- **Pairs and positrons use the detailed models at every energy (maintainer decision
+  2026-12-23); photon doses at or below 30 MeV move, on both backends.** `physics="auto"`
+  took `uniform-split` and `moller-at-rest` there and now takes `pair="bethe-heitler"` and
+  `positron="bhabha-in-flight"`, as it already did above. For a 10 x 10 cm field in water
+  the largest change is +0.14 % of the maximum dose at 6 MV, +0.31 % at 10 MV and +0.39 %
+  at 18 MV, in the first centimetre; at 10 cm depth the dose falls by 0.01 to 0.21 %.
+  Against TOPAS the 18 MeV build-up goes from 1.6 % low to 0.5 % low. On CUDA photon runs
+  take 4 % (6 MV) to 6 % (15 MV) longer, electron runs and runs in a field no longer. A
+  source that emits positrons itself now needs cross-section data 0.77 MeV above its
+  maximum energy by default. `PhysicsOptions(pair="uniform-split",
+  positron="moller-at-rest")` restores the previous result, a reasonable choice for photon
+  beams below about 10 MV (docs/getting-started.md; docs/decisions.md, "The detailed pair
+  and positron models at every energy").
+
 - **Bremsstrahlung photons follow the screened Bethe-Heitler spectrum at every energy
   (maintainer decision 2026-12-22); every default electron and photon dose at or below
   30 MeV moves, on both backends.** `physics="auto"` took the 1/k `thin-target` spectrum
@@ -882,6 +898,10 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   unchanged (1.00 to 1.01). The histories are the same; on CUDA the last bits of a
   deposit can differ, because the compiler fuses operations differently in each kernel
   (2 parts in 10^6 of the deposited energy in the one case of eight that moved).
+
+- **Warp keeps its device tables bounded per kind.** The small tables of the physics models
+  counted against the same bound as the 12 MB scattering grid and could push it out, so a
+  new cutoff uploaded it again. No dose changes.
 
 - **The correlated-Dij warning of `variance_csc` names region aggregates.** It now says
   the quadrature under-reports by up to about 1.5x in variance per voxel and by one to

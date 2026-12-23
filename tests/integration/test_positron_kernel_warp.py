@@ -25,6 +25,7 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import PencilBeamSource
 from tests.conftest import SEED
 from tests.integration.test_positron_in_flight_warp import (
+    AT_REST,
     DEVICES,
     IN_FLIGHT,
     MODEL_ALONE,
@@ -162,9 +163,9 @@ def test_a_run_without_positrons_is_the_electron_kernels(device: str) -> None:
     beam = PencilBeamSource(energy=1.0, position=(4.0, 4.0, -1.0), direction=(0, 0, 1.0))
     kwargs = dict(n_histories=8_000, n_batches=4, seed=SEED)
     own = _engine(device).run(beam, **kwargs, physics=IN_FLIGHT)
-    default = _engine(device).run(beam, **kwargs)
+    simple = _engine(device).run(beam, **kwargs, physics=AT_REST)
     assert own.dose.max() > 0.0
-    np.testing.assert_array_equal(own.dose, default.dose)
+    np.testing.assert_array_equal(own.dose, simple.dose)
 
 
 class TestSelection:

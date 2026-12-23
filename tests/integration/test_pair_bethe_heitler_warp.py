@@ -23,7 +23,7 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource, PencilBeamSource, Primary, Source
 from pyradmc.physics_options import CLINICAL_PHYSICS
 from pyradmc.rng import RNGState
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 from tests.integration.test_bethe_heitler_ref import _WideAnalyticWater
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
@@ -35,10 +35,11 @@ DEVICES = [
     pytest.param("cuda:0", marks=pytest.mark.gpu),
 ]
 BETHE_HEITLER = PhysicsOptions(pair="bethe-heitler")
+UNIFORM_SPLIT = PhysicsOptions(pair="uniform-split")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, pair="bethe-heitler")
 # The kernel and table tests isolate this model: with the 1/k spectrum the electron
 # kernel is the shared module's and takes no model data of its own.
-SIMPLE = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
+SIMPLE = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="thin-target")
 MODEL_ALONE = dataclasses.replace(SIMPLE, pair="bethe-heitler")
 ENERGY_MEV = 18.0
 
@@ -134,14 +135,14 @@ def test_device_dij_runs_the_model(device: str) -> None:
     common = dict(n_histories_per_beamlet=2_000, n_batches=4, seed=SEED)
     host = engine.run_dij(_beamlets(), **common, physics=BETHE_HEITLER)
     on_device = engine.run_dij_device(_beamlets(), **common, physics=BETHE_HEITLER).to_host()
-    default = engine.run_dij_device(_beamlets(), **common).to_host()
+    split = engine.run_dij_device(_beamlets(), **common, physics=UNIFORM_SPLIT).to_host()
 
     dose = on_device.dose_csc()
     assert dose.nnz > 0
     assert on_device.provenance is not None
     assert on_device.provenance.physics == RESOLVED
     assert (dose != host.dose_csc()).nnz == 0
-    assert (dose != default.dose_csc()).nnz > 0
+    assert (dose != split.dose_csc()).nnz > 0
     _closes(on_device)
 
 
@@ -160,16 +161,16 @@ def test_the_model_changes_the_transported_histories(device: str) -> None:
     engine = _engine(_phantom(), device)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED)
     default = engine.run(_beam(), **common)
-    split = engine.run(_beam(), **common, physics=PhysicsOptions(pair="uniform-split"))
+    split = engine.run(_beam(), **common, physics=UNIFORM_SPLIT)
     shared = engine.run(_beam(), **common, physics=BETHE_HEITLER)
-    assert split.dose.tobytes() == default.dose.tobytes()  # "auto" is the uniform split
-    assert shared.dose.tobytes() != default.dose.tobytes()
+    assert shared.dose.tobytes() == default.dose.tobytes()  # "auto" is bethe-heitler
+    assert split.dose.tobytes() != default.dose.tobytes()
 
 
 def test_kerma_mode_does_not_read_the_model(device: str) -> None:
     engine = _engine(_phantom(), device)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED, transport_electrons=False)
-    split = engine.run(_beam(), **common)
+    split = engine.run(_beam(), **common, physics=UNIFORM_SPLIT)
     shared = engine.run(_beam(), **common, physics=BETHE_HEITLER)
     assert split.dose.tobytes() == shared.dose.tobytes()
 

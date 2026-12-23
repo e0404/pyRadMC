@@ -120,7 +120,7 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # (pyradmc.physics.pair). The pair cross-section is the same for both.
         "pair": ProcessModels(
             models=("uniform-split", "bethe-heitler"),
-            auto_clinical="uniform-split",
+            auto_clinical="bethe-heitler",
             auto_high_energy="bethe-heitler",
         ),
         # "moller-at-rest": transported as an electron (Moller, no Bhabha),
@@ -131,7 +131,7 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # cross-sections are only consistent together (AGENTS.md 2.10).
         "positron": ProcessModels(
             models=("moller-at-rest", "bhabha-in-flight"),
-            auto_clinical="moller-at-rest",
+            auto_clinical="bhabha-in-flight",
             auto_high_energy="bhabha-in-flight",
         ),
         # "vacuum": outside the grid is vacuum (no AirGap, or the air ignored).
@@ -157,10 +157,11 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
 The keys are the field names of :class:`PhysicsOptions` and
 :class:`ResolvedPhysics`, in the same order.
 
-Every energy-keyed process has two models, a simple one and a more detailed one. For
-``pair`` and ``positron``, ``"auto"`` keeps the simple one at or below the threshold and
-takes the detailed one above it; for ``bremsstrahlung`` it takes the detailed one at
-every energy (an external benchmark decided it, docs/decisions.md). ``air_gap`` keys on
+Every energy-keyed process has two models, a simple one and a more detailed one, and
+``"auto"`` takes the detailed one on both sides of the threshold (external benchmarks
+decided it, docs/decisions.md). The simple ones remain as explicit choices; for photon
+beams below about 10 MV the simple pair and positron change little and run a few per
+cent faster (:class:`PhysicsOptions`). ``air_gap`` keys on
 the world and the entry point instead (see :class:`ProcessModels`). Adding a model
 appends its name to ``models``; making it the above-threshold default changes
 ``auto_high_energy``. Changing ``auto_clinical`` changes what every clinical run
@@ -190,6 +191,15 @@ class PhysicsOptions:
     model from the run. Naming a model pins that process whatever the run looks
     like, and leaves the others on ``"auto"``.
 
+    **Turning the detailed pair and positron models off.** For photon beams below about
+    10 MV, ``PhysicsOptions(pair="uniform-split", positron="moller-at-rest")`` is a
+    reasonable choice where speed matters: at 6 MV it lowers the dose by at most 0.14 %
+    of the maximum, in the first centimetre, and runs about 4 % faster on CUDA. The
+    difference grows with energy (0.31 % at 10 MV, 0.39 % at 18 MV), and it is an
+    explicit choice like any other: the validation tier certifies ``"auto"``. Turn both
+    off or neither: they act in opposite directions, and one alone is further from
+    TOPAS than both.
+
     Registered models (:data:`PHYSICS_MODELS`):
 
     ``bremsstrahlung``
@@ -209,8 +219,8 @@ class PhysicsOptions:
     ``pair``
         ``"uniform-split"`` — the kinetic energy is shared uniformly between the
         electron and the positron, both emitted forward
-        (:mod:`pyradmc.transport.photon`). What ``"auto"`` selects at or below
-        the high-energy threshold.
+        (:mod:`pyradmc.transport.photon`). What ``"auto"`` selected at or below
+        the high-energy threshold until 2026-12-23; only an explicit choice now.
 
         ``"bethe-heitler"`` — the sharing follows the screened Bethe-Heitler
         differential cross-section (uniform below 2 MeV, where that expression
@@ -219,12 +229,14 @@ class PhysicsOptions:
         approximations in :mod:`pyradmc.data.pair`). The pair cross-section is
         the source's either way: the two differ in how a pair's energy and
         direction are distributed, not in how often a pair is made. What
-        ``"auto"`` selects above the threshold.
+        ``"auto"`` selects at every energy: with the ``"bhabha-in-flight"``
+        positron it reproduces the TOPAS depth dose of 18 MeV photons, whose
+        build-up the simple pair and positron miss by 1.6 %.
     ``positron``
         ``"moller-at-rest"`` — a positron is transported as an electron (Moller
         scattering, no Bhabha distinction) and annihilates at rest
-        (:mod:`pyradmc.transport.electron`). What ``"auto"`` selects at or below
-        the high-energy threshold.
+        (:mod:`pyradmc.transport.electron`). What ``"auto"`` selected at or below
+        the high-energy threshold until 2026-12-23; only an explicit choice now.
 
         ``"bhabha-in-flight"`` — a positron loses energy by its own restricted
         collision stopping power, throws Bhabha delta rays (up to its whole
@@ -233,7 +245,7 @@ class PhysicsOptions:
         still annihilates at rest (:mod:`pyradmc.physics.bhabha`,
         :mod:`pyradmc.physics.annihilation`; what remains the electron's is
         listed in :mod:`pyradmc.transport.electron`). What ``"auto"`` selects
-        above the threshold.
+        at every energy.
 
     ``air_gap``
         ``"vacuum"`` — the space outside the transport grid is vacuum: a particle
@@ -537,7 +549,7 @@ def run_energy_ceiling(
     only a positron *the source starts* can exceed the source's maximum. So the
     ceiling is :math:`k_{max}` of the source's maximum energy when the run starts
     positrons under that model, and exactly ``max_energy_mev`` otherwise (the same
-    float: no clinical run's tables move).
+    float).
 
     Annihilation *at rest* emits 511 keV photons whatever the model, which a
     positron source softer than that also exceeds; that is the behaviour of the

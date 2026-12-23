@@ -35,8 +35,8 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
 
   - ``"moller-at-rest"``: **transported as an electron** (no Bhabha distinction
     — a stated, maintainer-approved approximation) and never annihilating in
-    flight. What ``"auto"`` selects at clinical energies.
-  - ``"bhabha-in-flight"`` (see :mod:`pyradmc.physics.bhabha`,
+    flight. An explicit choice since 2026-12-23.
+  - ``"bhabha-in-flight"``, what ``"auto"`` selects (see :mod:`pyradmc.physics.bhabha`,
     :mod:`pyradmc.physics.annihilation`, :mod:`pyradmc.data.positron`): the
     continuous loss follows the positron's own restricted collision stopping
     power and range; the discrete collision is **Bhabha**, open from ECUT (not

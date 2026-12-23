@@ -25,7 +25,7 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource, PencilBeamSource, Primary, Source
 from pyradmc.physics_options import CLINICAL_PHYSICS
 from pyradmc.rng import RNGState
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 from tests.integration.test_bethe_heitler_ref import _WideAnalyticWater
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
@@ -37,10 +37,11 @@ DEVICES = [
     pytest.param("cuda:0", marks=pytest.mark.gpu),
 ]
 IN_FLIGHT = PhysicsOptions(positron="bhabha-in-flight")
+AT_REST = PhysicsOptions(positron="moller-at-rest")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, positron="bhabha-in-flight")
 # The kernel and table tests isolate this model: with the 1/k spectrum the electron
 # kernel is the shared module's and takes no model data of its own.
-SIMPLE = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
+SIMPLE = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="thin-target")
 MODEL_ALONE = dataclasses.replace(SIMPLE, positron="bhabha-in-flight")
 ENERGY_MEV = 18.0
 
@@ -166,14 +167,14 @@ def test_device_dij_runs_the_model(device: str) -> None:
     common = dict(n_histories_per_beamlet=2_000, n_batches=4, seed=SEED)
     host = engine.run_dij(_beamlets(), **common, physics=IN_FLIGHT)
     on_device = engine.run_dij_device(_beamlets(), **common, physics=IN_FLIGHT).to_host()
-    default = engine.run_dij_device(_beamlets(), **common).to_host()
+    at_rest = engine.run_dij_device(_beamlets(), **common, physics=AT_REST).to_host()
 
     dose = on_device.dose_csc()
     assert dose.nnz > 0
     assert on_device.provenance is not None
     assert on_device.provenance.physics == RESOLVED
     assert (dose != host.dose_csc()).nnz == 0
-    assert (dose != default.dose_csc()).nnz > 0
+    assert (dose != at_rest.dose_csc()).nnz > 0
     _closes(on_device)
 
 
@@ -192,26 +193,26 @@ def test_the_model_changes_the_transported_histories(device: str) -> None:
     engine = _engine(_phantom(), device)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED)
     default = engine.run(_beam(), **common)
-    named = engine.run(_beam(), **common, physics=PhysicsOptions(positron="moller-at-rest"))
+    named = engine.run(_beam(), **common, physics=AT_REST)
     own = engine.run(_beam(), **common, physics=IN_FLIGHT)
-    assert named.dose.tobytes() == default.dose.tobytes()  # "auto" is moller-at-rest
-    assert own.dose.tobytes() != default.dose.tobytes()
+    assert own.dose.tobytes() == default.dose.tobytes()  # "auto" is bhabha-in-flight
+    assert named.dose.tobytes() != default.dose.tobytes()
 
 
 def test_electrons_take_the_electron_arms_in_the_models_kernel(device: str) -> None:
-    """Below the pair threshold no positron exists: the model's kernel gives the default's bits.
+    """Below the pair threshold no positron exists: the model's kernel gives the simple one's bits.
 
     The kernel compiled for the model carries the positron arm behind
     ``is_positron``; an electron in it must draw the same numbers and read the
-    same tables as in the default kernel.
+    same tables as in the simple model's kernel.
     """
     engine = _engine(_phantom(), device)
     beam = _beam(1.0)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED, primary_kind="electron")
-    default = engine.run(beam, **common)
+    simple = engine.run(beam, **common, physics=AT_REST)
     own = engine.run(beam, **common, physics=IN_FLIGHT)
-    assert default.dose.max() > 0.0
-    assert own.dose.tobytes() == default.dose.tobytes()
+    assert simple.dose.max() > 0.0
+    assert own.dose.tobytes() == simple.dose.tobytes()
 
 
 # -- one compiled electron kernel per model combination --------------------------------
@@ -350,7 +351,7 @@ class TestTables:
     def test_the_other_models_fields_are_placeholders(self) -> None:
         """A struct needs an array on every field; an unselected model's is one element."""
         engine = _engine(_phantom())
-        brems_only = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
+        brems_only = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="bethe-heitler")
         tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=brems_only)
         model = engine._model_tables_for(tab, "cpu")
         assert model.brems_cross_section.shape == (engine.cross_sections.n_materials, tab.n_points)

@@ -58,7 +58,7 @@ modalities can again differ by a measured decision. Resolved per call by
 """
 
 HIGH_ENERGY_PHYSICS_THRESHOLD_MEV: float = 30.0
-"""Maximum source energy above which ``"auto"`` physics selects the high-energy models.
+"""Maximum source energy above which a run counts as high-energy for ``"auto"``.
 
 Read by :func:`pyradmc.physics_options.resolve_physics`: a run whose source can emit
 above this resolves each ``"auto"`` process to its high-energy model, a run at or
@@ -67,15 +67,12 @@ decides which physics a run near it computes.
 
 **Provisional.** 30 MeV is the ceiling the default tabulated data is compiled to,
 i.e. the edge of what the clinical models are validated over; it has not been
-derived from a dosimetric comparison of the two model sets. It takes effect for two
-processes: above it ``"auto"`` selects ``"bethe-heitler"`` pair sharing and the
-``"bhabha-in-flight"`` positron, at or below it ``"uniform-split"`` and
-``"moller-at-rest"``. Bremsstrahlung is ``"bethe-heitler"`` on both sides. The pair and
-positron models differ measurably on *both* sides of it (percent-level changes of an
-18 MeV photon depth dose, ``examples/pair_positron_model_demo.py``), so where the
-switch sits — and whether the clinical side should switch too — is a decision the
-maintainer has still to take with a benchmark, not a property of 30 MeV. No
-shipped analytic run reaches it: that source's energy domain ends at 20 MeV.
+derived from a dosimetric comparison of the two model sets. Since 2026-12-23 every
+process's clinical and high-energy model is the same (``"bethe-heitler"``
+bremsstrahlung and pair sharing, the ``"bhabha-in-flight"`` positron), so today it
+selects no physics model. What still reads it is the matching-voxel rule's ``"auto"``
+(:func:`pyradmc.transport.electron.resolve_matching_voxel_tolerance`), and a future
+model whose two sides differ would.
 """
 
 # --- variance-reduction parameters -------------------------------------
