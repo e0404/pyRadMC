@@ -628,6 +628,13 @@ These outlive the work that produced them. Each is a live constraint, not histor
   (docs/decisions.md, "The field code in a kernel of its own", 2026-12-18). Keep field
   code under `wp.static(with_field)`, and cost a new feature on both kernels: register
   count, not the work done, set the field-free path's speed here.
+- **Under `"bhabha-in-flight"`, positrons run in a launch of their own.** Their code in the
+  shared kernel cost every electron up to 1.5 times the run time. `kernels.splits_positrons`
+  selects an electron-only and a positron-only kernel, launched at the same time on two CUDA
+  streams: one after the other, the few positrons keep the device waiting for their longest
+  history (docs/decisions.md, "Positrons in a kernel of their own", 2026-12-23). Keep
+  positron-only code under `is_positron`, which the electron-only kernel compiles out, and
+  keep both launches read-only on the queue they share.
 - **Variance-reduction CPU cost is unmeasured under controlled conditions.** The development
   laptop's power state drifts by several times, so only interleaved-median *ratios* are
   trustworthy on it. GPU cost is neutral (a warp retires with its longest thread). Absolute

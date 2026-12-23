@@ -6353,3 +6353,56 @@ fails one seed in four whatever the spectrum, so it only catches gross errors.
 
 **Standing consequence.** `CLINICAL_PHYSICS` no longer means "the simple models". A test or
 tool that needs the 1/k spectrum names `thin-target`.
+
+## Positrons in a kernel of their own, 2026-12-23
+
+**Finding.** The `bhabha-in-flight` code slowed every electron, not only positrons. With
+1 MeV photons, which cannot create a positron, the electron kernel took 141 ms with the
+model and 83 ms without it. The likely cause is the one found for the field code, register
+allocation for the kernel as written; the register counts were not read here.
+
+**Change.** `make_electron_kernel` takes a sixth key, `leptons`: both charges, electrons only
+or positrons only. Where `kernels.splits_positrons` says so (`bhabha-in-flight`), a drain
+round runs three launches over the same electron queue: `list_positrons` packs the slots
+that hold positrons, the positron kernel runs over that list, and the electron kernel skips
+them. The list uses the queue's `primary` column, which no electron kernel reads, so the
+queues need no more memory. `moller-at-rest` keeps one kernel: splitting it gained nothing
+(last column below). The reference loop is unchanged.
+
+**The two launches must overlap.** Launched one after the other, the split was worth much
+less: 1.10 to 1.17 at 15 MV, and in 1.5 T it was slower than the one kernel (1.17 against
+1.04). A chunk holds few positrons, so their launch cannot fill the device and lasts as long
+as its longest history: 1.1 ms after 4.2 ms for the electrons (15 MeV photons). On CUDA the
+positron launch therefore has its own high-priority stream, and the electrons fill the
+device around it. Both launches only read the shared queue, use disjoint RNG slots (a
+particle's stream lives at its queue slot) and add to the tallies and output queues by
+atomics.
+
+**Timing.** CUDA, RTX A6000, 3 mm thorax CT, tabulated media, three interleaved processes;
+median ratio to the current default models:
+
+| Workload | detailed pair and positron, one kernel | the same, split | default models, split |
+|---|---|---|---|
+| 6 MV field | 1.36 | 1.04 | 1.04 |
+| 15 MV field | 1.52 | 1.06 | 1.06 |
+| 15 MV field, 1.5 T | 1.04 | 0.98 | 0.99 |
+| 15 MeV electrons | 1.13 | 1.00 | 1.00 |
+| Dij, 6 MV, 100 beamlets | 1.27 | 1.03 | 1.03 |
+| Dij, 15 MV, 100 beamlets | 1.38 | 1.05 | 1.05 |
+
+Against `vhee-integration` 8a5f4d4 (three interleaved processes per version), 150 MeV
+electrons, which use the model by default, take 0.66 of the time (0.659, 0.656, 0.659). The
+default models stand at 1.00 to 1.01 in every workload above. The CPU was not timed. Cold
+compilation takes 2.3 s for the two kernels, 1.4 s for the one.
+
+**Doses.** The histories are the same. On the CPU the results were bit-identical to
+8a5f4d4 in all eight cases hashed, and on CUDA in seven of eight. The eighth, 15 MeV photons
+in 1.5 T, moved by 2 parts in 10^6 in deposited energy. The compiler fuses multiply-adds
+differently in each kernel it builds. With `fast_math` and `fuse_fp` both off the split and
+the one kernel agree in every bit, and
+`tests/integration/test_positron_kernel_warp.py` compares them that way: photon and positron
+beams, a field, the matching-voxel rule, dose to water, two lanes, all detailed models and
+a Dij.
+
+**Standing consequence.** The run time argument against the detailed positron model below
+30 MeV is gone. Whether it becomes the clinical default is a separate maintainer decision.

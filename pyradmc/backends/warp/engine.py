@@ -893,6 +893,8 @@ class _Workspace:
         self.fold = None
         self.drain_status = None
         self.drain_host = None
+        self.positron_count = None
+        self.positron_stream = None
         self._book = None
         self._book_views: dict = {}
 
@@ -946,6 +948,23 @@ class _Workspace:
                 kernels.DRAIN_STATUS_SLOTS, dtype=wp.int32, device="cpu", pinned=True
             )
         return self.drain_status, self.drain_host
+
+    def positron_buffers(self, stream):
+        """Return the drain's (positron-list length, positron stream) pair, made on demand.
+
+        Not tied to :meth:`fit`, like :meth:`drain_buffers`; the drain zeroes the
+        length before every listing, so nothing stale carries over. The stream is
+        ``None`` on the CPU. Its high priority places the few positrons first, so
+        that the electrons fill the device around their longest histories.
+        """
+        if self.positron_count is None:
+            self.positron_count = wp.zeros(1, dtype=wp.int32, device=self.device)
+            if stream is not None:
+                # As in drain_buffers: made on the default stream, used on the lane's.
+                wp.synchronize_stream(wp.get_stream(self.device))
+        if self.positron_stream is None and wp.get_device(self.device).is_cuda:
+            self.positron_stream = wp.Stream(self.device, priority=-1)
+        return self.positron_count, self.positron_stream
 
     def book(self, name: str) -> wp.array:
         """Return the one-element int64 energy counter ``name`` (a view of the book).
@@ -1005,6 +1024,8 @@ class _Workspace:
         if self.stream is None:
             self.stream = wp.Stream(self.device)
             self.staging = wp.zeros(1, dtype=wp.int32, device="cpu", pinned=True)
+            # Made here, on the calling thread, like the lane's own stream.
+            self.positron_buffers(self.stream)
         return _LaneResources(
             stream=self.stream,
             staging=self.staging,
@@ -1344,6 +1365,13 @@ def _reset_count(q: Queue, device: str, stream=None) -> None:
         q.count.zero_()
     else:
         _launch(kernels.fill_int32, 1, [q.count, 0], device, stream)
+
+
+def _lepton_launches(positron_model: int) -> tuple[int, ...]:
+    """Return the lepton selections one drain round launches, electrons first."""
+    if kernels.splits_positrons(positron_model):
+        return kernels.LEPTONS_ELECTRONS, kernels.LEPTONS_POSITRONS
+    return (kernels.LEPTONS_BOTH,)
 
 
 def _exact_segments(source: object) -> bool:
@@ -2007,9 +2035,9 @@ class WarpEngine:
             # Lanes launch from their own host threads and warp module loading is
             # not thread-safe: load the selected model's electron kernel module
             # here (the shared module for the default models, else its own).
-            photon_kernel, electron_kernel = self._kernels_for(tab, device, matching_tolerance)
-            wp.load_module(electron_kernel.module, device=device)
-            wp.load_module(photon_kernel.module, device=device)
+            for kernel in self._kernels_for(tab, device, matching_tolerance):
+                if kernel is not None:
+                    wp.load_module(kernel.module, device=device)
             # Shared counters use integer atomics and therefore need only one clear
             # for the whole concurrent run (done above). Each lane owns the state
             # whose writes are not commutative (queues, RNG slots, and its batch dose
@@ -3031,11 +3059,15 @@ class WarpEngine:
             codes = _kernel_physics_codes(resolved)
             model_kernels = (
                 kernels.make_photon_kernel(codes["pair"]),
-                kernels.make_electron_kernel(
-                    codes["bremsstrahlung"],
-                    codes["positron"],
-                    field=self._field_kernel,
-                    matching=matching_tolerance >= 0.0,
+                *(
+                    kernels.make_electron_kernel(
+                        codes["bremsstrahlung"],
+                        codes["positron"],
+                        field=self._field_kernel,
+                        matching=matching_tolerance >= 0.0,
+                        leptons=leptons,
+                    )
+                    for leptons in _lepton_launches(codes["positron"])
                 ),
             )
             for d in device_list:
@@ -4996,7 +5028,9 @@ class WarpEngine:
         # The kernels compiled for the models these tables were built under (one
         # kernel per model, not a run-time branch; see kernels.make_photon_kernel
         # and kernels.make_electron_kernel). Resolved once per drain, on the host.
-        photon_kernel, electron_kernel = self._kernels_for(tab, device, matching_tolerance)
+        photon_kernel, electron_kernel, positron_kernel = self._kernels_for(
+            tab, device, matching_tolerance
+        )
         photon_model_tables = self._photon_model_tables_for(tab, device)
         model_tables = self._model_tables_for(tab, device)
 
@@ -5030,9 +5064,11 @@ class WarpEngine:
                 max_blocks,
             )
 
-        def electron_round(dim, q_in, q_photon_out, q_electron_out, max_blocks=0):
+        def lepton_launch(
+            kernel, positron_count, on, dim, q_in, q_photon_out, q_electron_out, max_blocks
+        ):
             _launch(
-                electron_kernel,
+                kernel,
                 dim,
                 [
                     gi,
@@ -5056,9 +5092,10 @@ class WarpEngine:
                     matching_tolerance,
                     msc_model_gs,
                     dose_to_water,
+                    positron_count,
                 ],
                 device,
-                stream,
+                on,
                 max_blocks,
             )
 
@@ -5066,6 +5103,31 @@ class WarpEngine:
             # Every engine route passes its lane's pooled workspace; a bare call
             # gets a throwaway one, whose buffers are made on demand below.
             workspace = _Workspace(device)
+        listed = apart = None
+        if positron_kernel is not None:
+            listed, apart = workspace.positron_buffers(stream)
+        own = stream if stream is not None or apart is None else wp.get_stream(device)
+
+        def electron_round(dim, q_in, q_photon_out, q_electron_out, max_blocks=0):
+            outs = (q_photon_out, q_electron_out, max_blocks)
+            if positron_kernel is None:
+                lepton_launch(electron_kernel, 0, stream, dim, q_in, *outs)
+                return
+            # Positrons apart (kernels.splits_positrons): list them, then transport
+            # the listed positrons and the electrons, both out of ``q_in``. On CUDA
+            # the two run at the same time, positrons on a stream of their own: they
+            # are few, so alone their launch would leave the device idle until its
+            # longest history ends. Both only read ``q_in``, write disjoint RNG slots
+            # and meet in atomics, so their interleaving moves no bit.
+            _launch(kernels.fill_int32, 1, [listed, 0], device, stream)
+            _launch(kernels.list_positrons, dim, [q_in, listed], device, stream, max_blocks)
+            if apart is not None:
+                apart.wait_stream(own)
+            lepton_launch(positron_kernel, listed, apart, dim, q_in, *outs)
+            lepton_launch(electron_kernel, 0, stream, dim, q_in, *outs)
+            if apart is not None:
+                own.wait_stream(apart)
+
         rounds = self.drain_rounds
         if rounds is None:
             rounds = (
@@ -6194,16 +6256,27 @@ class WarpEngine:
 
     def _kernels_for(
         self, tab: Tables, device: str, matching_tolerance: float
-    ) -> tuple[wp.Kernel, wp.Kernel]:
-        """Return the ``(photon, electron)`` kernels compiled for a resident ``tab``'s models.
+    ) -> tuple[wp.Kernel, wp.Kernel, wp.Kernel | None]:
+        """Return a resident ``tab``'s ``(photon, electron, positron)`` kernels.
+
+        The third is ``None`` where the electron kernel carries both charges
+        (:func:`~pyradmc.backends.warp.kernels.splits_positrons`).
 
         ``matching_tolerance`` is the electron kernel's argument: negative for a run
         without the matching-voxel rule (``matching_voxel_tolerance=None``), which
         takes the kernel compiled without it (:func:`_matching_tolerance_arg`).
         """
         air_gap = int(self._model_entry(tab, device)[3])
-        return kernels.photon_kernel_for(tab, air_gap), kernels.electron_kernel_for(
-            tab, air_gap, self._field_kernel, matching_tolerance >= 0.0
+        electron_kernel, *positron_kernel = (
+            kernels.electron_kernel_for(
+                tab, air_gap, self._field_kernel, matching_tolerance >= 0.0, leptons
+            )
+            for leptons in _lepton_launches(int(tab.positron_model))
+        )
+        return (
+            kernels.photon_kernel_for(tab, air_gap),
+            electron_kernel,
+            positron_kernel[0] if positron_kernel else None,
         )
 
     @functools.cached_property
