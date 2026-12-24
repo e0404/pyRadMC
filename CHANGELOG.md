@@ -849,6 +849,16 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Changed
 
+- **Bremsstrahlung photons leave at the angle of Koch-Motz formula 2BS (2026-12-24); every
+  default electron dose moves slightly in its bremsstrahlung tail, on both backends.**
+  `bremsstrahlung="bethe-heitler"` used a simpler law that did not depend on the photon
+  energy and was too narrow. In 10 x 10 cm fields in water, 6 and 15 MV photon doses do not
+  change within 0.05 %, and 6 and 15 MeV electron doses not up to the practical range; the
+  tail beyond it moves by up to 2 % of itself, below 0.1 % of the maximum. At 100 to
+  200 MeV the dose within 5 mm of a pencil's axis falls by 2 to 3 % at the end of the range,
+  where it had been 2 to 4 % above TOPAS. No measurable run time. The random stream of
+  every run that radiates changes (docs/decisions.md, "The 2BS photon angle").
+
 - **`run_dij` on Warp holds its matrix once in host memory and hands it over faster.** The
   finished matrix was copied three times on its way out. A 400-spot VHEE field takes 16 to
   18 % less time and peaks at the matrix plus about 1.3 GB instead of at more than twice the

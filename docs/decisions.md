@@ -128,7 +128,8 @@ registry media, and it singled out the water 20 MeV anchor before that was corre
 - no Landau-Pomeranchuk-Migdal and no dielectric suppression (they matter well above
   1 GeV in condensed media);
 - the electron is not deflected by the emission;
-- the emission angle does not depend on the photon energy or on Z;
+- the emission angle does not depend on the photon energy or on Z (until 2026-12-24; since
+  then it follows formula 2BS, see "The 2BS photon angle");
 - the Coulomb correction, a high-energy result, is applied at every energy — the total
   is unaffected, being imposed by the normalization, but the shape below 1-2 MeV is
   the Born shape, not a partial-wave one;
@@ -6583,7 +6584,7 @@ screening, ten seeds, not merged) the three numbers become +1.5 +- 0.9, +1.5 +- 
 
 **Open.**
 
-- 2BS is not implemented; that is a physics change for the maintainer to decide.
+- 2BS was implemented the same day; see the next entry.
 - At 150 and 200 MeV the axis is 1.0 % low from 10 to 20 cm, and at 200 MeV also from 20 to
   30 cm. 2BS does not cure it and makes 20 to 40 cm at 200 MeV 0.5 to 1 % lower still. The
   r50 there is 0.5 % wide.
@@ -6593,3 +6594,68 @@ screening, ten seeds, not merged) the three numbers become +1.5 +- 0.9, +1.5 +- 
 **Binning at shallow depth.** With the geometric rings of 2026-12-15, r50 at 150 MeV and 5 cm
 reads 0.06 lower than on 1 mm rings: the radius there is 1.3 mm, about one TOPAS ring. Low
 values at 5 cm in that entry's range may be partly this.
+
+## The 2BS photon angle, 2026-12-24
+
+`bremsstrahlung="bethe-heitler"` now draws the photon's angle from Koch and Motz formula 2BS,
+which depends on the photon energy and on Z. It replaces the leading-order law on both
+engines; there is no switch, because the old law is the same model with a step left out.
+
+**The sampler.** The old law, `(1 + y)^-2` in `y = beta (1 + beta) gamma^2 (1 - cos theta)`, is
+exactly the proposal distribution of the published 2BS sampler (Bielajew, Mohan and Chui,
+PIRS-0203). It is drawn as before and accepted with probability `R(y) / R_max`: 1.2 rounds on
+average at 0.2 MeV, 2.0 at 15 MeV, 3.1 at 200 MeV. Checked against the formula transcribed
+independently in total energies, 0.2 to 300 MeV, soft photons to the tip, oxygen and tungsten.
+
+**Three choices.**
+
+- *The bound uses y = 0, 1 and y_max.* The recoil term `(k m / 2 E E')^2` moves the maximum
+  near `y = 1` for photons close to the tip; the two end values alone are too low by up to
+  1.86 (2 MeV). Three points miss the maximum by at most 0.17 %, covered by a 0.5 % margin.
+- *The recoil term is kept.* Geant4 11.4.2 declares it but leaves it at zero
+  (`G4Generator2BS`); EGSnrc has it.
+- *One screening constant per material*, the `Z^2`-weighted geometric mean of
+  `[Z (Z + 1)]^(1/3)`, from parameters the shape already carries. The angular CDF is within
+  0.002 of the sum over elements in every registry material. EGSnrc averages `Z (Z + 1)` by
+  atom number instead, which gives hydrogen in water more say than its share of the photons.
+
+EGSnrc's faster envelope, `(1 + y)^(-3/2)`, was not taken: its bound is exceeded by up to 1.5
+near the tip at 2 MeV.
+
+**Cost: none measurable.** Four interleaved processes per version, thorax CT, CUDA, time
+relative to before: 6 MV field 0.99, 15 MV field 0.99, 15 MeV electrons 1.00, 200 MeV electrons
+1.01, 6 MV Dij 1.00.
+
+**Clinical doses: only the bremsstrahlung tail moves.** 10 x 10 cm fields in water:
+
+- 6 and 15 MV photons: no change resolved. In the field at most 0.05 % of the local dose per
+  depth window, outside it at most 0.05 %, all within the noise.
+- 6 and 15 MeV electrons: unchanged to the practical range within 0.02 %. Beyond it, inside the
+  field, the tail falls by 0.3 to 2 % of itself; outside the field it mostly rises, by up to 2 %. All
+  of this is below 0.1 % of the maximum dose.
+
+**VHEE pencils against TOPAS** (2BS as well), same data and method as the entry above, ten
+seeds of 4e5 electrons. Dose within 5 mm of the axis, percent from TOPAS, per 10 cm:
+
+| depth, cm | 0-10 | 10-20 | 20-30 | 30-40 | 40-50 | 50-60 | 60-70 | standard error |
+|---|---|---|---|---|---|---|---|---|
+| 100 MeV, before | +0.1 | +0.0 | +1.3 | +2.5 | +4.3 | | | 0.0 to 0.8 |
+| 100 MeV, 2BS | +0.1 | -0.2 | +0.1 | +2.0 | +1.6 | | | 0.0 to 0.7 |
+| 150 MeV, before | -0.2 | -1.0 | -0.4 | +0.2 | +2.3 | +3.9 | | 0.0 to 0.8 |
+| 150 MeV, 2BS | -0.2 | -1.2 | -1.2 | -0.7 | +0.3 | +1.3 | | 0.0 to 0.8 |
+| 200 MeV, before | -0.1 | -1.0 | -1.0 | -0.4 | +0.5 | +1.8 | +2.3 | 0.0 to 0.8 |
+| 200 MeV, 2BS | -0.1 | -1.0 | -1.5 | -1.3 | -0.5 | +0.2 | +0.5 | 0.0 to 0.9 |
+
+The excess at the end of the range is gone at 200 MeV and reduced to 1.6 and 1.3 % at
+100 and 150 MeV. From 20 to 40 cm at 150 and 200 MeV the axis is now further off, 0.7 to 1.5 % low:
+the old angle was hiding part of a deficit that has another cause.
+
+| | 100 MeV | 150 MeV | 200 MeV |
+|---|---|---|---|
+| r50 / TOPAS, 4 cm to the end | 0.990-1.000 | 1.001-1.011 | 1.001-1.009 |
+| r90 / TOPAS, 4 cm to the end | 0.988-1.001 | 0.995-1.009 | 0.992-1.009 |
+| largest depth-dose difference in 1 cm steps, % of local dose | 1.0 | 0.5 | 0.5 |
+| the same, % of the maximum | 0.2 | 0.4 | 0.5 |
+
+**Open.** The axis deficit from 10 to 40 cm at 150 and 200 MeV, with an r50 up to 1 % wide; and
+the 6 to 10 % deficit more than 5 cm from the axis in the first 10 cm.

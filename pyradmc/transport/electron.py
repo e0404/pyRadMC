@@ -25,7 +25,7 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   - ``"bethe-heitler"`` (see :mod:`pyradmc.physics.brems_bh`): a discrete channel
     distance-sampled together with Moller from the cross-section for photons above
     PCUT, the event at the end of the substep; photon energy from the screened
-    Bethe-Heitler shape, emission angle from the Lorentz-boosted law, the electron
+    Bethe-Heitler shape, emission angle from Koch & Motz formula 2BS, the electron
     not deflected; the radiative stopping power restricted to photons below PCUT
     joins the continuous deposit.
 - **Positrons**, in one of two models (:mod:`pyradmc.physics_options`). Under
@@ -178,7 +178,7 @@ from pyradmc.physics.brems import (
 )
 from pyradmc.physics.brems_bh import (
     sample_bethe_heitler_photon_energy,
-    sample_bremsstrahlung_one_minus_cos_theta,
+    sample_bremsstrahlung_2bs_one_minus_cos_theta,
 )
 from pyradmc.physics.direction import rotate_direction, rotate_direction_one_minus_cos
 from pyradmc.physics.lorentz import (
@@ -1548,13 +1548,14 @@ def electron_steps(
         if brems_event:
             if e > pcut:
                 # Photon energy from the screened shape at the electron's current
-                # energy; emission angle from the boosted-isotropic law about the
-                # electron's direction, uniform azimuth. The electron keeps its
+                # energy; emission angle from formula 2BS at that photon energy, about
+                # the electron's direction, uniform azimuth. The electron keeps its
                 # direction (stated approximation of the model) and pays k.
-                k = sample_bethe_heitler_photon_energy(
-                    e, pcut, *cross_sections.bremsstrahlung_screening(material)[:5], rng_state
+                screening = cross_sections.bremsstrahlung_screening(material)
+                k = sample_bethe_heitler_photon_energy(e, pcut, *screening[:5], rng_state)
+                one_minus_cos = sample_bremsstrahlung_2bs_one_minus_cos_theta(
+                    e, k, screening.z_ratio, screening.g_nuc, rng_state
                 )
-                one_minus_cos = sample_bremsstrahlung_one_minus_cos_theta(e, rng_state)
                 phi = 2.0 * math.pi * uniform(rng_state)
                 photon_dir = rotate_direction_one_minus_cos(ux, uy, uz, one_minus_cos, phi)
                 if k > pcut:

@@ -19,12 +19,23 @@ from scipy import integrate, stats
 
 from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.bethe_heitler import screening_parameters
-from pyradmc.data.materials import AIR, CORTICAL_BONE, MATERIALS, TUNGSTEN, WATER
+from pyradmc.data.materials import (
+    AIR,
+    CORTICAL_BONE,
+    MATERIALS,
+    STANDARD_ATOMIC_WEIGHT,
+    TUNGSTEN,
+    WATER,
+)
 from pyradmc.physics.brems import sample_bremsstrahlung_energy
 from pyradmc.physics.brems_bh import (
     bethe_heitler_rejection_bound,
     bethe_heitler_shape,
+    bremsstrahlung_2bs_bound,
+    bremsstrahlung_2bs_screening,
+    bremsstrahlung_2bs_shape,
     sample_bethe_heitler_photon_energy,
+    sample_bremsstrahlung_2bs_one_minus_cos_theta,
     sample_bremsstrahlung_cos_theta,
     sample_bremsstrahlung_one_minus_cos_theta,
 )
@@ -164,6 +175,179 @@ class TestPhotonEnergySampling:
         assert 0.6 < efficiency <= 1.0, (
             f"efficiency {efficiency:.3f} at T={energy} MeV in {MATERIALS[material].name}"
         )
+
+
+def _reduced_angle_maximum(energy: float) -> float:
+    """``y`` of backward emission: ``y = beta (1 + beta) gamma^2 (1 - cos theta)`` at 2."""
+    gamma = 1.0 + energy / ELECTRON_MASS_MEV
+    beta = math.sqrt(1.0 - 1.0 / gamma**2)
+    return 2.0 * beta * (1.0 + beta) * gamma**2
+
+
+def koch_motz_2bs(
+    y: np.ndarray, energy: float, k: float, elements: tuple[tuple[float, float], ...]
+) -> np.ndarray:
+    """Koch & Motz (1959) formula 2BS per ``dy``, summed over ``(Z, weight)`` pairs.
+
+    Transcribed from the published form in total energies ``E0`` and ``E`` (with the
+    ``Z^2 -> Z (Z + 1)`` replacement of PIRS-0203 in the screening term), not from the
+    module under test, which works with ratios.
+    """
+    e0 = energy + ELECTRON_MASS_MEV
+    e1 = e0 - k
+    total = np.zeros_like(y)
+    for z, weight in elements:
+        inverse_m = (k * ELECTRON_MASS_MEV / (2.0 * e0 * e1)) ** 2 + (z * (z + 1.0)) ** (
+            1.0 / 3.0
+        ) / (111.0 * (y + 1.0)) ** 2
+        bracket = (e0**2 + e1**2) / ((y + 1.0) ** 2 * e0**2) - 4.0 * y * e1 / ((y + 1.0) ** 4 * e0)
+        total += weight * (
+            16.0 * y * e1 / ((y + 1.0) ** 4 * e0)
+            - (e0 + e1) ** 2 / ((y + 1.0) ** 2 * e0**2)
+            - bracket * np.log(inverse_m)
+        )
+    return total
+
+
+def two_bs_cdf(
+    x: np.ndarray, energy: float, k: float, elements: tuple[tuple[float, float], ...]
+) -> np.ndarray:
+    """P(1 - cos(theta) <= x) under :func:`koch_motz_2bs`, by quadrature."""
+    y_max = _reduced_angle_maximum(energy)
+    # Uniform in the CDF of 1/(1 + y)^2, where the integrand varies only slowly.
+    t = np.linspace(0.0, 1.0, 40_001)
+    y = t * y_max / (1.0 + y_max * (1.0 - t))
+    density = koch_motz_2bs(y, energy, k, elements) * (1.0 + y) ** 2
+    cumulative = integrate.cumulative_simpson(density, x=t, initial=0.0)
+    reduced = 0.5 * y_max * np.asarray(x, dtype=np.float64)
+    return np.interp(reduced * (1.0 + y_max) / (y_max * (1.0 + reduced)), t, cumulative) / float(
+        cumulative[-1]
+    )
+
+
+def two_bs_p_value(
+    x: np.ndarray, energy: float, k: float, elements: tuple[tuple[float, float], ...]
+) -> float:
+    """Chi-squared of ``1 - cos`` samples in 40 bins of equal 2BS probability."""
+    assert np.all(x >= 0.0)
+    assert np.all(x <= 2.0 + 1.0e-6)
+    u = two_bs_cdf(x, energy, k, elements)
+    observed, _ = np.histogram(u, bins=np.linspace(0.0, 1.0 + 1.0e-9, 41))
+    return float(stats.chisquare(observed).pvalue)
+
+
+def effective_charge(material: int) -> float:
+    """The element-like Z with the material's 2BS screening constant."""
+    args = _shape_args(material)
+    z_z1 = (bremsstrahlung_2bs_screening(args[0], args[3]) * 111.0**2) ** 3
+    return 0.5 * (math.sqrt(1.0 + 4.0 * z_z1) - 1.0)
+
+
+def _element_weights(material: int) -> tuple[tuple[float, float], ...]:
+    """``(Z, n Z^2)`` of every element, the share of the nuclear bremsstrahlung."""
+    return tuple(
+        (float(z), w / STANDARD_ATOMIC_WEIGHT[z] * z * z)
+        for z, w in MATERIALS[material].composition
+    )
+
+
+# (kinetic energy, photon energy as a fraction of it): soft, middle and near the tip.
+ANGLE_CASES = [(t, f) for t in (0.2, 2.0, 20.0, 300.0) for f in (0.25, 0.6, 0.98)]
+
+
+class TestTwoBSAngle:
+    """Emission angle from formula 2BS: depends on the photon energy and on Z."""
+
+    N = 20_000
+
+    @staticmethod
+    def _samples(energy: float, k: float, z: float, n: int, stream: int) -> np.ndarray:
+        return _draw(
+            lambda s: sample_bremsstrahlung_2bs_one_minus_cos_theta(
+                energy, k, 1.0 / z, z ** (-1.0 / 3.0), s
+            ),
+            n,
+            stream,
+        )
+
+    @pytest.mark.parametrize("z", [8.0, 74.0])
+    @pytest.mark.parametrize(("energy", "fraction"), ANGLE_CASES)
+    def test_angle_matches_koch_motz_2bs(self, energy: float, fraction: float, z: float) -> None:
+        """Chi-squared against the published formula, in oxygen and tungsten."""
+        k = fraction * energy
+        x = self._samples(energy, k, z, self.N, stream=720)
+        p_value = two_bs_p_value(x, energy, k, ((z, 1.0),))
+        assert p_value > 0.01, f"2BS angle off at T={energy}, k={k:g}, Z={z:g}: p={p_value:.2e}"
+
+    @pytest.mark.parametrize(
+        ("energy", "fraction"),
+        [(2.0, 0.25), (20.0, 0.25), (20.0, 0.6), (300.0, 0.25), (300.0, 0.6)],
+    )
+    def test_oracle_rejects_the_boosted_law(self, energy: float, fraction: float) -> None:
+        """Power: the proposal law without the rejection step must fail.
+
+        Only where the two differ: towards the photon tip the recoil term flattens the
+        2BS factor and the laws approach each other.
+        """
+        x = _draw(
+            lambda s: sample_bremsstrahlung_one_minus_cos_theta(energy, s), self.N, stream=720
+        )
+        assert two_bs_p_value(x, energy, fraction * energy, ((8.0, 1.0),)) < 1.0e-6
+
+    @pytest.mark.parametrize("z", [1.0, 8.0, 20.0, 82.0])
+    @pytest.mark.parametrize("energy", [0.0501, 0.2, 0.5, 1.0, 2.0, 6.0, 20.0, 100.0, 300.0])
+    def test_bound_dominates_the_shape_and_the_shape_is_positive(
+        self, energy: float, z: float
+    ) -> None:
+        """The two things rejection needs, on a dense grid up to the photon tip.
+
+        Near the tip the maximum is close to ``y = 1``, not at an end of the range: a
+        bound from the two ends alone is too low by up to 1.86 there (2 MeV).
+        """
+        screening = bremsstrahlung_2bs_screening(1.0 / z, z ** (-1.0 / 3.0))
+        y_max = _reduced_angle_maximum(energy)
+        y = np.unique(np.clip(np.concatenate(([0.0], np.geomspace(1e-3, y_max, 1500))), 0, y_max))
+        for k in np.unique(np.concatenate((np.geomspace(K_CUT, energy, 12), [0.99 * energy]))):
+            k = min(float(k), energy)
+            bound = bremsstrahlung_2bs_bound(energy, k, y_max, screening)
+            shape = np.array([bremsstrahlung_2bs_shape(energy, k, float(v), screening) for v in y])
+            assert np.all(shape > 0.0)
+            assert np.all(shape <= bound), f"bound exceeded by {shape.max() / bound - 1:.2e}"
+
+    @pytest.mark.parametrize("energy", [0.2, 2.0, 6.0, 20.0, 200.0, 300.0])
+    def test_rejection_efficiency_is_bounded(self, energy: float) -> None:
+        """Acceptance above 0.19 in oxygen for every photon energy (0.21 at 300 MeV)."""
+        screening = bremsstrahlung_2bs_screening(1.0 / 8.0, 8.0 ** (-1.0 / 3.0))
+        y_max = _reduced_angle_maximum(energy)
+        t = (np.arange(2_000) + 0.5) / 2_000
+        for k in np.geomspace(K_CUT, energy, 8):
+            k = min(float(k), energy)
+            shape = [
+                bremsstrahlung_2bs_shape(energy, k, float(v), screening)
+                for v in t * y_max / (1.0 + y_max * (1.0 - t))
+            ]
+            efficiency = float(np.mean(shape)) / bremsstrahlung_2bs_bound(
+                energy, k, y_max, screening
+            )
+            assert 0.19 < efficiency <= 1.0
+
+    @pytest.mark.parametrize("z", [1.0, 8.0, 74.0])
+    def test_screening_term_of_an_element(self, z: float) -> None:
+        """``[Z (Z + 1)]^(1/3) / 111^2``, exactly, from the material's two parameters."""
+        assert bremsstrahlung_2bs_screening(1.0 / z, z ** (-1.0 / 3.0)) == pytest.approx(
+            (z * (z + 1.0)) ** (1.0 / 3.0) / 111.0**2, rel=1.0e-12
+        )
+
+    @pytest.mark.parametrize("material", range(len(MATERIALS)))
+    @pytest.mark.parametrize("energy", [2.0, 20.0, 300.0])
+    def test_one_screening_term_stands_for_the_mixture(self, energy: float, material: int) -> None:
+        """The compound rule against the sum over elements: CDFs within 0.002."""
+        x = 2.0 * np.geomspace(1.0e-3 / _reduced_angle_maximum(energy), 1.0, 300)
+        for fraction in (0.05, 0.5, 0.95):
+            k = fraction * energy
+            exact = two_bs_cdf(x, energy, k, _element_weights(material))
+            averaged = two_bs_cdf(x, energy, k, ((effective_charge(material), 1.0),))
+            assert np.max(np.abs(exact - averaged)) < 2.0e-3
 
 
 class TestEmissionAngle:
