@@ -224,7 +224,7 @@ bremsstrahlung_step_parameters = _p.bremsstrahlung_step_parameters
 sample_bremsstrahlung_energy = _p.sample_bremsstrahlung_energy
 walked_emission_probability = _p.walked_emission_probability
 sample_bethe_heitler_photon_energy = _p.sample_bethe_heitler_photon_energy
-sample_bremsstrahlung_one_minus_cos_theta = _p.sample_bremsstrahlung_one_minus_cos_theta
+sample_bremsstrahlung_2bs_one_minus_cos_theta = _p.sample_bremsstrahlung_2bs_one_minus_cos_theta
 sample_bhabha_delta_energy = _p.sample_bhabha_delta_energy
 bhabha_direction_cosines = _p.bhabha_direction_cosines
 sample_annihilation_photon_energy = _p.sample_annihilation_photon_energy
@@ -4123,7 +4123,7 @@ def make_electron_kernel(
                     event_pending = False
                     if e > pcut:
                         # Mirror of the reference loop: photon energy from the screened
-                        # shape at the current energy, emission angle about the
+                        # shape at the current energy, 2BS emission angle about the
                         # electron's direction, uniform azimuth; the electron keeps its
                         # direction and pays k. The angle travels as 1 - cos(theta):
                         # float32 cannot hold the cosine of an angle of order 1/gamma.
@@ -4137,7 +4137,13 @@ def make_electron_kernel(
                             model.brems_screening[mat, 4],
                             state,
                         )
-                        one_minus_cos = sample_bremsstrahlung_one_minus_cos_theta(e, state)
+                        one_minus_cos = sample_bremsstrahlung_2bs_one_minus_cos_theta(
+                            e,
+                            k,
+                            model.brems_screening[mat, 0],
+                            model.brems_screening[mat, 3],
+                            state,
+                        )
                         phi = 2.0 * math.pi * uniform(state)
                         px, py, pz = rotate_direction_one_minus_cos(ux, uy, uz, one_minus_cos, phi)
                         if k > pcut:

@@ -91,7 +91,7 @@ result = engine.run(
 | Process | Registered models | What it does |
 |---|---|---|
 | `bremsstrahlung` | `thin-target` | 1/k photon spectrum, emitted along the electron's direction |
-| | `bethe-heitler` | screened Bethe-Heitler spectrum, emitted at an angle of order 1/γ; same radiative stopping power |
+| | `bethe-heitler` | screened Bethe-Heitler spectrum, emitted at an angle of order 1/γ that depends on the photon energy (Koch-Motz 2BS); same radiative stopping power |
 | `pair` | `uniform-split` | kinetic energy shared uniformly, both leptons emitted forward |
 | | `bethe-heitler` | screened Bethe-Heitler sharing (uniform below 2 MeV), each lepton at its own angle of order 1/γ; same pair cross-section |
 | `positron` | `moller-at-rest` | transported as an electron (no Bhabha), annihilation at rest |

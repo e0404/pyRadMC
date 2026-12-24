@@ -18,6 +18,7 @@ one by 3e-6, about fifty float32 steps, which is why the kernel carries
 from __future__ import annotations
 
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -27,7 +28,6 @@ from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.materials import MATERIALS, WATER
 from pyradmc.data.pair import pair_screening_parameters, pair_sharing_dcs
 from tests.conftest import SEED
-from tests.physics.test_warp_bethe_heitler import _angle_p_value
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -123,6 +123,24 @@ def _sharing_p_value(kinetic: np.ndarray, energy: float, uniform_law: bool = Fal
     expected = expected * (kinetic.size / expected.sum())
     assert np.all(expected > 20.0), "rebin: chi-squared needs counts"
     return float(stats.chisquare(observed, expected).pvalue)
+
+
+def _angle_p_value(x: np.ndarray, energy: float) -> float:
+    """Chi-squared of ``1 - cos`` in 40 equal-probability bins of the leading-order law.
+
+    From the closed-form inverse ``x(u) = 2 (1 - beta)(1 - u) / (1 - beta + 2 beta u)``;
+    binned in ``x`` itself so the oracle does not round the angle the way a cosine
+    would.
+    """
+    total = energy + ELECTRON_MASS_MEV
+    beta = math.sqrt(energy * (energy + 2.0 * ELECTRON_MASS_MEV)) / total
+    one_minus_beta = (ELECTRON_MASS_MEV / total) ** 2 / (1.0 + beta)
+    u = np.linspace(1.0, 0.0, 41)
+    edges = 2.0 * one_minus_beta * (1.0 - u) / (one_minus_beta + 2.0 * beta * u)
+    edges[0], edges[-1] = 0.0, 2.0 + 1.0e-6
+    observed, _ = np.histogram(x, bins=edges)
+    assert observed.sum() == x.size, "a sample fell outside [0, 2]"
+    return float(stats.chisquare(observed).pvalue)
 
 
 @pytest.mark.parametrize(("column", "energy"), list(enumerate(ENERGIES)))

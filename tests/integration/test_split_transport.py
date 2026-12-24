@@ -95,14 +95,14 @@ class TestVarianceReduction:
     region. Both runs are on the reference at one seed, so the comparison is
     deterministic; the measured ratio is well clear of the asserted bound.
 
-    The seed is the second of ``SEED + 104729 k``. Under the detailed pair and positron
-    models the first leaves 180 voxels in the region, below the guard of 200; over
-    ``k = 0`` to ``7`` (2026-12-23) the guard fails at 4 seeds with them and 2 with the
-    simple ones, while the ratio is 0.61 to 0.69 and 0.60 to 0.68: noise of the region's
-    size, not of what is tested.
+    The seed is the fifth of ``SEED + 104729 k``, the first that leaves more than the
+    guard's 200 voxels in the region with the 2BS photon angle. The region holds about 200
+    voxels on average, so the guard is a coin toss: over ``k = 0`` to ``7`` (2026-12-24) it
+    fails at 4 seeds with that angle and at 4 without, while the ratio is 0.59 to 0.68 and
+    0.61 to 0.69: noise of the region's size, not of what is tested.
     """
 
-    VARIANCE_SEED = SEED + 104729
+    VARIANCE_SEED = SEED + 4 * 104729
 
     def test_high_dose_variance_falls_at_matched_histories(
         self, monkeypatch: pytest.MonkeyPatch
