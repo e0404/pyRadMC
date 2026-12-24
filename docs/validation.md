@@ -250,8 +250,9 @@ windows of 0.5 to 10 cm:
 
 A second comparison covers the width of VHEE pencil beams in water at 100, 150 and 200 MeV,
 from 5 to 70 cm depth. The radius holding half the energy is 0.99 to 1.01 of TOPAS's, and the
-radius holding 90 % is 0.98 to 1.01. The depth dose agrees within 0.9 % to 60 cm; at 200 MeV it
-is 1.2 % high at 70 cm
+radius holding 90 % is 0.98 to 1.02. In 1 cm steps the depth dose agrees within 0.9 % of its
+maximum, or 1.5 % of the local dose. Within 5 mm of the axis, pyRadMC is 2 to 5 % high beyond
+20 cm depth at 100 MeV and beyond 30 cm at 150 MeV
 ([decision record](decisions.md#vhee-pencil-widths-against-topas-repeated-2026-12-24)).
 
 Only the 15 MeV water depth dose is a test in the validation tier

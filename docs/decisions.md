@@ -6572,4 +6572,15 @@ error of the energy is at least 0.1 to 0.35 % (TOPAS, bins taken as independent)
 in the 2026-12-15 range may be partly this. Deeper than 10 cm the two binnings agree within
 0.002 in r50 and 0.009 in r90.
 
-**Open.** At 200 MeV and 70 cm the energy is still 1.2 % high (+1.6 % before). Not explained.
+**Between the tabulated depths.** Every 1 cm slab over the full depth, and radii every 2 cm:
+the energy differs by at most 0.5 / 0.7 / 0.8 % of the depth-dose maximum at 100 / 150 /
+200 MeV, or 1.5 / 1.1 / 1.4 % of the local value; r50 is 0.989-1.013 and r90 0.978-1.016.
+
+**Open, not explained.**
+
+- At 200 MeV the energy is 0.9 % low around 15 cm and about 1 % high from 48 to 55 cm and
+  beyond 67 cm (+1.2 % at 70 cm, +1.6 % before), five or more standard errors each.
+- Within 5 mm of the axis pyradmc is high at depth: +2.6 +- 0.2 % at 20-30 cm for 100 MeV,
+  +3.0 +- 0.4 % at 30-40 cm and +5 +- 1 % at 50-60 cm for 150 MeV. At 200 MeV it is 1.3 %
+  low from 10 to 40 cm instead. TOPAS errors take bins as independent, so these are lower
+  bounds.
