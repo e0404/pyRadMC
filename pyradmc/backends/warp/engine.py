@@ -2782,9 +2782,10 @@ class WarpEngine:
             which reads each group's block back, this method keeps the whole matrix
             on the device: 24 bytes an entry (int64 index, float64 dose and sigma;
             12 under ``storage="compact"``) beside the dense group maps while the groups
-            accumulate, and 32 (16) bytes an entry while they are concatenated. After each group it books that output
-            against the memory free once the transport state was allocated,
-            projecting the matrix from the entries per column so far. If the dense
+            accumulate, and 32 (16) bytes an entry while they are concatenated. After
+            each group it books that output against the memory free once the transport
+            state was allocated, projecting the matrix from the entries per column so
+            far. If the dense
             maps no longer fit beside it, an auto-sized ``beamlet_group_size``
             shrinks for the groups still to come (bit-inert, like every grouping);
             an explicit one is kept. If the matrix still cannot fit, the call raises
