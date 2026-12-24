@@ -6538,3 +6538,38 @@ Run times agree within 5 % for all of them on both routes. The stochastic column
 but its roulette adds a median 3 % noise per voxel in the 1 to 10 % region at 200 MeV and 12 %
 at 6 MV, so it stays a separate choice. On the device a compact block is converted after
 compaction, one field at a time, and peaks at 28 bytes an entry; `run_dij_device` books that.
+
+## VHEE pencil widths against TOPAS, repeated, 2026-12-24
+
+**Why.** The comparison of 2026-12-15 ("Forward elastic tail in the tabulated scattering
+power") predates the angular-gap fix, the spin factor in the GS shape and the
+Bethe-Heitler, pair and positron defaults. It is repeated on 7517311 against the same TOPAS
+data (OpenTOPAS 4.3, option 4, 0.05 mm cuts, 1e5 histories, 1 mm rings and depth bins).
+
+**Setup.** Zero-width pencil in water, Warp CUDA, defaults, 0.5 x 0.5 x 0.1 cm voxels,
+deposit resolution 0.05 cm, three seeds of 4e5 histories. Scored on TOPAS's own 1 mm rings
+to 19.5 cm. Radii holding 50 and 90 % of the energy in a 1 cm depth window, and the energy in
+that window, as ratios to TOPAS:
+
+| depth (cm) | 100 MeV r50, r90, energy | 150 MeV r50, r90, energy | 200 MeV r50, r90, energy |
+|---|---|---|---|
+| 5 | 0.997, 0.982, -0.4 % | 1.010, 0.993, -0.2 % | 1.012, 0.985, -0.3 % |
+| 10 | 0.998, 0.995, -0.2 % | 1.003, 0.990, -0.6 % | 1.008, 1.003, -0.3 % |
+| 20 | 0.998, 1.000, -0.1 % | 0.998, 1.000, -0.5 % | 1.004, 0.998, -0.7 % |
+| 30 | 0.994, 0.995, +0.5 % | 1.002, 1.000, -0.0 % | 1.005, 1.006, -0.3 % |
+| 40 | 1.000, 0.996, +0.2 % | 0.998, 0.998, -0.2 % | 1.008, 1.006, +0.1 % |
+| 50 | 0.995, 0.984, -0.5 % | 0.995, 0.999, +0.1 % | 1.008, 1.012, +0.8 % |
+| 60 | - | 0.996, 0.999, +0.5 % | 1.006, 0.999, +0.4 % |
+| 70 | - | - | 1.001, 0.995, +1.2 % |
+
+The standard error of the pyradmc radii is at most 0.004, mostly 0.001. TOPAS has a twelfth
+of the histories and no repeated seeds, so its share is not measured; scaled from the pyradmc
+spread it is mostly below 0.007, and about 0.014 for r90 at 5 cm and 200 MeV. The standard
+error of the energy is at least 0.1 to 0.35 % (TOPAS, bins taken as independent).
+
+**Binning at shallow depth.** With the earlier geometric rings r50 at 150 MeV and 5 cm reads
+0.947 instead of 1.010: the radius there is 1.3 mm, about one TOPAS ring. Low values at 5 cm
+in the 2026-12-15 range may be partly this. Deeper than 10 cm the two binnings agree within
+0.002 in r50 and 0.009 in r90.
+
+**Open.** At 200 MeV and 70 cm the energy is still 1.2 % high (+1.6 % before). Not explained.
