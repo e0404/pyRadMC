@@ -248,12 +248,11 @@ windows of 0.5 to 10 cm:
   pyRadMC at the tissue's reference density, Geant4 at the bulk density
   ([decision record](decisions.md#density-effect-at-reference-density-slab-check-against-topas-2026-12-22)).
 
-An earlier comparison covers the width of VHEE pencil beams in water at 100, 150 and 200 MeV,
-from 5 to 70 cm depth. The radius holding half the energy is 0.95 to 1.00 of TOPAS's, mostly
-0.98 to 0.99, and the radius holding 90 % is 0.97 to 1.01
-([decision record](decisions.md#forward-elastic-tail-in-the-tabulated-scattering-power-2026-12-15)).
-At 200 MeV the depth dose is 1.6 % high at 70 cm. The scattering tables have changed since,
-and that comparison has not been repeated.
+A second comparison covers the width of VHEE pencil beams in water at 100, 150 and 200 MeV,
+from 5 to 70 cm depth. The radius holding half the energy is 0.99 to 1.01 of TOPAS's, and the
+radius holding 90 % is 0.98 to 1.01. The depth dose agrees within 0.9 % to 60 cm; at 200 MeV it
+is 1.2 % high at 70 cm
+([decision record](decisions.md#vhee-pencil-widths-against-topas-repeated-2026-12-24)).
 
 Only the 15 MeV water depth dose is a test in the validation tier
 (`tests/validation/test_electron_depth_dose_topas.py`). Not compared: beam widths behind bone
