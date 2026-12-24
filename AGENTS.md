@@ -435,10 +435,13 @@ These outlive the work that produced them. Each is a live constraint, not histor
   decomposition of the same library.
 - **Electron beams, VHEE included, are in scope but not certified.** The high-energy
   models are validated reference against backend (section 2.10), and the energy domain
-  refuses data that does not reach a source. No external benchmark has been run for an
-  electron beam at any energy above the range-validation instruments, so no electron-beam
-  result is certified until one passes in the validation tier. Until then an electron-beam
-  dose is research output, and the documentation says so wherever it describes one.
+  refuses data that does not reach a source. The external evidence is pencil beams
+  against TOPAS: depth doses at 6, 15 and 150 MeV and widths in water at 100 to 200 MeV
+  (docs/validation.md, "Electron pencil beams against TOPAS"). Only the 15 MeV depth dose
+  in water is in the validation tier. No clinical
+  field, plan or measurement has been compared. Certifying electron beams is the
+  maintainer's decision; until then an electron-beam dose is research output, and the
+  documentation says so wherever it describes one.
 - **Outside the grid is vacuum unless an `AirGap` says otherwise; a forward run
   transports the air and a Dij crosses it analytically.** With an `AirGap` (world data,
   section 2.10) the `air_gap` process decides how the air is crossed, and `"auto"`

@@ -28,6 +28,8 @@ device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. Wit
 `region_masks` it also keeps each column's per-batch dose over named regions, from which
 `DijResult.region_dose` gives a plan's region mean with an exact sigma; under the default
 correlated sampling the per-entry sigmas cannot give that (`examples/dij_region_sigma_demo.py`).
+Scanned electron spots, VHEE included, are beamlets of the same matrix
+(`examples/vhee_dij_demo.py`); electron doses are not certified yet.
 Measured end to
 end on a laptop RTX 4070 at
 planning statistics: **~1.1e7 histories/s**, i.e. a 100-beamlet 6 MeV field at 2–3 %

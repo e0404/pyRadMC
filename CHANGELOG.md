@@ -34,6 +34,11 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **`examples/vhee_dij_demo.py`**: a four-beam VHEE spot plan, from compact, masked influence
+  matrices to optimized weights and dose-volume histograms. The user guide's VHEE section
+  gives matrix sizes at the current truncation default, and the validation page states what
+  has been compared with TOPAS for electron beams.
+
 - **`run_dij(voxel_mask=..., storage="compact")` on both engines, and on
   `run_dij_device`, for a smaller matrix.** `voxel_mask` stores only the voxels inside a
   boolean mask, bit-identical to those rows of the full matrix; `storage="compact"` stores
