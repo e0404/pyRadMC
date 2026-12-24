@@ -249,10 +249,12 @@ windows of 0.5 to 10 cm:
   ([decision record](decisions.md#density-effect-at-reference-density-slab-check-against-topas-2026-12-22)).
 
 A second comparison covers the width of VHEE pencil beams in water at 100, 150 and 200 MeV,
-from 5 to 70 cm depth. The radius holding half the energy is 0.99 to 1.01 of TOPAS's, and the
-radius holding 90 % is 0.98 to 1.02. In 1 cm steps the depth dose agrees within 0.9 % of its
-maximum, or 1.5 % of the local dose. Within 5 mm of the axis, pyRadMC is 2 to 5 % high beyond
-20 cm depth at 100 MeV and beyond 30 cm at 150 MeV
+from 4 to 70 cm depth, with a million TOPAS histories per energy. The radii holding 50 % and
+90 % of the energy are 0.985 to 1.011 of TOPAS's. In 1 cm steps the depth dose agrees within
+0.8 % of the local dose. Two regions with little dose differ more. Within 5 mm of the axis,
+pyRadMC is 2 to 4 % high in the last 10 cm, mostly because its bremsstrahlung photons leave at
+slightly too small an angle. In the first 10 cm, more than 5 cm from the axis, it is 7 to 10 %
+low for a reason not known
 ([decision record](decisions.md#vhee-pencil-widths-against-topas-repeated-2026-12-24)).
 
 Only the 15 MeV water depth dose is a test in the validation tier

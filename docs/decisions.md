@@ -6543,44 +6543,53 @@ compaction, one field at a time, and peaks at 28 bytes an entry; `run_dij_device
 
 **Why.** The comparison of 2026-12-15 ("Forward elastic tail in the tabulated scattering
 power") predates the angular-gap fix, the spin factor in the GS shape and the
-Bethe-Heitler, pair and positron defaults. It is repeated on 7517311 against the same TOPAS
-data (OpenTOPAS 4.3, option 4, 0.05 mm cuts, 1e5 histories, 1 mm rings and depth bins).
+Bethe-Heitler, pair and positron defaults. It was repeated the same day twice: against the
+2026-12-14 TOPAS data (1e5 histories), then against a new run with 1e6. This entry gives the
+second and replaces the numbers first recorded here.
 
-**Setup.** Zero-width pencil in water, Warp CUDA, defaults, 0.5 x 0.5 x 0.1 cm voxels,
-deposit resolution 0.05 cm, three seeds of 4e5 histories. Scored on TOPAS's own 1 mm rings
-to 19.5 cm. Radii holding 50 and 90 % of the energy in a 1 cm depth window, and the energy in
-that window, as ratios to TOPAS:
+**Setup.** Zero-width pencil in water at 100, 150 and 200 MeV. TOPAS: OpenTOPAS 4.3, option 4,
+0.05 mm cuts, five independent runs of 2e5 histories, 1 mm rings to 19.5 cm and 1 mm depth
+bins. pyradmc 401aeda: Warp CUDA, defaults, 0.5 x 0.5 x 0.1 cm voxels, deposit resolution
+0.05 cm, ten seeds of 4e5 histories, scored on the same rings. All errors are one standard
+error from the spread of the runs of both codes.
 
-| depth (cm) | 100 MeV r50, r90, energy | 150 MeV r50, r90, energy | 200 MeV r50, r90, energy |
+| | 100 MeV | 150 MeV | 200 MeV |
 |---|---|---|---|
-| 5 | 0.997, 0.982, -0.4 % | 1.010, 0.993, -0.2 % | 1.012, 0.985, -0.3 % |
-| 10 | 0.998, 0.995, -0.2 % | 1.003, 0.990, -0.6 % | 1.008, 1.003, -0.3 % |
-| 20 | 0.998, 1.000, -0.1 % | 0.998, 1.000, -0.5 % | 1.004, 0.998, -0.7 % |
-| 30 | 0.994, 0.995, +0.5 % | 1.002, 1.000, -0.0 % | 1.005, 1.006, -0.3 % |
-| 40 | 1.000, 0.996, +0.2 % | 0.998, 0.998, -0.2 % | 1.008, 1.006, +0.1 % |
-| 50 | 0.995, 0.984, -0.5 % | 0.995, 0.999, +0.1 % | 1.008, 1.012, +0.8 % |
-| 60 | - | 0.996, 0.999, +0.5 % | 1.006, 0.999, +0.4 % |
-| 70 | - | - | 1.001, 0.995, +1.2 % |
+| r50 / TOPAS, 4 cm to the end | 0.985-1.000 | 0.995-1.011 | 0.999-1.009 |
+| r90 / TOPAS, 4 cm to the end | 0.985-1.000 | 0.994-1.007 | 0.990-1.008 |
+| largest depth-dose difference in 1 cm steps, % of local dose | 0.8 | 0.8 | 0.6 |
+| the same, % of the maximum | 0.3 | 0.4 | 0.5 |
+| energy within 19.5 cm of the axis | -0.09 +- 0.02 % | -0.20 +- 0.03 % | -0.14 +- 0.03 % |
 
-The standard error of the pyradmc radii is at most 0.004, mostly 0.001. TOPAS has a twelfth
-of the histories and no repeated seeds, so its share is not measured; scaled from the pyradmc
-spread it is mostly below 0.007, and about 0.014 for r90 at 5 cm and 200 MeV. The standard
-error of the energy is at least 0.1 to 0.35 % (TOPAS, bins taken as independent).
+The standard error of a radius ratio is at most 0.004, mostly below 0.002.
 
-**Binning at shallow depth.** With the earlier geometric rings r50 at 150 MeV and 5 cm reads
-0.947 instead of 1.010: the radius there is 1.3 mm, about one TOPAS ring. Low values at 5 cm
-in the 2026-12-15 range may be partly this. Deeper than 10 cm the two binnings agree within
-0.002 in r50 and 0.009 in r90.
+**The quoted TOPAS error is not enough.** Adding the per-bin standard deviations in
+quadrature takes bins as independent, but one electron crosses many. For a 1 cm slab the
+spread between runs is 1.8 / 2.5 / 2.9 times that sum at 100 / 150 / 200 MeV. The first
+comparison used it and called a -0.9 % / +1 % pattern in the 200 MeV depth dose significant.
+It was mostly noise: the difference is -0.4 % from 10 to 30 cm and +0.2 to +0.4 % beyond 50 cm.
 
-**Between the tabulated depths.** Every 1 cm slab over the full depth, and radii every 2 cm:
-the energy differs by at most 0.5 / 0.7 / 0.8 % of the depth-dose maximum at 100 / 150 /
-200 MeV, or 1.5 / 1.1 / 1.4 % of the local value; r50 is 0.989-1.013 and r90 0.978-1.016.
+**Near the axis.** Within 5 mm pyradmc is high at the end of the depth range: +4.3 +- 0.8 %
+at 40-50 cm for 100 MeV, +3.9 +- 0.8 % at 50-60 cm for 150 MeV, +2.3 +- 0.8 % at 60-70 cm for
+200 MeV. The dose there is 0.4 to 0.9 % of its maximum on the axis, much of it from
+bremsstrahlung photons.
 
-**Open, not explained.**
+Most of it is the photon emission angle. The `bethe-heitler` model draws it from the
+Lorentz-boosted isotropic law, which is the proposal distribution of the 2BS sampler
+(Bielajew, Mohan and Chui, PIRS-0203) without its rejection step. TOPAS runs 2BS. The median
+angle of 2BS is 1.1 to 1.25 times wider at 100 to 200 MeV. With 2BS in a scratch copy (oxygen
+screening, ten seeds, not merged) the three numbers become +1.5 +- 0.9, +1.5 +- 0.8 and
+-0.1 +- 0.8 %.
 
-- At 200 MeV the energy is 0.9 % low around 15 cm and about 1 % high from 48 to 55 cm and
-  beyond 67 cm (+1.2 % at 70 cm, +1.6 % before), five or more standard errors each.
-- Within 5 mm of the axis pyradmc is high at depth: +2.6 +- 0.2 % at 20-30 cm for 100 MeV,
-  +3.0 +- 0.4 % at 30-40 cm and +5 +- 1 % at 50-60 cm for 150 MeV. At 200 MeV it is 1.3 %
-  low from 10 to 40 cm instead. TOPAS errors take bins as independent, so these are lower
-  bounds.
+**Open.**
+
+- 2BS is not implemented; that is a physics change for the maintainer to decide.
+- At 150 and 200 MeV the axis is 1.0 % low from 10 to 20 cm, and at 200 MeV also from 20 to
+  30 cm. 2BS does not cure it and makes 20 to 40 cm at 200 MeV 0.5 to 1 % lower still. The
+  r50 there is 0.5 % wide.
+- In the first 10 cm, more than 5 cm from the axis, pyradmc is 7 to 10 % low at all three
+  energies. That region holds 0.4 % of the energy of those 10 cm. 2BS does not change it.
+
+**Binning at shallow depth.** With the geometric rings of 2026-12-15, r50 at 150 MeV and 5 cm
+reads 0.06 lower than on 1 mm rings: the radius there is 1.3 mm, about one TOPAS ring. Low
+values at 5 cm in that entry's range may be partly this.
