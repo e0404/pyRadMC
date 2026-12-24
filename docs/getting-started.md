@@ -404,8 +404,7 @@ counts a Cartesian grid would need orders more for.
     uniformly — use `ScoringGrid` for a heterogeneous phantom.
 
 Electron primaries work through `primary_kind="electron"`. Electron beams, VHEE included,
-are in scope but not yet certified against an external benchmark: treat their doses as
-research output.
+are not yet certified: see [Electron beams](#electron-beams).
 
 `examples/pencil_kernel_demo.py` runs both and saves a figure.
 `examples/pencil_kernel_database.py` sweeps an energy series into a single `.npz`
@@ -414,8 +413,16 @@ kernel table, and reports the achieved statistics per dose band.
 ## Electron beams
 
 Electron beams, up to very-high-energy electrons (VHEE), are in scope but **not yet
-certified**: no external benchmark has been run for an electron beam. Treat their doses
-as research output.
+certified**. Depth doses of pencil beams agree with TOPAS at 6, 15 and 150 MeV
+([what was compared](validation.md#electron-pencil-beams-against-topas)); clinical fields
+and measurements have not been compared. Treat their doses as research output.
+
+![One VHEE spot, an optimized four-beam plan and its dose-volume histograms](assets/vhee_dij_demo.png)
+
+`examples/vhee_dij_demo.py` goes through a whole small VHEE plan: four crossing 200 MeV spot
+fields on a thorax-like phantom, one compact influence matrix per beam stored only inside
+the body, and spot weights from a small optimizer. The 324 spots of 50,000 electrons take
+about 3 s on a workstation GPU (RTX A6000). The rest of this section explains its parts.
 
 A scanned electron beam is a set of spots, and each spot is one beamlet of the
 influence matrix. Two spot sources describe the beam at an emission plane, such as the
@@ -507,37 +514,45 @@ the same as at clinical energies.
 
 ### How big a VHEE influence matrix gets
 
-A VHEE spot's column runs through the whole patient and is several centimetres wide,
-so a VHEE matrix is large. These figures were measured in 2.5 mm voxels with 3 mm
-spots under 70 cm of air, 1e5 histories per spot. Truncated at 1e-3 (not the default) a
-column holds 1.1 to 2.1e5 entries in water (1.2 to 3.9e5 with lung and bone), which is
-2.7 to 9 MB at 24 bytes per entry. That is 3 to 15 times a 5 mm 6 MV beamlet. A
-10 x 10 cm field at 5 mm spot spacing (400 spots) is 1.1 to 3.7 GB per beam, and 2 mm
-voxels roughly double it. On the other hand, a spot needs only 4.5e4 (200 to 250 MeV)
-to 1.4e5 (50 MeV) histories for a 2 % column sigma, against about 8e5 for that photon
-beamlet.
+A VHEE spot's column runs through the whole patient and is several centimetres wide, so a
+VHEE matrix is large. At the default truncation of 1e-4 and 24 bytes an entry, with 3 mm
+spots:
+
+| | Per spot | 400 spots (10 x 10 cm at 5 mm) |
+|---|---|---|
+| 200 MeV, water with bone and lung slabs, 2.5 mm voxels | 8.3 MB | 3.3 GB |
+| 50 MeV, the same phantom | 13.8 MB | 5.5 GB |
+| 200 MeV, thorax CT, 3 mm voxels | 1.8 MB | |
+
+Those two fields take 7 and 14 s with `run_dij` on an RTX A6000. A spot needs only 4.5e4
+(200 to 250 MeV) to 1.4e5 (50 MeV) histories for a 2 % column sigma, against about 8e5 for a
+5 mm 6 MV beamlet.
+
+Two options make the matrix smaller at no cost in run time or accuracy:
+`voxel_mask` leaves out the air around the patient, and `storage="compact"` halves the
+bytes. Together they take the thorax spot from 1.8 to 0.44 MB; see
+[a smaller matrix](#a-smaller-matrix).
 
 `run_dij` needs the matrix plus 1 to 1.5 GB in host memory and fits any GPU, because it
 shrinks the beamlet group to fit. `run_dij_device` keeps the whole matrix on the GPU:
 24 bytes an entry beside the dense group maps while the groups accumulate, and 32
-bytes an entry (the matrix and a third) while they are concatenated. After each group
+bytes an entry (the matrix and a third) while they are concatenated; 12 and 16 with
+`storage="compact"`. After each group
 it projects the matrix from the columns so far; the automatic group shrinks when its
 dense maps no longer fit beside that, and a matrix that cannot fit raises a
 `MemoryError` before the next group's transport, naming its projected size, instead of
 running out of memory part-way. Plan on at most about two thirds of the memory
 that is free beside the transport state (at 200 MeV 4 to 5 GB of tables and queues).
-Multi-beam VHEE plans exceed an 8 GB card on that route.
+Multi-beam VHEE plans can exceed an 8 GB card on that route.
 
 Electron and positron beamlets are truncated at 1e-4 by default, as photon beamlets
 are. At 1e-3 the hard cut removes a fixed share of a VHEE plan's dose once a spot has
 more than about 3e4 histories: 1 to 2 % of the target dose at 100 to 250 MeV, 3 to 5 %
 of the integral dose, and a quarter to a third of the dose in regions at 1 to 10 % of
 the prescription, so a forward recalculation of the optimized plan would come out
-higher than the matrix predicts. At 1e-4 the target moves by under 0.1 %, at 2.1 to 3.3
-times the entries; the sizes above are for 1e-3, so multiply them accordingly. Where
-that memory is not available, `truncation_mode="stochastic"` at 1e-3 is
-unbiased at 1.5 to 1.8 times the 1e-3 entries, with low-dose noise above the Monte
-Carlo sigma from 100 MeV up. The trade-offs are measured in
+higher than the matrix predicts. At 1e-4 the target moves by under 0.1 %. If the matrix is
+still too large with both options above, `truncation_mode="stochastic"` at 1e-3 is
+unbiased at about half the default's entries, but adds noise at low dose. The trade-offs are measured in
 [the decision record](decisions.md#dij-size-and-truncation-at-vhee-energies-2026-12-04).
 
 ## Dose in a magnetic field
@@ -593,7 +608,8 @@ figure beside itself that a physicist can sanity-check at a glance. They need th
 range), `bremsstrahlung_model_demo.py` (what the bremsstrahlung model changes in a depth
 dose), `warp_backend_demo.py` (one physics source compiled three ways),
 `dij_demo.py` (a beamlet column, the fluence-sum identity, a wedge plan as
-`Dij @ weights`), `device_dij_demo.py` (the Dij kept on the GPU and a plan dose formed
+`Dij @ weights`), `vhee_dij_demo.py` (a four-beam VHEE spot plan from compact, masked
+matrices), `device_dij_demo.py` (the Dij kept on the GPU and a plan dose formed
 there, against the host route), `dij_region_sigma_demo.py` (a region's mean dose and its sigma from the region tallies,
 against the seed-to-seed spread and the column quadrature, in both sampling modes),
 `dij_plan_sigma_demo.py` (plan-dose sigma from the column variances:
