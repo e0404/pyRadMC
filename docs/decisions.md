@@ -6659,3 +6659,53 @@ the old angle was hiding part of a deficit that has another cause.
 
 **Open.** The axis deficit from 10 to 40 cm at 150 and 200 MeV, with an r50 up to 1 % wide; and
 the 6 to 10 % deficit more than 5 cm from the axis in the first 10 cm.
+
+*Amended the same day:* from 10 to 20 cm the axis deficit is the reference's choice of
+scattering model; see the next entry.
+
+## VHEE axis dose and TOPAS's scattering model, 2026-12-24
+
+pyRadMC's dose within 5 mm of a 150 or 200 MeV pencil's axis was about 1 % below TOPAS from
+10 to 20 cm. It is not a pyRadMC error that can be shown: TOPAS moves by the same 1 % when its
+own multiple-scattering model is exchanged. **No physics changed.**
+
+**Cause.** Geant4 option 4 scatters electrons with Goudsmit-Saunderson up to 100 MeV and with
+WentzelVI plus single Coulomb scattering above (`G4EmParameters::MscEnergyLimit`). The deficit
+appeared at 150 and 200 MeV and not at 100. TOPAS has no parameter for the limit, so it was
+raised to 1 GeV by a preloaded library that overrides that one function. Dose within 5 mm of
+the axis, 10 to 20 cm, 1e6 histories (default) and 1.5e5 (Goudsmit-Saunderson):
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| TOPAS, Goudsmit-Saunderson / default | -1.19 +- 0.35 % | -0.96 +- 0.13 % |
+| pyRadMC / TOPAS default | -1.20 +- 0.13 % | -0.99 +- 0.06 % |
+| pyRadMC / TOPAS, Goudsmit-Saunderson | -0.01 +- 0.33 % | -0.03 +- 0.12 % |
+
+pyRadMC also samples Goudsmit-Saunderson, so the agreement says that the two implementations
+match, not which model is nearer to nature. That needs a measurement.
+
+**Beam electrons behind 1 to 20 cm of water.** Only the primaries, recorded at each plane; 1e5
+pyRadMC and 3e5 TOPAS histories, TOPAS steps limited to 1 mm. pyRadMC relative to TOPAS, range
+over the planes at 1, 2, 5, 10 and 20 cm, standard error 0.2 to 0.6 %:
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| median angle, default model | -0.5 to +0.7 % | -0.9 to +0.3 % |
+| median radius, default model | -1.1 to +0.4 % | -1.2 to +0.2 % |
+| median angle, Goudsmit-Saunderson | -0.6 to +0.1 % | -0.7 to -0.2 % |
+| median radius, Goudsmit-Saunderson | -0.5 to -0.0 % | -0.8 to -0.4 % |
+| 90 % angle, Goudsmit-Saunderson | -0.9 to -0.2 % | -1.9 to -0.8 % |
+
+**Two step artifacts of the default model above 100 MeV**, to avoid in a reference run:
+
+- *Long steps.* With option 4's own steps the median radius behind 1 cm is about 20 % too small:
+  r50 / (theta50 t) is 0.44, against 0.56 in pyRadMC and with 1 mm steps (thin-layer limit
+  0.577).
+- *Steps that end on a boundary.* Geant4 then drops the lateral displacement, so a 1 mm scoring
+  grid narrows the median radius by 6.5 % at 1 cm, 1.5 % at 5 cm and 0.8 % at 10 cm, as
+  `3/(4 N)` for `N` layers predicts. A 0.2 mm step limit removes it, but gives angles about
+  0.5 % smaller. The axis dose does not change measurably: -0.0 +- 0.2 % from 10 to 20 cm at
+  200 MeV, +0.3 +- 0.6 % at 150 MeV.
+
+**Open.** The deficit from 20 to 40 cm, where Goudsmit-Saunderson was not run; the 90 % angle
+at 200 MeV; and the deficit more than 5 cm from the axis in the first 10 cm.
