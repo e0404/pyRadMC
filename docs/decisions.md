@@ -6684,6 +6684,33 @@ the axis, 10 to 20 cm, 1e6 histories (default) and 1.5e5 (Goudsmit-Saunderson):
 pyRadMC also samples Goudsmit-Saunderson, so the agreement says that the two implementations
 match, not which model is nearer to nature. That needs a measurement.
 
+**Which model to compare with: Goudsmit-Saunderson, also above 100 MeV.** The Geant4 manual gives
+no reason for the switch at 100 MeV and cites no validation above it. What speaks for each:
+
+- *Goudsmit-Saunderson* is exact for the single-collision cross section it is given. Geant4's is
+  screened Rutherford with spin and partial-wave corrections, tabulated to about 50 MeV and held
+  constant above, without a nuclear form factor.
+- *WentzelVI* samples large-angle collisions one by one, with a nuclear form factor, and the
+  small-angle ones together from an approximate distribution. It depends on the step length (below).
+
+Nuclear size does not explain the 1 %. A small-angle estimate for beam electrons in water, screened
+Rutherford with spin, with and without Geant4's exponential form factor, at 10 to 20 cm:
+
+| Effect of the form factor | 150 MeV | 200 MeV |
+|---|---|---|
+| scattering power | -3.3 to -3.7 % | -5.0 to -5.3 % |
+| median angle | -0.07 to -0.12 % | -0.07 to -0.13 % |
+| 90 % angle | -0.2 to -0.3 % | -0.2 to -0.3 % |
+| beam electrons within 5 mm of the axis | +0.07 to +0.15 % | +0.07 to +0.15 % |
+
+It removes rare large-angle collisions and leaves the core. The rest of the 1 % is probably
+WentzelVI's small-angle distribution; that was not shown.
+
+**Stated omission:** pyRadMC's elastic angular shape (screened Rutherford times the spin factor)
+has no nuclear form factor either. By the estimate above that is worth about 0.1 % near the axis
+of a VHEE beam up to 200 MeV. It grows with energy and angle, and the effect on the dose far from
+the axis was not estimated.
+
 **Beam electrons behind 1 to 20 cm of water.** Only the primaries, recorded at each plane; 1e5
 pyRadMC and 3e5 TOPAS histories, TOPAS steps limited to 1 mm. pyRadMC relative to TOPAS, range
 over the planes at 1, 2, 5, 10 and 20 cm, standard error 0.2 to 0.6 %:
