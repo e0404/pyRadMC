@@ -254,8 +254,15 @@ from 4 to 70 cm depth, with a million TOPAS histories per energy. The radii hold
 1.0 % of the local dose and 0.5 % of the maximum. Within 5 mm of the axis the dose, in 10 cm
 steps, is within 2 %: up to 1.5 % low from 10 to 40 cm at 150 and 200 MeV, up to 2 % high at
 the end of the range at 100 and 150 MeV. In the first 10 cm, more than 5 cm from the axis,
-where 0.4 % of the energy goes, it is 6 to 10 % low. The reasons are not known
+where 0.4 % of the energy goes, it is 6 to 10 % low
 ([decision record](decisions.md#the-2bs-photon-angle-2026-12-24)).
+
+From 10 to 20 cm, the low dose near the axis comes from the choice of scattering model in
+TOPAS, which changes at 100 MeV. With the model it uses below 100 MeV, TOPAS agrees with
+pyRadMC there within 0.1 %, with a standard error of 0.1 % at 200 MeV and 0.3 % at 150 MeV.
+pyRadMC uses the same kind of model, so this does not show which one is right. The other
+differences are not explained
+([decision record](decisions.md#vhee-axis-dose-and-topass-scattering-model-2026-12-24)).
 
 Only the 15 MeV water depth dose is a test in the validation tier
 (`tests/validation/test_electron_depth_dose_topas.py`). Not compared: beam widths behind bone
