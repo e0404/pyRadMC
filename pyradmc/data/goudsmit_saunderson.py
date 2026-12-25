@@ -2321,9 +2321,9 @@ def gs_window_from_tables(
         Flattened tables carrying ``log_eta``, ``scattering_power`` and
         ``restricted_range``.
     materials
-        Material rows actually present in the transport grid's voxel map —
-        electrons only ever step inside grid voxels, so absent registry
-        materials cannot key a lookup.
+        Material rows electrons step in: the transport grid's voxel map, and the
+        air gap's when its air is transported. Other registry materials cannot
+        key a lookup.
     """
     rows = np.asarray(sorted(set(int(m) for m in materials)), dtype=int)
     if rows.size == 0:

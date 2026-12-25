@@ -6050,8 +6050,9 @@ class WarpEngine:
         Mirrors the host cache's ``(ecut, pcut, e_max)`` key, plus ``with_gs``
         because the struct differs; the Goudsmit-Saunderson grid — the one large
         table, independent of ``pcut`` — is uploaded once per ``(ecut, e_max)`` and
-        shared by every struct that carries it. The struct is read-only to the
-        kernels, so concurrent calls on one device may share it.
+        set of scattering materials (:meth:`_gs_materials`), and shared by every
+        struct that carries it. The struct is read-only to the kernels, so
+        concurrent calls on one device may share it.
 
         The struct also carries the run's physics-model codes, so they are part
         of its key: two runs that resolve to different models never share a
@@ -6074,7 +6075,8 @@ class WarpEngine:
                     ecut=ecut, pcut=pcut, e_max=e_max * _E_MAX_MARGIN
                 )
                 self._table_cache[key] = host
-        gs_host = self._gs_grid_host(host, ecut, e_max) if with_gs else None
+        gs_materials = self._gs_materials(physics)
+        gs_host = self._gs_grid_host(host, ecut, e_max, gs_materials) if with_gs else None
         # Built before the device lock, like the GS grid, and only by a run that
         # selects the model: a thin-target run neither integrates nor uploads it.
         bh_host = None
@@ -6086,7 +6088,9 @@ class WarpEngine:
         with state.lock:
             tab = _lru_get(state.tables, full_key)
             if tab is None:
-                tab = self._build_tables(state, host, gs_host, ecut, pcut, e_max, device)
+                tab = self._build_tables(
+                    state, host, gs_host, gs_materials, ecut, pcut, e_max, device
+                )
                 tab.brems_model = codes["bremsstrahlung"]
                 tab.pair_model = codes["pair"]
                 tab.positron_model = codes["positron"]
@@ -6107,7 +6111,7 @@ class WarpEngine:
             return tab
 
     def _build_tables(
-        self, state: _DeviceState, host, gs_host, ecut, pcut, e_max, device
+        self, state: _DeviceState, host, gs_host, gs_materials, ecut, pcut, e_max, device
     ) -> Tables:
         """Assemble a ``Tables`` struct from device arrays shared across structs."""
         base_key = ("base", ecut, pcut, e_max)
@@ -6147,7 +6151,7 @@ class WarpEngine:
         tab.n_coherent = host.n_coherent
         if gs_host is not None:
             grid = gs_host.grid
-            gs_key = ("gs", ecut, e_max)
+            gs_key = ("gs", ecut, e_max, gs_materials)
             gs_values = _lru_get(state.table_arrays, gs_key)
             if gs_values is None:
                 gs_values = wp.array(grid.values.astype(np.float32), dtype=float, device=device)
@@ -6163,7 +6167,7 @@ class WarpEngine:
                 # kernel reaches a material's block through its shifted log_eta
                 # (build_gs_material_grid). log_eta is read by GS alone, so the
                 # shifted row replaces the field here: no new field, no new read.
-                eta_key = ("gs-log-eta", ecut, e_max)
+                eta_key = ("gs-log-eta", ecut, e_max, gs_materials)
                 log_eta = _lru_get(state.table_arrays, eta_key)
                 if log_eta is None:
                     log_eta = wp.array(
@@ -6441,7 +6445,20 @@ class WarpEngine:
                 self._table_cache[key] = positron_host
         return positron_host
 
-    def _gs_grid_host(self, host, ecut: float, e_max: float):
+    def _gs_materials(self, physics: ResolvedPhysics) -> tuple[int, ...]:
+        """Return the materials condensed-history electrons scatter in, ascending.
+
+        The voxel map's, plus the air gap's when the run transports its air: that
+        air is no voxel, but its substeps read the same grid through the air's
+        ``log_eta`` row. The analytic crossing samples a Gaussian, so it adds none
+        (and costs no block).
+        """
+        present = set(np.unique(self.grid.material).astype(int).tolist())
+        if physics.air_gap == "transport" and self.air_gap is not None:
+            present.add(int(self.air_gap.material))
+        return tuple(sorted(present))
+
+    def _gs_grid_host(self, host, ecut: float, e_max: float, materials: tuple[int, ...]):
         """Return the eager Goudsmit-Saunderson grid for these tables, built once.
 
         Built host-side **before any launch** — never lazily mid-transport (an
@@ -6449,24 +6466,23 @@ class WarpEngine:
         concurrent ``devices=[...]`` shard threads share one immutable build
         (the thread-safety hazard a lazily growing per-source dict had). The
         window covers exactly the keys the kernel's lookups can produce for
-        the materials present in this engine's voxel map; the fixed build seed
-        makes every node bit-identical to the reference backend's lazy cache.
+        ``materials`` (:meth:`_gs_materials`); the fixed build seed makes every
+        node bit-identical to the reference backend's lazy cache.
 
-        Each present material's single-scattering law comes from the source
+        Each of these materials' single-scattering law comes from the source
         (``elastic_spin_factor``); with none, this is the one screened-Rutherford
         grid it always was, keyed by the tables' own ``log_eta``.
         """
         from pyradmc.data.goudsmit_saunderson import build_gs_material_grid
 
-        key = ("gs", ecut, e_max)
+        key = ("gs", ecut, e_max, materials)
         with self._table_cache_lock:
             gs_host = self._table_cache.get(key)
             if gs_host is None:
-                present = np.unique(self.grid.material).astype(int).tolist()
-                laws = [self.cross_sections.elastic_spin_factor(m) for m in present]
+                laws = [self.cross_sections.elastic_spin_factor(m) for m in materials]
                 by_material = [None] * host.log_eta.shape[0]
-                for m, law in zip(present, laws, strict=True):
+                for m, law in zip(materials, laws, strict=True):
                     by_material[m] = law
-                gs_host = build_gs_material_grid(host, present, by_material)
+                gs_host = build_gs_material_grid(host, materials, by_material)
                 self._table_cache[key] = gs_host
         return gs_host

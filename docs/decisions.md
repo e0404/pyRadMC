@@ -6799,3 +6799,29 @@ in that module agree between 1.15.3 and 1.18.1. Nodes move by at most 2e-13 in t
 with SciPy 1.18.1. `_GS_SPIN_CONSTRUCTION_VERSION` is 2, so grids built before are not read.
 
 **Not covered.** The CI has no job with SciPy 1.10, the declared minimum.
+
+## Air's scattering table in a transported air gap, 2026-12-26
+
+**What was wrong.** Warp builds the Goudsmit-Saunderson grid before a run, one block of eta
+columns per law, for the materials in the voxel map. Under `air_gap="transport"` electrons also
+step in the gap's air, which is no voxel, and read the grid through air's unshifted `log_eta` row:
+the first block's law, or the grid's edge. Found by the automated review of pull request 21. The
+bath tests could not see it, because their gap is water around water. The reference builds its
+rows on demand and was right.
+
+**Size.** Each row is scaled to the caller's first moment, so only the shape was wrong. Quantiles
+(25 to 99.9 %) of the deflection over 5 cm of air, used over correct, EPICS set, 15 MeV tables:
+
+| voxel materials | 3 to 15 MeV | 2 MeV | 1 MeV and below, to the 90 % quantile |
+|---|---|---|---|
+| water, or water and bone | 0.999 | 0.999 | 0.993 to 1.003 |
+| lung | 0.999 | 0.999 | 0.998 to 1.006 |
+| adipose, or adipose and bone | 0.999 to 1.000 | 0.999 | 0.992 to 1.001 |
+| cortical bone | 0.996 to 0.997 | 0.997 to 0.998 | 0.993 to 1.005 |
+
+At 1 MeV and below the tables' own sampling noise is part of the difference. Next to water with 200
+MeV tables: 0.999 to 1.000 from 3 MeV up, about 1.01 at 1 MeV. No dose was compared.
+
+**Decision.** The grid's materials are the voxel map's plus the gap's, the latter only when its air
+is transported; the analytic crossing samples a Gaussian and pays for no block. The set is part of
+the grid's cache keys, since one engine can run both models.
