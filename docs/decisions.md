@@ -6736,3 +6736,49 @@ over the planes at 1, 2, 5, 10 and 20 cm, standard error 0.2 to 0.6 %:
 
 **Open.** The deficit from 20 to 40 cm, where Goudsmit-Saunderson was not run; the 90 % angle
 at 200 MeV; and the deficit more than 5 cm from the axis in the first 10 cm.
+
+*Amended 2026-12-25:* the first point is closed and the third is not a matter of the scattering
+model; see the next entry.
+
+## VHEE pencils against TOPAS with Goudsmit-Saunderson at full depth, 2026-12-25
+
+The full-depth runs at 150 and 200 MeV were repeated with Goudsmit-Saunderson at all energies in
+TOPAS (previous entry): 1e6 histories per energy, own seeds, otherwise the same input as the
+default run. pyRadMC: ten seeds of 4e5 electrons, 2BS. **No physics changed.**
+
+**The axis deficit from 10 to 40 cm is the reference's scattering model.** Dose within 5 mm of
+the axis, percent, standard error in brackets:
+
+| depth, cm | 0-10 | 10-20 | 20-30 | 30-40 | 40-50 | 50-60 | 60-70 |
+|---|---|---|---|---|---|---|---|
+| 150 MeV, pyRadMC / default | -0.2 (0.0) | -1.2 (0.1) | -1.3 (0.3) | -0.7 (0.3) | +0.3 (0.7) | +1.3 (0.8) | |
+| 150 MeV, pyRadMC / GS | +0.1 (0.0) | +0.1 (0.1) | +0.1 (0.3) | -0.2 (0.4) | +1.6 (0.4) | +0.6 (0.6) | |
+| 200 MeV, pyRadMC / default | -0.1 (0.0) | -1.0 (0.1) | -1.5 (0.2) | -1.3 (0.3) | -0.5 (0.6) | +0.2 (0.8) | +0.5 (0.9) |
+| 200 MeV, pyRadMC / GS | +0.0 (0.0) | +0.2 (0.1) | +0.0 (0.3) | +0.2 (0.4) | -0.2 (0.6) | +1.5 (0.6) | +1.5 (0.9) |
+
+Beyond 40 cm pyRadMC is up to 1.6 % above TOPAS with Goudsmit-Saunderson, at up to five standard
+errors, and 2.4 +- 1.2 % in the last 2 cm at 200 MeV. The default model is no worse there.
+
+**The beam core agrees better with Goudsmit-Saunderson, the wide part does not.** Relative to TOPAS:
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| r50, 5 to 60 cm, default | +0.3 to +1.7 % | +0.6 to +0.9 % |
+| r50, 5 to 60 cm, Goudsmit-Saunderson | -0.8 to -0.0 % | -0.6 to +0.1 % |
+| r90, 5 to 20 cm, default | -0.4 to +0.4 % | -0.4 to +0.4 % |
+| r90, 5 to 20 cm, Goudsmit-Saunderson | -1.8 to -0.5 % | -2.7 to -0.8 % |
+| r90, 30 to 60 cm, Goudsmit-Saunderson | -0.4 to -0.2 % | -0.6 to -0.1 % |
+| largest depth-dose difference in 1 cm steps, % of the maximum, default | 0.4 | 0.5 |
+| the same, Goudsmit-Saunderson | 0.6 | 0.5 |
+
+The smaller r90 is the 90 % angle of the previous entry seen in the dose. Its cause is not known.
+
+**The deficit far from the axis in the first 10 cm is not multiple scattering.** More than 5 cm
+from the axis pyRadMC is low against both models, -8.3 +- 0.7 and -8.7 +- 0.7 % at 150 MeV, -8.8
++- 0.4 and -9.5 +- 0.4 % at 200 MeV (default, Goudsmit-Saunderson), while the two differ by less than
+1 % (standard error 0.4 to 0.9 %). It is the same within 2 to 3 % in every 2.5 cm ring out to 19.5 cm, and
+falls to 1 to 4 % from 10 to 20 cm. That region gets 0.38 % of the energy deposited in those
+10 cm and 0.06 to 0.07 % of all of it, so about 0.03 % of the energy in the first 10 cm is missing.
+
+**Open.** Where that dose comes from in TOPAS: photons emitted or scattered at large angles are
+the candidate, untested; and the r90 (90 % angle) against Goudsmit-Saunderson.
