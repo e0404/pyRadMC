@@ -1000,12 +1000,52 @@ def _one_minus_unit_chi(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     return out
 
 
+_INTEGRAL_J0_SWITCH: float = 40.0
+"""Above this the asymptotic series of :func:`_integral_j0` is below 1e-15 off."""
+
+
+def _integral_j0(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    r"""Return ``int_0^z J_0(u) du`` within 3e-14.
+
+    Not ``scipy.special.itj0y0``: SciPy 1.13 to 1.16 return values of order 1e10 above
+    ``z = 20``. Up to ``z = 40`` the Struve form (Abramowitz & Stegun 11.1.7),
+
+    .. math:: z J_0 + \frac{\pi z}{2} \bigl[J_1 H_0 - J_0 H_1\bigr],
+
+    above it ``1 - int_z^inf J_0 = 1 - J_1 A - J_0 B`` with ``A = sum_k a_k z^{-2k}``,
+    ``B = sum_k b_k z^{-(2k+1)}``. Differentiating gives ``a_0 = -1``,
+    ``b_k = -(2k + 1) a_k``, ``a_{k+1} = (2k + 1) b_k``.
+    """
+    from scipy.special import j0, j1, struve
+
+    out = np.empty_like(z)
+    small = z <= _INTEGRAL_J0_SWITCH
+    zs = z[small]
+    out[small] = zs * j0(zs) + 0.5 * math.pi * zs * (
+        j1(zs) * struve(0, zs) - j0(zs) * struve(1, zs)
+    )
+    zl = z[~small]
+    inverse = 1.0 / zl
+    power = np.ones_like(zl)
+    coefficient = -1.0
+    sum_a = np.zeros_like(zl)
+    sum_b = np.zeros_like(zl)
+    for k in range(12):
+        sum_a += coefficient * power
+        coefficient *= -(2 * k + 1)
+        sum_b += coefficient * power * inverse
+        coefficient *= 2 * k + 1
+        power = power * inverse * inverse
+    out[~small] = 1.0 - (j1(zl) * sum_a + j0(zl) * sum_b)
+    return out
+
+
 def _bessel_f1(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     r"""Return ``int_0^z (1 - J_0(u)) / u^2 du``, series below ``z = 0.01``.
 
     Closed form ``-(1 - J_0(z))/z + int_0^z J_0 - J_1(z)``.
     """
-    from scipy.special import itj0y0, j0, j1
+    from scipy.special import j0, j1
 
     out = np.empty_like(z)
     small = z < 1.0e-2
@@ -1015,7 +1055,7 @@ def _bessel_f1(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         total -= (-1.0) ** k * zs ** (2 * k - 1) / (4.0**k * math.factorial(k) ** 2 * (2 * k - 1))
     out[small] = total
     zl = z[~small]
-    out[~small] = -(1.0 - j0(zl)) / zl + itj0y0(zl)[0] - j1(zl)
+    out[~small] = -(1.0 - j0(zl)) / zl + _integral_j0(zl) - j1(zl)
     return out
 
 
@@ -1829,11 +1869,13 @@ sources and even the screening/scattering-power *data* only move the requested
 window, which the cache handles by extension, not rebuild.
 """
 
-_GS_SPIN_CONSTRUCTION_VERSION: int = 1
+_GS_SPIN_CONSTRUCTION_VERSION: int = 2
 """Version of the spin-law node construction (2026-12-18: the McKinley-Feshbach
 factor in the moments, the thinned single scatters and the planar correction with
 its continuation past 180 degrees). Bump it when any of those change; it keys only
-law grids, so the screened-Rutherford cache is never invalidated by it."""
+law grids, so the screened-Rutherford cache is never invalidated by it. Version 2
+(2026-12-25): the planar correction no longer uses SciPy's ``itj0y0``, whose values are
+wrong in SciPy 1.13 to 1.16; version-1 grids built with those releases are wrong."""
 
 _GS_GRID_CACHE_DIR: Path = Path.home() / ".cache" / "pyradmc" / "gs-grid"
 """Default home of the persistent grid, beside the EPICS library cache."""

@@ -451,6 +451,13 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Fixed
 
+- **The spin factor's scattering tables no longer depend on the SciPy version (2026-12-25).**
+  They used `scipy.special.itj0y0`, which returns values of order 1e10 in SciPy 1.13 to 1.16
+  above an argument of 20. That is every installation on Python 3.10, and newer ones with an
+  older SciPy: electron scattering tables on the EPICS set came out wrong, at clinical and VHEE
+  energies, announced only by an overflow warning. The integral is now computed in pyRadMC, within 3e-14. With SciPy 1.17 or
+  later the tables change by less than 1e-12. Cached spin grids are rebuilt once (82 s for
+  water), so that none built with an affected SciPy is reused.
 - **Warp transported a host-sampled primary with an unset kind as a photon whatever
   `primary_kind` said (Warp only; moves Warp electron runs of the affected sources;
   photon runs, Dijs and the reference unchanged).** A primary whose `Primary.kind` is

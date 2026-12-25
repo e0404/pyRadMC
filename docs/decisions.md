@@ -6782,3 +6782,20 @@ falls to 1 to 4 % from 10 to 20 cm. That region gets 0.38 % of the energy deposi
 
 **Open.** Where that dose comes from in TOPAS: photons emitted or scattered at large angles are
 the candidate, untested; and the r90 (90 % angle) against Goudsmit-Saunderson.
+
+## SciPy's `itj0y0` in the planar spin correction, 2026-12-25
+
+**What failed.** 34 fast tests on GitHub's Python 3.10 job, the only one with SciPy below 1.17
+(1.15.3): `scipy.special.itj0y0` returns -6.5e9 at 30 for `int_0^30 J_0 = 0.884`. Checked: wrong
+above 20 in SciPy 1.13.1, 1.14.0, 1.14.1, 1.15.0, 1.15.3, 1.16.0 and 1.16.3; right in 1.11.4,
+1.12.0, 1.17.0 and 1.18.1. `pyproject.toml` allows all of them. The planar spin correction uses
+it, so scattering tables on the EPICS set were wrong there at clinical and VHEE energies (the
+failures include 6 MeV), and stayed in the cache.
+
+**Decision.** `_integral_j0` in `pyradmc.data.goudsmit_saunderson` replaces it: the Struve form
+to 40 and the asymptotic series above, within 3e-14 of 40-digit arithmetic up to 1000. Raising
+the SciPy minimum to 1.17 instead would have ended Python 3.10 support. The other SciPy functions
+in that module agree between 1.15.3 and 1.18.1. Nodes move by at most 2e-13 in the cumulative
+with SciPy 1.18.1. `_GS_SPIN_CONSTRUCTION_VERSION` is 2, so grids built before are not read.
+
+**Not covered.** The CI has no job with SciPy 1.10, the declared minimum.

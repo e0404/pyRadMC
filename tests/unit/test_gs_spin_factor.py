@@ -188,6 +188,31 @@ class TestPlanarCorrection:
         rel = np.abs(gs._hankel_q_minus_p1(small) / leading - 1.0)
         assert np.all(rel <= 10.0 * small**2 + 1.0e-14)
 
+    @pytest.mark.parametrize(
+        ("z", "exact"),
+        [
+            (0.01, 0.0024999947916753473),
+            (1.0, 0.24487751090279327),
+            (19.5, 0.94884136494778598),
+            (20.5, 0.95094061406966456),
+            (30.0, 0.96678788532272981),
+            (39.9, 0.97486020394611932),
+            (40.1, 0.97498428211532161),
+            (100.0, 0.99000776747732046),
+            (1000.0, 0.99899999534608959),
+        ],
+    )
+    def test_first_bessel_integral(self, z: float, exact: float) -> None:
+        """``int_0^z (1 - J_0(u)) / u^2 du`` against 60-digit arithmetic (mpmath).
+
+        SciPy 1.13 to 1.16 return nonsense from ``itj0y0`` above ``z = 20``, so the
+        values span its branches and those of :func:`_integral_j0` (switch at 40).
+        The bound is rounding: ``1 - J_0`` over ``z = 0.01``, and the Struve form's
+        cancellation near 30.
+        """
+        got = gs._bessel_f1(np.array([z]))[0]
+        assert abs(got - exact) <= 5.0e-14
+
     @staticmethod
     def _brute(q: float, eta: float, a: float, b: float) -> float:
         """Gauss-Legendre over the disk, panels resolving the oscillation of J0."""
