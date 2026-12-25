@@ -32,31 +32,35 @@ This module is Warp backend code: exempt from ``mypy --strict`` (AGENTS.md 5).
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import warp as wp
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+    import numpy.typing as npt
 
 from pyradmc import (
-    DIJ_TRUNCATION_RELATIVE,
     ECUT_MEV,
     ELECTRON_MASS_MEV,
     PCUT_MEV,
     __version__,
 )
+from pyradmc.backends.extension import covering_engine
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.backends.warp import kernels, sparsify
+from pyradmc.backends.warp import dij_output, kernels, sparsify
 from pyradmc.backends.warp.dij import DeviceDijResult
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, Queue, Tables
-from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.tabulated.extension import check_launch_domain
+from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.collimation import TransmissionMaskSource
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
@@ -65,7 +69,7 @@ from pyradmc.geometry.exterior import (
     resolve_exterior_air,
     warn_exterior_air,
 )
-from pyradmc.geometry.field import FIELD_NONE, MagneticField
+from pyradmc.geometry.field import FIELD_NONE, MagneticField, field_is_nonzero
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.segments import SegmentedFanSource, SegmentedPlanSource
 from pyradmc.geometry.source import (
@@ -76,6 +80,7 @@ from pyradmc.geometry.source import (
     Source,
     SpectralBeamletSource,
     SpectralBeamSource,
+    resolve_unset_kinds,
 )
 from pyradmc.physics_options import (
     CLINICAL_PHYSICS,
@@ -92,13 +97,25 @@ from pyradmc.scoring.dij import (
     DIJ_ROULETTE_SALT,
     DijAssembler,
     DijResult,
+    DijStorage,
+    RegionTally,
     TruncationMode,
+    check_storage,
     check_truncation,
+    dij_voxel_mask,
+    region_voxel_indices,
+    resolve_truncation,
 )
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.electron import default_step_energy_fraction
+from pyradmc.transport.electron import (
+    MATCHING_VOXEL_TOLERANCE,
+    MatchingVoxelTolerance,
+    check_matching_voxel_tolerance,
+    default_step_energy_fraction,
+    resolve_matching_voxel_tolerance,
+)
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
 __all__ = ["DeviceDijResult", "WarpEngine"]
@@ -107,13 +124,18 @@ logger = logging.getLogger(__name__)
 
 _E_MAX_MARGIN = 1.0 + 1.0e-6  # table upper edge strictly above the primary energy
 
+_AIR_GAP_MODELS_WITH_DATA = ("analytic", "transport")
+"""The ``air_gap`` models whose kernels read the air's box, density and material."""
+
 # Salt so the device pre-solve buffer's record-sampling stream is independent of the
 # transport stream, which is seeded from the bare (seed, history) — a within-device
 # concern only; cross-target agreement is statistical (AGENTS.md 2.3).
 _PRESOLVE_SAMPLING_SALT = 0x50524553
 
 # IAEA particle code (from a source's sample_batch columns) -> transport constant,
-# as a lookup indexed by the code (1/2/3); slot 0 is unused.
+# as a lookup indexed by the code (1/2/3). Slot 0 is the unset kind, which never
+# reaches it: every reader resolves code 0 first (resolve_unset_kinds), to the
+# run's primary_kind forward and to a photon in a Dij.
 _IAEA_TO_TRANSPORT = np.array([-1, PHOTON, ELECTRON, POSITRON], dtype=np.int32)
 
 
@@ -204,6 +226,20 @@ def _scoring_info(scoring: ScoringGeometry, device: str) -> GridInfo:
     return si
 
 
+def _matching_tolerance_arg(tolerance: float | None) -> float:
+    """Return the electron kernel's ``matching_tolerance`` argument for a run's option.
+
+    Takes the *resolved* option (``WarpEngine._matching``), never ``"auto"``.
+    ``None`` (no matching-voxel rule) travels as ``-1.0``, which selects the electron
+    kernel compiled without the rule (``WarpEngine._kernels_for``); a tolerance
+    travels as itself, to the kernel compiled with it. Validated here, since a kernel
+    cannot raise (:func:`~pyradmc.transport.electron.
+    check_matching_voxel_tolerance`).
+    """
+    check_matching_voxel_tolerance(tolerance)
+    return -1.0 if tolerance is None else float(tolerance)
+
+
 def _validate_msc_model(msc_model: str) -> int:
     """Map the ``msc_model`` name to the kernel's launch flag; refuse unknowns.
 
@@ -252,6 +288,15 @@ _MAX_BLOCK_HISTORIES = 2**31 - 1
 generators' flat index ``t = t_offset + tid`` and within-beamlet index ``r`` are
 int32, and wrap silently past this, re-attributing histories to other beamlets."""
 
+_MAX_DENSE_ENTRIES = 2**31 - 1
+"""Largest dense group map (``group * n_voxels`` entries) the kernels can index.
+
+The deposit offset ``beamlet * si.n_voxels + voxel``, ``wp.tid()`` over the map in
+the fold, finalize and column-maximum launches, ``local * n_voxels + v`` in the
+truncation sweeps and the compaction's write cursors are all Warp ``int`` (int32)
+and wrap past this. Reachable at VHEE plan scale: a 2 mm grid of 30 x 30 x 40 cm
+has 4.5e6 scoring voxels, so 478 columns pass it (about 51 GB of dense maps)."""
+
 _GROUP_MEMORY_FRACTION = 0.5
 """Fraction of reported-free device memory budgeted for the dense group maps; the
 rest stays for geometry, tables, queues, and the sparse compaction output."""
@@ -291,6 +336,120 @@ def _queue_bytes(chunk: int, queue_factor: int, lanes: int) -> int:
     return chunk * queue_factor * _QUEUE_BYTES_PER_SLOT * lanes
 
 
+_QUEUE_FACTOR_BASELINE = 16
+"""The historic fixed ``queue_factor``, and the floor of the auto factor.
+
+Photon beams queue about one particle per history at their peak (the primaries
+themselves; 6 MV and 18 MV, measured 2026-12-04), clinical electron beams 1.2 (6 MeV)
+to 4.2 (20 MeV): 16 is ample there and every such run keeps it."""
+
+_QUEUE_PEAK_PER_HISTORY: tuple[tuple[float, float], ...] = (
+    (6.0, 1.17),
+    (20.0, 4.20),
+    (30.0, 6.56),
+    (50.0, 11.10),
+    (75.0, 15.62),
+    (100.0, 19.51),
+    (150.0, 25.79),
+    (200.0, 30.72),
+    (250.0, 34.71),
+)
+"""Measured peak queue occupancy per chunk history against the run's energy ceiling.
+
+``(MeV, particles)``: the fullest of the four queues at its fullest, divided by the
+chunk's histories; a Gaussian electron spot into a water phantom that contains the
+shower, default cutoffs, 20 chunks of 4096 histories on CUDA, 2026-12-04
+(docs/decisions.md). The peak is the electron queue in the second round: every
+primary has been transported to its end and has queued all of its delta rays above
+ECUT and all of its bremsstrahlung photons above PCUT, and those photons' Compton
+and pair electrons join the delta rays before the electron queue is drained. It
+scales with the chunk; only its scatter depends on the chunk size. The other
+sources measured peak at or below these values within 1.6 %: a photon pencil of the
+same energy (equal at 200 MeV, lower below), the per-mass Fano source (22.5 at
+200 MeV), an ``AirGap`` transported in front of the phantom, ``run_dij`` with spot
+beamlets, and lung (+0.4 %) and cortical bone (+1.6 %) instead of water."""
+
+_QUEUE_FACTOR_MARGIN = 1.25
+"""Auto factor over the measured peak per history (at the default ECUT).
+
+Covers the variation between sources and media (at most +1.6 % measured, cortical
+bone), the photon cutoff (PCUT at 10 keV instead of 50 leaves the 200 MeV peak
+unchanged), linear interpolation between the table's points, and the
+chunk-to-chunk scatter, whose relative standard deviation is about
+``0.3 / sqrt(chunk)`` above 50 MeV and so at least 13 standard deviations inside the
+margin from :data:`_QUEUE_MIN_HISTORIES` histories up (below 50 MeV the floor of 16
+leaves far more)."""
+
+_QUEUE_MIN_HISTORIES = 256
+"""Histories an auto-sized queue capacity is never sized below.
+
+A chunk of few histories averages few showers: one 200 MeV history alone queued up
+to 62 particles at its peak (mean 34), twice the per-history factor. The floor costs
+under 3 MB of device memory per lane even at 250 MeV and leaves a large run alone."""
+
+
+def _queue_peak_per_history(energy_mev: float) -> float:
+    """Interpolate :data:`_QUEUE_PEAK_PER_HISTORY` linearly in energy.
+
+    Proportional to the energy below the first and above the last point. The
+    measured peak grows slower than the energy (0.22 per MeV at 50 MeV, 0.14 at
+    250 MeV), so the extrapolation over-, never under-states it.
+    """
+    table = _QUEUE_PEAK_PER_HISTORY
+    first_e, first_p = table[0]
+    last_e, last_p = table[-1]
+    if energy_mev <= first_e:
+        return first_p * energy_mev / first_e
+    if energy_mev >= last_e:
+        return last_p * energy_mev / last_e
+    return float(np.interp(energy_mev, [e for e, _ in table], [p for _, p in table]))
+
+
+def _auto_queue_factor(energy_mev: float, ecut_mev: float = ECUT_MEV) -> int:
+    """Queue slots per chunk history for a run whose energy ceiling is ``energy_mev``.
+
+    :data:`_QUEUE_FACTOR_MARGIN` over the measured peak, never below the historic
+    :data:`_QUEUE_FACTOR_BASELINE`. Delta rays are made above ECUT, at a rate close
+    to ``1 / ECUT``, so a cutoff below the default scales the whole peak up by
+    ``ECUT_MEV / ecut``; the Compton share does not scale, so this overstates it
+    (measured at ECUT 0.05 MeV: x3.1 at 200 MeV, x3.4 at 50, x3.9 at 20, against
+    x4). A cutoff above the default is not credited. The primary kinds do not
+    enter: a photon beam peaks at or below an electron beam of the same energy.
+    Scheduling only: the capacity changes no scored value as long as nothing
+    overflows.
+    """
+    peak = _queue_peak_per_history(energy_mev) * max(1.0, ECUT_MEV / ecut_mev)
+    return max(_QUEUE_FACTOR_BASELINE, int(np.ceil(_QUEUE_FACTOR_MARGIN * peak)))
+
+
+@dataclass(frozen=True)
+class _QueueSizing:
+    """One run's queue capacity rule: ``factor`` slots per history, floored.
+
+    ``floor`` is the history count the capacity is never sized below: 0 for an
+    explicit ``queue_factor``, which is used exactly as given (capacity = chunk *
+    factor, as before the auto rule), :data:`_QUEUE_MIN_HISTORIES` for the auto one.
+    """
+
+    factor: int
+    floor: int
+
+    @classmethod
+    def resolve(cls, explicit: int | None, energy_mev: float, ecut_mev: float) -> _QueueSizing:
+        """Return an explicit factor as given, else the auto rule for this run."""
+        if explicit is not None:
+            return cls(explicit, 0)
+        return cls(_auto_queue_factor(energy_mev, ecut_mev), _QUEUE_MIN_HISTORIES)
+
+    def histories(self, chunk: int) -> int:
+        """Histories the capacity is sized for: the chunk, or the floor."""
+        return max(chunk, self.floor)
+
+    def capacity(self, chunk: int) -> int:
+        """Slots per queue for a chunk of ``chunk`` histories."""
+        return self.factor * self.histories(chunk)
+
+
 def _auto_group_size(
     free_bytes: int, n_voxels: int, n_beamlets: int, lanes: int, queue_bytes: int = 0
 ) -> int:
@@ -317,6 +476,209 @@ def _auto_group_size(
     return max(1, min(sized, n_beamlets, _GROUP_SIZE_CAP))
 
 
+_DIJ_ENTRY_BYTES = 24
+"""Device bytes per stored Dij entry: int64 row index, float64 dose, float64 sigma."""
+
+_COMPACT_ENTRY_BYTES = 12
+"""The same under ``storage="compact"``: int32 row index, float32 dose, float32 sigma."""
+
+_COMPACT_CONVERSION_BYTES = 16
+"""Extra bytes per entry of the block being converted: compacted at 24 bytes, its first
+field is converted beside it, so a block peaks at 28 before it is down to 12."""
+
+_DEVICE_OUTPUT_FRACTION = 0.9
+"""Fraction of the memory free at the start of a device-resident Dij's group loop
+that :class:`_DeviceOutputPlan` may fill; the rest absorbs the per-group transients
+(compaction offsets, uploads) and the allocator's granularity."""
+
+
+class _DeviceOutputPlan:
+    """The memory plan of a Dij whose blocks stay on the device (``run_dij_device``).
+
+    The auto group size budgets the dense group maps and the queues; on the device
+    path the matrix itself accumulates beside them, one compacted block per group,
+    and is then concatenated. This plan books that output. ``room`` is
+    :data:`_DEVICE_OUTPUT_FRACTION` of the memory free once the dense maps are
+    allocated, plus the dense maps themselves: they are released before the
+    concatenation, and a smaller group gives part of them back. With ``nnz``
+    entries the run needs ``dense + 24 * nnz`` while the blocks accumulate and
+    ``32 * nnz`` for the concatenation, which builds the matrix one 8-byte field at
+    a time and frees each block's field once copied (a single block is handed over
+    without one). Under ``storage="compact"`` those are 12 and 16 bytes an entry, plus
+    :data:`_COMPACT_CONVERSION_BYTES` for the block being converted.
+
+    After each group, :meth:`admit` books its block before it is allocated (exact:
+    the entry count is known), and :meth:`next_group` projects the matrix from the
+    mean entries per column so far. If the dense maps no longer fit beside the
+    projection, an auto-sized group shrinks to the largest that does (group size is
+    bit-inert); otherwise, or if the concatenation cannot fit, it raises a
+    ``MemoryError`` before the next group's transport. Scheduling only: the plan
+    changes no stored value.
+    """
+
+    def __init__(
+        self,
+        *,
+        device: str,
+        free: int,
+        dense_per_beamlet: int,
+        group: int,
+        n_beamlets: int,
+        shrinkable: bool,
+        storage: DijStorage = "full",
+    ) -> None:
+        compact = storage == "compact"
+        self.entry = _COMPACT_ENTRY_BYTES if compact else _DIJ_ENTRY_BYTES
+        self.concat_entry = self.entry + (4 if compact else 8)  # the matrix and one field
+        self.conversion = _COMPACT_CONVERSION_BYTES if compact else 0
+        self.device = device
+        self.free = free
+        self.dense_per_beamlet = dense_per_beamlet
+        self.group = group
+        self.n_beamlets = n_beamlets
+        self.shrinkable = shrinkable
+        self.dense = dense_per_beamlet * group  # the maps allocated when free was read
+        self.room = int(free * _DEVICE_OUTPUT_FRACTION) + self.dense
+        self.nnz = 0
+        self.columns = 0
+        self.blocks = 0
+
+    def admit(self, group: int, nnz: int) -> None:
+        """Book a finished group's block of ``nnz`` entries, or raise if it cannot fit."""
+        need = self.dense_per_beamlet * self.group + self.entry * (self.nnz + nnz)
+        need += self.conversion * nnz
+        if need > self.room:
+            done = self.columns + group
+            projected = self._project(self.nnz + nnz, done)
+            raise self._error(projected, need, done, fit=None)
+        self.nnz += nnz
+        self.columns += group
+        self.blocks += 1
+
+    def next_group(self) -> int:
+        """Return the group size for the remaining columns, or raise ``MemoryError``."""
+        remaining = self.n_beamlets - self.columns
+        if remaining == 0 and self.blocks == 1:
+            return self.group  # handed over whole, and already admitted
+        projected = self._project(self.nnz, self.columns)
+        concat = self.concat_entry * projected
+        if concat > self.room:
+            raise self._error(projected, concat, self.columns, fit=None)
+        if remaining == 0:
+            return self.group
+        per_beamlet = self.dense_per_beamlet
+        if self.conversion:
+            per_beamlet += self.conversion * -(-self.nnz // max(self.columns, 1))
+        fit = (self.room - self.entry * projected) // per_beamlet
+        if fit >= self.group:
+            return self.group
+        if fit >= 1 and self.shrinkable:
+            logger.info(
+                "run_dij_device: beamlet group %d -> %d so the dense maps fit beside a "
+                "projected %.3g GB matrix on %s",
+                self.group,
+                fit,
+                self.entry * projected / 1e9,
+                self.device,
+            )
+            self.group = fit
+            return fit
+        need = per_beamlet * self.group + self.entry * projected
+        raise self._error(projected, need, self.columns, fit=fit if fit >= 1 else None)
+
+    def _project(self, nnz: int, columns: int) -> int:
+        """Entries of the whole matrix, at the mean count of the columns so far."""
+        rest = self.n_beamlets - columns
+        return nnz + -(-nnz * rest // max(columns, 1))
+
+    def _error(self, projected: int, need: int, columns: int, fit: int | None) -> MemoryError:
+        per_call = self.room * self.n_beamlets // max(self.concat_entry * projected, 1)
+        remaining = self.n_beamlets - columns
+        stopped = (
+            f" Stopped before transporting the remaining {remaining} beamlets." if remaining else ""
+        )
+        explicit = (
+            f" an explicit beamlet_group_size={fit} or less (None sizes it to fit),"
+            if fit is not None
+            else ""
+        )
+        return MemoryError(
+            f"run_dij_device cannot keep this Dij on {self.device}: after {columns} of "
+            f"{self.n_beamlets} beamlets it is projected at "
+            f"{_gb(self.entry * projected)} GB ({projected} entries of "
+            f"{self.entry} bytes), and holding and concatenating it on the device "
+            f"needs {_gb(need)} GB; it may use {_gb(self.room)} GB "
+            f"({_DEVICE_OUTPUT_FRACTION:.0%} of the {self.free / 1e9:.2f} GB free once the "
+            f"transport state was allocated, plus the {_gb(self.dense)} GB of dense group "
+            f"maps it can release)."
+            f"{stopped} Use run_dij, which assembles the matrix in host memory,{explicit} "
+            f"a coarser scoring_grid, or fewer beamlets per call (about "
+            f"{max(per_call, 1)} fit)."
+        )
+
+
+def _gb(n_bytes: int) -> str:
+    """Bytes as GB for a message: two decimals, or two significant digits below 0.1."""
+    value = n_bytes / 1e9
+    return f"{value:.2f}" if value >= 0.1 else f"{value:.2g}"
+
+
+def _dij_dense_maps(workspaces: list, lanes: int, max_group: int, n_voxels: int, device: str):
+    """Allocate a Dij shard's dense group maps for groups of up to ``max_group`` columns.
+
+    Returns ``(lane_resources, s1, s2, n_chunks, voxel_chunk, col_max, chunk_counts)``:
+    each lane's int64 quanta map (as the lane's resources), the two float64 running
+    sums, the truncation tiling and its per-column maximum and per-chunk counts.
+
+    Truncation runs one thread per (column, chunk) rather than one per column; the
+    layout is scheduling only and the output is independent of it. Sized from the
+    widest group and this device's SM count, so the launch fills the card: the chunk
+    count a group needs falls as the group widens. A trailing short group reuses this
+    layout — it launches proportionally fewer threads for proportionally less work,
+    at unchanged per-thread cost.
+    """
+    lane_resources = [
+        ws.lane(wp.zeros(max_group * n_voxels, dtype=wp.int64, device=device), lanes > 1)
+        for ws in workspaces
+    ]
+    s1 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
+    s2 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
+    n_chunks, voxel_chunk = kernels.truncation_chunk_layout(
+        n_voxels, max_group, int(getattr(wp.get_device(device), "sm_count", 0) or 0)
+    )
+    col_max = wp.zeros(max_group, dtype=wp.float64, device=device)
+    chunk_counts = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
+    return lane_resources, s1, s2, n_chunks, voxel_chunk, col_max, chunk_counts
+
+
+def _converted(src, kernel, dtype):
+    """Return ``src`` converted elementwise by ``kernel`` into a new ``dtype`` array."""
+    n = int(src.shape[0])
+    out = wp.empty(n, dtype=dtype, device=src.device)
+    if n:
+        wp.launch(kernel, dim=n, inputs=[src, out], device=src.device)
+    return out
+
+
+def _concatenate_field(blocks: list[list], field: int, nnz: int, dtype, device: str):
+    """Concatenate one field of the per-group device blocks, releasing each as copied.
+
+    ``blocks`` holds each group's ``[indices, dose, sigma]`` in column order; the
+    copied entry is set to ``None``, so a block's field is freed as soon as it is in
+    the result and the next field's result can reuse its memory.
+    """
+    out = wp.empty(nnz, dtype=dtype, device=device)
+    offset = 0
+    for block in blocks:
+        src, block[field] = block[field], None
+        n = int(src.shape[0])
+        if n:
+            wp.copy(out, src, dest_offset=offset, count=n)
+        offset += n
+        del src
+    return out
+
+
 def _index_safe_group_size(group: int, per_batch: int) -> int:
     """Largest group ``<= group`` whose batch block fits ``_MAX_BLOCK_HISTORIES``.
 
@@ -324,6 +686,15 @@ def _index_safe_group_size(group: int, per_batch: int) -> int:
     only keeps the kernels' int32 history index from wrapping.
     """
     return max(1, min(group, _MAX_BLOCK_HISTORIES // max(per_batch, 1)))
+
+
+def _dense_index_safe_group_size(group: int, n_voxels: int) -> int:
+    """Largest group ``<= group`` whose dense maps fit :data:`_MAX_DENSE_ENTRIES`.
+
+    Bit-inert like :func:`_index_safe_group_size`: it only keeps the dense maps'
+    int32 index from wrapping. The caller refuses a grid where one column cannot fit.
+    """
+    return max(1, min(group, _MAX_DENSE_ENTRIES // max(n_voxels, 1)))
 
 
 def _auto_chunk_size(device: str, queue_factor: int) -> int:
@@ -387,6 +758,8 @@ class _DijShard:
     """
 
     blocks: dict[int, tuple[np.ndarray, object, object, object]] = field(default_factory=dict)
+    region_sums: dict[int, np.ndarray] = field(default_factory=dict)
+    """Per group start, ``(n_regions, group, n_batches)`` region tallies (if requested)."""
     deposited_quanta: int = 0
     escaped_quanta: int = 0
     unscored_quanta: int = 0
@@ -412,6 +785,84 @@ class _DijRun:
     energy_deposited: float
     energy_escaped: float
     energy_unscored: float
+    region_tallies: dict[str, RegionTally] | None = None
+    voxel_mask: np.ndarray | None = None
+
+
+@dataclass
+class _RegionTallyDevice:
+    """A shard's device state for ``region_masks``: voxel lists, scratch and tally.
+
+    ``tally`` is ``(region, local column, batch)`` with ``capacity`` columns per region
+    (the shard's widest group; later groups only shrink). Every slot a group uses is
+    written once per batch by :func:`region_tally.region_reduce_chunks`, so nothing
+    is cleared between groups. Allocated only when regions were requested.
+    """
+
+    names: list[str]
+    voxels: list  # wp.array(int32) per region
+    sizes: list[int]
+    lengths: list[int]
+    chunks: list[int]
+    capacity: int
+    n_batches: int
+    partial: object  # wp.array(float64), capacity * max(chunks)
+    tally: object  # wp.array(float64), n_regions * capacity * n_batches
+
+    @classmethod
+    def allocate(
+        cls, regions: dict[str, np.ndarray], capacity: int, n_batches: int, device: str
+    ) -> _RegionTallyDevice:
+        from pyradmc.backends.warp import region_tally
+
+        names = list(regions)
+        sizes = [int(regions[n].size) for n in names]
+        lengths = [region_tally.region_chunk_length(size) for size in sizes]
+        chunks = [-(-size // length) for size, length in zip(sizes, lengths, strict=True)]
+        voxels = [
+            wp.array(regions[n].astype(np.int32), dtype=wp.int32, device=device) for n in names
+        ]
+        partial = wp.zeros(capacity * max(chunks), dtype=wp.float64, device=device)
+        tally = wp.zeros(len(names) * capacity * n_batches, dtype=wp.float64, device=device)
+        return cls(names, voxels, sizes, lengths, chunks, capacity, n_batches, partial, tally)
+
+    def launch(self, edep, voxel_mass, n_voxels, group, batch, nhist, quantum, device, stream):
+        """Tally one batch of a group from its quanta map, before the fold consumes it."""
+        from pyradmc.backends.warp import region_tally
+
+        for r, (voxels, size, length, n_chunks) in enumerate(
+            zip(self.voxels, self.sizes, self.lengths, self.chunks, strict=True)
+        ):
+            _launch(
+                region_tally.region_partial_sums,
+                group * n_chunks,
+                [
+                    edep,
+                    voxel_mass,
+                    n_voxels,
+                    voxels,
+                    size,
+                    length,
+                    n_chunks,
+                    nhist,
+                    quantum,
+                    self.partial,
+                ],
+                device,
+                stream,
+            )
+            _launch(
+                region_tally.region_reduce_chunks,
+                group,
+                [self.partial, n_chunks, r, self.capacity, self.n_batches, batch, self.tally],
+                device,
+                stream,
+            )
+
+    def read(self, group: int) -> np.ndarray:
+        """Copy the group's ``(n_regions, group, n_batches)`` tallies to the host."""
+        host = self.tally.numpy().reshape(len(self.names), self.capacity, self.n_batches)
+        return host[:, :group, :].copy()
 
 
 @dataclass
@@ -462,6 +913,9 @@ class _Workspace:
     def __init__(self, device: str) -> None:
         self.device = device
         self.slots_allocated = 0
+        # Slots per chunk history the queues were fitted for; the blind drain's
+        # grid is one chunk wide (_blind_max_blocks). Scheduling only.
+        self.queue_factor = _QUEUE_FACTOR_BASELINE
         self.queues: list = []
         self.slots = None
         self.stream = None
@@ -469,6 +923,8 @@ class _Workspace:
         self.fold = None
         self.drain_status = None
         self.drain_host = None
+        self.positron_count = None
+        self.positron_stream = None
         self._book = None
         self._book_views: dict = {}
 
@@ -480,8 +936,9 @@ class _Workspace:
         """
         return self.slots_allocated * _QUEUE_BYTES_PER_SLOT
 
-    def fit(self, capacity: int) -> None:
+    def fit(self, capacity: int, queue_factor: int = _QUEUE_FACTOR_BASELINE) -> None:
         """Hold exactly ``capacity`` slots per queue, reallocating only on a change."""
+        self.queue_factor = queue_factor
         if capacity != self.slots_allocated:
             # Release before reallocating, so the peak is the new size, not old + new.
             self.queues = []
@@ -521,6 +978,23 @@ class _Workspace:
                 kernels.DRAIN_STATUS_SLOTS, dtype=wp.int32, device="cpu", pinned=True
             )
         return self.drain_status, self.drain_host
+
+    def positron_buffers(self, stream):
+        """Return the drain's (positron-list length, positron stream) pair, made on demand.
+
+        Not tied to :meth:`fit`, like :meth:`drain_buffers`; the drain zeroes the
+        length before every listing, so nothing stale carries over. The stream is
+        ``None`` on the CPU. Its high priority places the few positrons first, so
+        that the electrons fill the device around their longest histories.
+        """
+        if self.positron_count is None:
+            self.positron_count = wp.zeros(1, dtype=wp.int32, device=self.device)
+            if stream is not None:
+                # As in drain_buffers: made on the default stream, used on the lane's.
+                wp.synchronize_stream(wp.get_stream(self.device))
+        if self.positron_stream is None and wp.get_device(self.device).is_cuda:
+            self.positron_stream = wp.Stream(self.device, priority=-1)
+        return self.positron_count, self.positron_stream
 
     def book(self, name: str) -> wp.array:
         """Return the one-element int64 energy counter ``name`` (a view of the book).
@@ -580,6 +1054,8 @@ class _Workspace:
         if self.stream is None:
             self.stream = wp.Stream(self.device)
             self.staging = wp.zeros(1, dtype=wp.int32, device="cpu", pinned=True)
+            # Made here, on the calling thread, like the lane's own stream.
+            self.positron_buffers(self.stream)
         return _LaneResources(
             stream=self.stream,
             staging=self.staging,
@@ -630,10 +1106,11 @@ _SPECTRA_RESIDENT = 8
 """Spectrum tables kept per device; a few hundred bytes each, bounded anyway."""
 
 _TABLES_RESIDENT = 4
-"""Table structs kept per device (and twice as many base or GS array sets), least
-recently used evicted. Each GS grid is about 12 MB of float32 on the device, so an
-unbounded cache would park one per ECUT of a sweep; the host cache keeps the
-flattened tables, so an evicted key costs only its re-upload."""
+"""Table structs kept per device, and array sets of each kind behind them (base
+tables, GS grids, one kind per physics model), least recently used evicted. Each GS
+grid is about 12 MB of float32 on the device, so an unbounded cache would park one per
+ECUT of a sweep; the host cache keeps the flattened tables, so an evicted key costs only
+its re-upload."""
 
 
 def _lru_get(cache: dict, key):
@@ -649,6 +1126,18 @@ def _lru_put(cache: dict, key, value, bound: int) -> None:
     cache[key] = value
     while len(cache) > bound:
         cache.pop(next(iter(cache)))
+
+
+def _arrays_put(cache: dict, key: tuple, value) -> None:
+    """Insert an array set, evicting the oldest *of its kind* (``key[0]``) past the bound.
+
+    Bounded per kind, so that the small tables of the physics models, several per
+    struct, cannot push out the GS grid that the resident structs share.
+    """
+    cache[key] = value
+    kind = [k for k in cache if k[0] == key[0]]
+    for stale in kind[: max(0, len(kind) - _TABLES_RESIDENT)]:
+        del cache[stale]
 
 
 def _check_majorant(books: dict[str, int]) -> None:
@@ -735,6 +1224,163 @@ class _DrainState:
         self.last_rounds: dict[str, int] = {}
 
 
+class _HostAhead:
+    """Host pre-sampling one chunk ahead of the device.
+
+    The pre-sampled route used to sample chunk ``k + 1`` only after chunk ``k``'s
+    drain had come back, so the device idled while the host sampled: 23 to 64 % of
+    a VHEE spot run's wall time (docs/decisions.md, 2026-12-04). :meth:`fetch`
+    samples the next chunk while the current one drains (the drain's
+    ``while_draining`` hook), and :meth:`take` hands it over. Bit-inert: a chunk's
+    columns are a pure function of ``(seed, offset, n)``, the source is called for
+    the same chunks in the same order on the same thread, and only *when* changes.
+    An error in the early call is kept and raised where the call used to be.
+    """
+
+    def __init__(self, sample: Callable[[int, int], Any]) -> None:
+        self._sample = sample
+        self._key: tuple[int, int] | None = None
+        self._value: Any = None
+        self._error: BaseException | None = None
+
+    def fetch(self, offset: int, n: int) -> None:
+        """Sample ``n`` histories at ``offset`` now, for a later :meth:`take`."""
+        self._key = (offset, n)
+        try:
+            self._value, self._error = self._sample(offset, n), None
+        except Exception as exc:  # re-raised by take(), where the call used to be
+            self._value, self._error = None, exc
+
+    def take(self, offset: int, n: int) -> Any:
+        """Return the columns for ``(offset, n)``: the fetched ones, else sampled now."""
+        if self._key != (offset, n):
+            self._key, self._value, self._error = None, None, None
+            return self._sample(offset, n)
+        value, error = self._value, self._error
+        self._key, self._value, self._error = None, None, None
+        if error is not None:
+            raise error
+        return value
+
+
+def _join_pieces(
+    pieces: list[tuple[dict, np.ndarray, np.ndarray, np.ndarray]], columns: tuple[str, ...]
+) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+    """Concatenate per-beamlet slices into one chunk's ``(columns, kinds, keys, tags)``."""
+    if len(pieces) == 1:
+        return pieces[0]
+    return (
+        {name: np.concatenate([p[0][name] for p in pieces]) for name in columns},
+        np.concatenate([p[1] for p in pieces]),
+        np.concatenate([p[2] for p in pieces]),
+        np.concatenate([p[3] for p in pieces]),
+    )
+
+
+_UPLOAD_FLOATS = ("energy", "x", "y", "z", "ux", "uy", "uz", "weight")
+"""The float columns of a pre-sampled record the queues are seeded from."""
+
+
+def _balanced_chunk(total: int, chunk: int) -> int:
+    """Chunk size that cuts ``total`` into the fewest pieces of at most ``chunk``, evenly.
+
+    Scheduling only (bit-inert). The pre-sampled route overlaps sampling one chunk
+    with draining the one before; a ragged split (a full chunk, then a sliver)
+    would leave the sliver's short drain to hide the next full chunk's sampling.
+    """
+    parts = -(-total // max(1, chunk))
+    return -(-total // max(1, parts))
+
+
+class _PresampledPlan:
+    """One Dij group's pre-sampled primaries, cut into chunks across its beamlets.
+
+    Chunk ``k`` of batch ``b`` holds histories ``[k * size, (k + 1) * size)`` of the
+    batch's block, in beamlet order (beamlet ``local``, history ``i`` at
+    ``local * per_batch + i``), so a chunk may span beamlets. Each beamlet batch is
+    sampled once, when the first chunk that needs it is built, and its emitted
+    energy added to its batch's sum in beamlet order. :meth:`ahead_of` is the
+    drain hook that builds the next chunk, crossing into batch ``b + 1`` when the
+    caller runs batches ``0 .. batches_in_order - 1`` in order with this plan.
+    """
+
+    def __init__(
+        self,
+        source,
+        seed: int,
+        group_start: int,
+        group: int,
+        n_per: int,
+        per_batch: int,
+        correlated: bool,
+        chunk: int,
+        batches_in_order: int,
+    ) -> None:
+        self._source = source
+        self._seed = seed
+        self._group_start = group_start
+        self._n_per = n_per
+        self._per_batch = per_batch
+        self._correlated = correlated
+        self._total = group * per_batch
+        self._size = _balanced_chunk(self._total, chunk)
+        self.n_chunks = -(-self._total // self._size)
+        self._batches = batches_in_order
+        self.emitted: dict[int, float] = {}
+        self._cached: tuple | None = None
+        self._ahead = _HostAhead(self._build)
+
+    def take(self, batch: int, k: int) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+        """Return chunk ``k`` of ``batch``: ``(columns, particle_type, keys, tags)``."""
+        return self._ahead.take(batch, k)
+
+    def ahead_of(self, batch: int, k: int) -> Callable[[], None] | None:
+        """Return the drain hook of chunk ``k`` of ``batch``, which builds the next chunk."""
+        if k + 1 < self.n_chunks:
+            nxt = (batch, k + 1)
+        elif batch + 1 < self._batches:
+            nxt = (batch + 1, 0)
+        else:
+            return None
+        return lambda: self._ahead.fetch(*nxt)
+
+    def _beamlet(self, batch: int, local: int) -> tuple:
+        cached = self._cached
+        if cached is not None and cached[0] == batch and cached[1] == local:
+            return cached[2:]
+        beamlet = self._group_start + local
+        per = self._per_batch
+        offset = (0 if self._correlated else beamlet * self._n_per) + batch * per
+        cols = self._source.sample_beamlet_batch(self._seed, offset, per, beamlet)
+        # A Dij has no primary_kind: an unset kind (code 0) is a photon.
+        pt = resolve_unset_kinds(cols["particle_type"], "photon")
+        # A source positron brings 2 m_e c^2 of rest mass (see the run path).
+        latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
+        self.emitted[batch] = self.emitted.get(batch, 0.0) + float(
+            np.sum(cols["weight"].astype(np.float64) * (cols["energy"].astype(np.float64) + latent))
+        )
+        key = (offset + np.arange(per, dtype=np.int64)).astype(np.int32)
+        tag = np.full(per, local, dtype=np.int32)
+        self._cached = (batch, local, cols, pt, key, tag)
+        return cols, pt, key, tag
+
+    def _build(self, batch: int, k: int) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
+        start = k * self._size
+        end = min(start + self._size, self._total)
+        pieces = []
+        t = start
+        while t < end:
+            local, i0 = divmod(t, self._per_batch)
+            i1 = min(self._per_batch, i0 + end - t)
+            cols, pt, key, tag = self._beamlet(batch, local)
+            sub = slice(i0, i1)
+            pieces.append(
+                ({name: cols[name][sub] for name in _UPLOAD_FLOATS}, pt[sub], key[sub], tag[sub])
+            )
+            t += i1 - i0
+        return _join_pieces(pieces, _UPLOAD_FLOATS)
+
+
 def _queue_count(q: Queue, stream=None, staging=None) -> int:
     """Read a queue's count back to the host.
 
@@ -762,6 +1408,13 @@ def _reset_count(q: Queue, device: str, stream=None) -> None:
         q.count.zero_()
     else:
         _launch(kernels.fill_int32, 1, [q.count, 0], device, stream)
+
+
+def _lepton_launches(positron_model: int) -> tuple[int, ...]:
+    """Return the lepton selections one drain round launches, electrons first."""
+    if kernels.splits_positrons(positron_model):
+        return kernels.LEPTONS_ELECTRONS, kernels.LEPTONS_POSITRONS
+    return (kernels.LEPTONS_BOTH,)
 
 
 def _exact_segments(source: object) -> bool:
@@ -821,8 +1474,18 @@ class WarpEngine:
         independent work is resident: measured on a 36-SM 4070, the historic
         fixed 32768 ran a 6 MV open field at **0.55x** the auto size's throughput.
     queue_factor
-        Queue capacity per chunk history. Overflow raises rather than dropping
-        secondaries.
+        Queue slots per chunk history, each of the four transport queues.
+        Bit-inert like ``chunk_size`` as long as nothing overflows (test-pinned);
+        an overflow raises rather than dropping secondaries. Default ``None``
+        derives it per run from the run's energy ceiling and ECUT
+        (:func:`_auto_queue_factor`): 25 % over the peak occupancy measured on
+        showers contained in water, never below the historic 16, and the capacity
+        never sized for fewer than 256 histories. Photon beams and clinical
+        electron beams keep 16; a 200 MeV electron beam takes 39 (it queues about
+        31 particles per history, all of the primaries' delta rays and the
+        electrons of their bremsstrahlung photons at once). With the auto chunk
+        size a larger factor shrinks the chunk within the same memory budget. An
+        explicit integer is used as given, capacity exactly ``chunk * factor``.
     magnetic_field
         Static magnetic field the charged particles are bent by; ``None`` is the
         field-free world; an explicit zero field reproduces it byte for byte on
@@ -855,10 +1518,11 @@ class WarpEngine:
     cross_sections: CrossSectionSource
     device: str = "cpu"
     chunk_size: int | None = None
-    queue_factor: int = 16
+    queue_factor: int | None = None
     magnetic_field: MagneticField | None = None
     drain_rounds: int | None = None
     exterior_air: ExteriorAirChoice = EXTERIOR_AUTO
+    air_gap: AirGap | None = None
     _exterior: ExteriorAirMap | None = field(default=None, init=False, repr=False, compare=False)
     _auto_chunk: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _drain: _DrainState = field(default_factory=_DrainState, init=False, repr=False, compare=False)
@@ -880,6 +1544,14 @@ class WarpEngine:
         default_factory=threading.Lock, init=False, repr=False, compare=False
     )
     _default_scoring: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # Widened compiled tables (pyradmc.backends.extension): one sibling engine per
+    # widened top, which owns its own tables and device state, and, on a sibling,
+    # the note its results record.
+    _extensions: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _extension_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Refuse a negative drain block, a field map missing the grid, a foreign map."""
@@ -889,6 +1561,8 @@ class WarpEngine:
             raise ValueError("the exterior-air map was derived from another grid")
         if self.drain_rounds is not None and self.drain_rounds < 0:
             raise ValueError(f"drain_rounds must be None or >= 0, got {self.drain_rounds}")
+        if self.air_gap is not None:
+            check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if self.magnetic_field is not None and not self.magnetic_field.covers(self.grid):
             raise ValueError(
                 "the magnetic field map does not cover the transport grid: "
@@ -902,6 +1576,29 @@ class WarpEngine:
             # __post_init__ <- generated __init__ <- the caller who built this engine.
             warn_exterior_air(stacklevel=3)
 
+    def _world(self) -> tuple[str, ...]:
+        """Return the world data this engine holds, for :func:`resolve_physics`."""
+        return ("air_gap",) if self.air_gap is not None else ()
+
+    def _matching(
+        self, requested: MatchingVoxelTolerance, max_energy_mev: float, kinds: frozenset[str]
+    ) -> tuple[float | None, str]:
+        """Resolve a run's ``matching_voxel_tolerance``, as the reference engine does.
+
+        :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance` with the
+        run's configuration and this engine's field, read from the world exactly as
+        the reference reads it (the test the field kernel is chosen by, not the
+        choice itself); logged once at INFO. The result picks the electron kernel.
+        """
+        matching = resolve_matching_voxel_tolerance(
+            requested,
+            max_energy_mev=max_energy_mev,
+            primary_kinds=kinds,
+            field=field_is_nonzero(self.magnetic_field),
+        )
+        logger.info("matching-voxel tolerance: %s (%s)", matching[0], matching[1])
+        return matching
+
     def _provenance(
         self,
         seed: int,
@@ -911,6 +1608,7 @@ class WarpEngine:
         step_energy_fraction: float,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
+        matching: tuple[float | None, str],
         devices: Sequence[str] | None = None,
     ) -> RunProvenance:
         """Record the configuration this run actually used.
@@ -918,6 +1616,8 @@ class WarpEngine:
         ``devices`` is the Dij sharding set: a matrix assembled across several cards
         did not come from one device, and recording only ``self.device`` would claim
         a reproducibility that does not hold. The joined string says what ran.
+        ``matching`` is the resolved matching-voxel tolerance and its reason
+        (:meth:`_matching`).
         """
         return RunProvenance(
             version=__version__,
@@ -930,28 +1630,44 @@ class WarpEngine:
             step_energy_fraction=step_energy_fraction,
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching[0],
+            matching_voxel_reason=matching[1],
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
             exterior_air=None if self._exterior is None else self._exterior.provenance,
+            air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
+            cross_section_extension=self._extension_note,
         )
 
-    def _chunk_histories(self, device: str | None = None) -> int:
+    def _chunk_histories(self, device: str | None = None, queue_factor: int | None = None) -> int:
         """Resolve ``chunk_size``, auto-sizing per device when it was left unset.
 
-        Memoized per device string: a ``devices=[...]`` Dij sizes each shard from
-        the device that will run it, so a mixed set does not inherit one card's
-        width. Bit-inert, so shards may legitimately differ here.
+        Memoized per device string and queue factor: a ``devices=[...]`` Dij sizes
+        each shard from the device that will run it, so a mixed set does not
+        inherit one card's width, and a run whose queues need more slots per
+        history gets a smaller chunk within the same memory budget. Bit-inert, so
+        shards may legitimately differ here. ``queue_factor`` is the run's
+        effective factor (:class:`_QueueSizing`); ``None`` takes the explicit
+        field, else the historic :data:`_QUEUE_FACTOR_BASELINE`.
         """
         if self.chunk_size is not None:
             return self.chunk_size
-        key = device or self.device
+        if queue_factor is None:
+            queue_factor = (
+                self.queue_factor if self.queue_factor is not None else _QUEUE_FACTOR_BASELINE
+            )
+        key = (device or self.device, queue_factor)
         cached = self._auto_chunk.get(key)
         if cached is None:
-            cached = _auto_chunk_size(key, self.queue_factor)
+            cached = _auto_chunk_size(key[0], queue_factor)
             self._auto_chunk[key] = cached
         return int(cached)
+
+    def _queue_sizing(self, energy_mev: float, ecut_mev: float) -> _QueueSizing:
+        """Return a run's queue rule: the explicit factor, or the auto one."""
+        return _QueueSizing.resolve(self.queue_factor, energy_mev, ecut_mev)
 
     # -- device-resident state ----------------------------------------------------
 
@@ -964,10 +1680,15 @@ class WarpEngine:
         reallocates what it needs, bit-identically. Host-side caches (the flattened cross-section
         tables, the Goudsmit-Saunderson grid) are kept: they cost seconds to
         rebuild and no device memory. Not for use while a call on this engine is
-        running on another thread.
+        running on another thread. The engines this one runs widened tables on
+        (:mod:`pyradmc.backends.extension`) release theirs too.
         """
         with self._resident_lock:
             self._resident.clear()
+        with self._extension_lock:
+            siblings = list(self._extensions.values())
+        for sibling in siblings:
+            sibling.release_device_memory()
 
     def _state(self, device: str) -> _DeviceState:
         with self._resident_lock:
@@ -1023,7 +1744,9 @@ class WarpEngine:
             state.spectra[id(spectrum)] = (spectrum, tables)
             return tables
 
-    def _acquire_workspaces(self, device: str, n: int, capacity: int) -> list[_Workspace]:
+    def _acquire_workspaces(
+        self, device: str, n: int, capacity: int, queue_factor: int = _QUEUE_FACTOR_BASELINE
+    ) -> list[_Workspace]:
         """Take ``n`` transport workspaces fitted to exactly ``capacity`` slots per queue.
 
         Idle workspaces are reused and refitted (see :class:`_Workspace`), any idle
@@ -1041,10 +1764,10 @@ class WarpEngine:
             # allocates.
             taken, state.idle = state.idle[:n], []
         for ws in taken:
-            ws.fit(capacity)
+            ws.fit(capacity, queue_factor)
         while len(taken) < n:
             ws = _Workspace(device)
-            ws.fit(capacity)
+            ws.fit(capacity, queue_factor)
             taken.append(ws)
         return taken
 
@@ -1072,6 +1795,7 @@ class WarpEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -1088,16 +1812,24 @@ class WarpEngine:
         dose-to-water weights each deposit in-kernel by the stopping-power ratio
         from the flattened tables while the books stay physical; ``progress``: one
         tick per completed batch, the identical cadence to the reference engine —
-        see :mod:`pyradmc.progress`). A source with an in-kernel generator is
-        generated on-device: the built-in mono beams from analytic parameters (all
-        of one ``primary_kind``) and the exact
-        :class:`~pyradmc.geometry.source.SpectralBeamSource` type from its uploaded
-        spectrum tables (photons; ``primary_kind`` ignored). Any other source (a
-        phase space, a spectral *subclass*, or a user
-        :class:`~pyradmc.geometry.source.Source`) is transported by host-sampling
-        each chunk via ``sample_batch`` and seeding the photon and electron queues
-        by the per-record kind; ``primary_kind`` is then ignored and
-        ``energy_emitted`` is booked from the sampled records.
+        see :mod:`pyradmc.progress`). ``primary_kind`` (``"photon"`` or
+        ``"electron"``, validated on every route) is, as on the reference engine,
+        the kind of every primary whose ``Primary.kind`` the source leaves unset,
+        and the physics, the energy ceiling and the matching-voxel ``"auto"`` are
+        resolved from the kinds that gives
+        (:func:`~pyradmc.physics_options.run_primary_kinds`). A source with an
+        in-kernel generator is generated on-device: the built-in mono beams from
+        analytic parameters (all of one ``primary_kind``) and, in a photon run, the
+        exact :class:`~pyradmc.geometry.source.SpectralBeamSource` type (alone or
+        behind a transmission mask) and the exact segmented plan from their uploaded
+        tables. Any other source (a phase space, a beam *subclass*, a mixture, a
+        user :class:`~pyradmc.geometry.source.Source`, or, in an electron run, a
+        spectral source, whose generators emit photons only, or a source with a
+        ``warp_sampler`` that does not declare its ``particle_kinds``) is transported by
+        host-sampling each chunk via ``sample_batch`` and seeding the photon and
+        electron queues by the per-record kind: an explicit kind is transported as
+        itself, an unset one (upload code 0) as ``primary_kind``; ``energy_emitted``
+        is booked from the sampled records.
 
         ``concurrent_batches`` overlaps whole statistical batches on independent
         CUDA streams, with private queues, RNG slots, and fixed-point dose maps.
@@ -1117,6 +1849,20 @@ class WarpEngine:
         instrument. ``step_energy_fraction=None`` resolves to the selected
         model's validated fraction.
 
+        ``matching_voxel_tolerance`` sets the matching-voxel rule exactly as on the
+        reference engine: ``"auto"`` (default) is resolved once per run, before any
+        launch, by :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`
+        (0.05 for electron and positron primaries at or below the high-energy
+        threshold without a nonzero field, ``None`` otherwise); ``None`` leaves the
+        rule off, every hinge chord cut at the first face it reaches; a tolerance
+        ``>= 0`` lets a chord cross a face uncut into a voxel of the same material
+        whose density is within that fraction of the substep's
+        (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`; 0 is identical
+        voxels only); negative values and other strings are refused. The rule is
+        compiled only into an electron kernel of its own, which a resolved tolerance
+        selects; a default run is therefore bit for bit the run with the resolved
+        value given explicitly.
+
         ``physics`` selects the physics model per process exactly as on the
         reference engine: ``"auto"`` (default, the certified path) or a
         :class:`~pyradmc.physics_options.PhysicsOptions`. It is resolved once,
@@ -1128,7 +1874,7 @@ class WarpEngine:
         run under a non-default model compiles its kernel). A model the kernels
         have no code for is refused here.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -1140,26 +1886,36 @@ class WarpEngine:
             )
         from pyradmc.backends.warp.presolve import DevicePhaseSpace
 
+        # Validated on every route, as on the reference: it is the kind of every
+        # primary the source leaves unset, whichever route generates it.
+        if primary_kind not in ("photon", "electron"):
+            raise ValueError(f"unknown primary_kind {primary_kind!r}")
         # Exact type, not isinstance: a subclass may override emit/sample_batch, and
         # the built-in generator would silently bypass the override; a subclass keeps
         # the host pre-sampling route (test-pinned, for every built-in generator).
         in_kernel = type(source) in (PencilBeamSource, ParallelBeamSource)
         is_device_ps = isinstance(source, DevicePhaseSpace)
-        is_spectral = type(source) is SpectralBeamSource
+        # The spectral and segmented generators below emit photons only, while the
+        # sources' emit leaves the kind to primary_kind: an electron run of one of
+        # them takes the host route, where an unset kind becomes primary_kind.
+        photon_run = primary_kind == "photon"
+        is_spectral = photon_run and type(source) is SpectralBeamSource
         is_spectral_mask = (
-            type(source) is TransmissionMaskSource and type(source.inner) is SpectralBeamSource
+            photon_run
+            and type(source) is TransmissionMaskSource
+            and type(source.inner) is SpectralBeamSource
         )
         # A segmented plan: exact plan, segments and fan types (an override of any
         # of them, or of any segment's fan, keeps the host route).
-        is_segment_plan = type(source) is SegmentedPlanSource and _exact_segments(source.segments)
+        is_segment_plan = (
+            photon_run and type(source) is SegmentedPlanSource and _exact_segments(source.segments)
+        )
         if is_device_ps and source.device != self.device:
             raise ValueError(
                 f"the device pre-solve buffer is on {source.device!r} but this engine "
                 f"runs on {self.device!r}; pre-solve on the engine's device"
             )
         if in_kernel:
-            if primary_kind not in ("photon", "electron"):
-                raise ValueError(f"unknown primary_kind {primary_kind!r}")
             kind = PHOTON if primary_kind == "photon" else ELECTRON
 
         dose_to_water = 1 if validate_scoring_mode(scoring_mode, transport_electrons) else 0
@@ -1171,17 +1927,50 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
-        # ``primary_kind`` decides the kind only for the in-kernel mono beams; every
-        # other route takes it per record, where an unset kind is a photon.
-        kinds = run_primary_kinds(source, primary_kind if in_kernel else "photon")
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        # An unset Primary.kind is primary_kind on every route, as on the reference:
+        # the in-kernel mono beams generate it, the host route resolves upload code
+        # 0 to it (resolve_unset_kinds), and the photon-only generators are not
+        # taken for an electron run.
+        kinds = run_primary_kinds(source, primary_kind)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="run",
+        )
         _kernel_physics_codes(resolved)
         # A source positron annihilating in flight can make a photon harder than
         # the source's maximum energy: the tables are built to that ceiling and
         # the data's domain is checked there. The source's own energy otherwise.
         table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
-        require_energy_domain(self.cross_sections, table_energy)
+        # A compiled table that does not reach it is run widened, by a sibling
+        # engine whose tables, grids and model data all derive from the wider table.
+        widened = covering_engine(self, table_energy)
+        if widened is not None:
+            return widened.run(
+                source,
+                n_histories,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                primary_kind=primary_kind,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
+                msc_model=msc_model,
+                progress=progress,
+                concurrent_batches=concurrent_batches,
+                physics=physics,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
+        matching_tolerance = _matching_tolerance_arg(matching[0])
 
         device = self.device
         gi, density, material = self._upload_grid(device)
@@ -1191,13 +1980,14 @@ class WarpEngine:
             table_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=resolved
         )
 
-        chunk = min(self._chunk_histories(device), n_histories)
-        capacity = chunk * self.queue_factor
+        sizing = self._queue_sizing(table_energy, ecut)
+        chunk = min(self._chunk_histories(device, sizing.factor), n_histories)
+        capacity = sizing.capacity(chunk)
         lanes = min(concurrent_batches, n_batches) if wp.get_device(device).is_cuda else 1
         # Queues, RNG slots and counters come from the engine's resident pool (one
         # workspace per lane); the batch dose map is per call, sized by the scoring
         # grid. Handed back to the pool only on success (see _acquire_workspaces).
-        workspaces = self._acquire_workspaces(device, lanes, capacity)
+        workspaces = self._acquire_workspaces(device, lanes, capacity, sizing.factor)
         lane_resources = [
             ws.lane(wp.zeros(scoring.n_voxels, dtype=wp.int64, device=device), lanes > 1)
             for ws in workspaces
@@ -1226,7 +2016,11 @@ class WarpEngine:
             and not is_spectral_mask
             and not is_segment_plan
         )
-        if wraps and source.warp_sampler is not None:
+        # The sampler returns its own kind and cannot see primary_kind: an electron run
+        # uses it only for a source that declares its kinds. Otherwise emit leaves the
+        # kind unset, and the host route makes it primary_kind, as on the reference.
+        sampler_knows_kind = photon_run or getattr(source, "particle_kinds", None) is not None
+        if wraps and source.warp_sampler is not None and sampler_knows_kind:
             generator = kernels.make_generator_kernel(source.warp_sampler)
             emitted = counters.book("emitted")
         if is_device_ps:
@@ -1284,8 +2078,9 @@ class WarpEngine:
             # Lanes launch from their own host threads and warp module loading is
             # not thread-safe: load the selected model's electron kernel module
             # here (the shared module for the default models, else its own).
-            wp.load_module(kernels.electron_kernel_for(tab).module, device=device)
-            wp.load_module(kernels.photon_kernel_for(tab).module, device=device)
+            for kernel in self._kernels_for(tab, device, matching_tolerance):
+                if kernel is not None:
+                    wp.load_module(kernel.module, device=device)
             # Shared counters use integer atomics and therefore need only one clear
             # for the whole concurrent run (done above). Each lane owns the state
             # whose writes are not commutative (queues, RNG slots, and its batch dose
@@ -1298,6 +2093,7 @@ class WarpEngine:
                 chunk,
                 source=source,
                 kind=kind if in_kernel else None,
+                primary_kind=primary_kind,
                 in_kernel=in_kernel,
                 is_device_ps=is_device_ps,
                 is_spectral=is_spectral,
@@ -1320,6 +2116,7 @@ class WarpEngine:
                 ecut=ecut,
                 step_energy_fraction=step_energy_fraction,
                 deposit_resolution=deposit_resolution,
+                matching_tolerance=matching_tolerance,
                 msc_model_gs=msc_model_gs,
                 transport_electrons=transport_electrons,
                 dose_to_water=dose_to_water,
@@ -1341,12 +2138,24 @@ class WarpEngine:
                 deposited_quanta = books["deposited"]
 
         history = 0
-        for _ in range(n_batches if lanes == 1 else 0):
+        # The pre-sampled route samples the next chunk while this one drains.
+        ahead = _HostAhead(lambda offset, n: source.sample_batch(seed, offset, n))
+        presampled = not (
+            in_kernel
+            or is_device_ps
+            or segment_plan is not None
+            or is_spectral_mask
+            or is_spectral
+            or generator is not None
+        )
+        for batch_index in range(n_batches if lanes == 1 else 0):
             edep.zero_()
             counters.clear_pass_books()
             remaining = per_batch
             while remaining > 0:
-                n_chunk = min(chunk, remaining)
+                # Even chunks on the pre-sampled route, so that every drain is long
+                # enough to hide the next chunk's sampling (_balanced_chunk).
+                n_chunk = _balanced_chunk(remaining, chunk) if presampled else min(chunk, remaining)
                 if in_kernel:
                     self._transport_chunk(
                         source,
@@ -1370,6 +2179,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1398,6 +2208,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1428,6 +2239,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1459,6 +2271,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1489,6 +2302,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1518,6 +2332,7 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
@@ -1526,6 +2341,13 @@ class WarpEngine:
                         workspace=counters,
                     )
                 else:
+                    # The chunk after this one: the rest of this batch, else the
+                    # next batch's first chunk (history offsets run on across batches).
+                    following = remaining - n_chunk
+                    if following == 0 and batch_index + 1 < n_batches:
+                        following = per_batch
+                    next_n = _balanced_chunk(following, chunk)
+                    next_offset = history + n_chunk
                     energy_emitted += self._transport_chunk_presampled(
                         source,
                         seed,
@@ -1547,11 +2369,19 @@ class WarpEngine:
                         ecut,
                         step_energy_fraction,
                         deposit_resolution,
+                        matching_tolerance,
                         msc_model_gs,
                         transport_electrons,
                         dose_to_water,
                         device,
                         workspace=counters,
+                        primary_kind=primary_kind,
+                        columns=ahead.take(history, n_chunk),
+                        while_draining=(
+                            (lambda o=next_offset, n=next_n: ahead.fetch(o, n))
+                            if next_n > 0
+                            else None
+                        ),
                     )
                 history += n_chunk
                 remaining -= n_chunk
@@ -1624,7 +2454,14 @@ class WarpEngine:
             n_batches=n_batches,
             scoring_mode=scoring_mode,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching,
             ),
         )
 
@@ -1637,19 +2474,23 @@ class WarpEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,
         scoring_grid: ScoringGrid | None = None,
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DijResult:
         """Compute the Dij over the lattice; same contract as the reference engine.
 
@@ -1673,7 +2514,9 @@ class WarpEngine:
             multi-device set, and 128 where free memory is unknown (cpu). An
             explicit integer is used as given, except that either is capped so one
             batch's block, ``group * n_histories_per_beamlet / n_batches``, stays
-            below ``2**31`` histories (the kernels' int32 history index).
+            below ``2**31`` histories (the kernels' int32 history index), and so
+            the dense maps' ``group * n_voxels`` entries stay below ``2**31`` (their
+            int32 index; reachable on a VHEE plan grid on a large card).
 
             This is the *only* dial for the dense device cost, which is
             ``group * n_voxels * 24`` bytes — one int64 quanta map plus the two
@@ -1757,6 +2600,12 @@ class WarpEngine:
             ticks): the emitter's own lock serializes ticks arriving from
             multiple device threads, so the callback is thread-safe without any
             extra care on the caller's part.
+        truncation
+            Per-column relative threshold, as in the reference engine: ``None``
+            (default) resolves from the source's primary kinds
+            (:func:`~pyradmc.scoring.dij.resolve_truncation`; 1e-4 for photon
+            beamlets and for those that start electrons or positrons), and the
+            result records the value used.
         truncation_mode
             ``"hard"`` (default) or the opt-in ``"stochastic"``, as in the
             reference engine: Russian roulette on the sub-threshold tail, applied
@@ -1772,12 +2621,34 @@ class WarpEngine:
             calls with the same seed share their roulette draws as they share their
             transport streams. Unbiased for non-negative scores; negative entries
             are dropped in both modes. Recorded in ``DijResult.truncation_mode``.
+        region_masks
+            Optional ``{name: boolean mask}`` on the scoring grid, as in the reference
+            engine: the result's ``region_tallies`` keeps every column's per-batch dose
+            summed over each region, scored on the device from each batch's untruncated
+            quanta map before it is folded (:mod:`pyradmc.backends.warp.region_tally`;
+            deterministic, bit-inert to grouping, lanes and sharding), and
+            :meth:`~pyradmc.scoring.dij.DijResult.region_dose` turns it into a plan's
+            region mean or sum with its exact batch sigma. ``None`` (default) launches
+            nothing extra.
+        voxel_mask
+            Optional boolean mask on the scoring grid (a body contour, say): only voxels
+            inside it are stored. The result is the unmasked matrix with the other rows
+            removed, bit for bit, because the truncation threshold stays relative to the
+            whole column's maximum. It saves memory, not transport time. The energy books
+            and ``region_masks`` still cover the whole grid. Recorded in
+            ``DijResult.voxel_mask``.
+        storage
+            ``"full"`` (default) stores an entry in 24 bytes: int64 voxel index, float64
+            dose and sigma. ``"compact"`` takes 12: int32, float32 and float32, which
+            rounds each dose and sigma by at most 6e-8 of itself. Recorded in
+            ``DijResult.storage``.
 
         See Also
         --------
         run_dij_device
             The same computation with the matrix left on the device (Warp only).
         """
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         run = self._compute_dij(
             source,
             n_histories_per_beamlet=n_histories_per_beamlet,
@@ -1793,6 +2664,7 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             msc_model=msc_model,
             devices=devices,
             concurrent_batches=concurrent_batches,
@@ -1800,6 +2672,9 @@ class WarpEngine:
             physics=physics,
             device_blocks=False,
             truncation_mode=truncation_mode,
+            region_masks=region_masks,
+            voxel_mask=voxel_mask,
+            storage=storage,
         )
         assembler = DijAssembler(
             grid_shape=run.grid_shape,
@@ -1812,13 +2687,16 @@ class WarpEngine:
             provenance=run.provenance,
             truncation_mode=truncation_mode,
             seed=seed,
+            region_tallies=run.region_tallies,
+            voxel_mask=run.voxel_mask,
+            storage=storage,
         )
         # The assembler takes blocks in ascending, gap-free beamlet order; shards
         # finish in whatever order the devices happen to, so feed it from the merged
         # map rather than as the blocks arrive.
         for group_start in run.group_starts:
-            counts, indices, dose, sigma = run.blocks[group_start]
-            assembler.add_sparse_block(group_start, counts, indices, dose, sigma)
+            # pop: the assembler releases each block as it joins it.
+            assembler.add_sparse_block(group_start, *run.blocks.pop(group_start))
         return assembler.finalize(
             energy_emitted=run.energy_emitted,
             energy_deposited=run.energy_deposited,
@@ -1835,19 +2713,23 @@ class WarpEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,
         scoring_grid: ScoringGrid | None = None,
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         devices: Sequence[str] | None = None,
         concurrent_batches: int = 1,
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DeviceDijResult:
         """Compute the Dij exactly as :meth:`run_dij` does, and leave it on the device.
 
@@ -1858,12 +2740,13 @@ class WarpEngine:
         without truncation, correlated and independent, on ``cpu`` and ``cuda``).
         Only the end differs: each beamlet group's truncated, compacted CSC block
         stays in the device buffers the compaction kernel wrote, and the groups are
-        concatenated there (one preallocation once the total entry count is known,
-        one ``wp.copy`` per group and array; a single group is handed over without
-        a copy). Nothing beyond what ``run_dij`` already reads back crosses to the
-        host — the per-group, per-chunk entry counts that size the compaction — and
-        there is no host assembly. The engine synchronizes the device once before
-        returning, so the arrays are complete on any stream.
+        concatenated there, one array at a time (a preallocation once the total
+        entry count is known, one ``wp.copy`` per group, each group's array released
+        once copied; a single group is handed over without a copy). Nothing beyond
+        what ``run_dij`` already reads back crosses to the host — the per-group,
+        per-chunk entry counts that size the compaction — and there is no host
+        assembly. The engine synchronizes the device once before returning, so the
+        arrays are complete on any stream.
 
         This is for a consumer that keeps the dose matrix on the same device (an
         optimizer recomputing the Dij every iteration), for which the readback and
@@ -1887,10 +2770,34 @@ class WarpEngine:
         -------
         DeviceDijResult
             ``indptr`` (``wp.int64``), ``indices`` (``wp.int64``), ``dose`` and
-            ``sigma`` (``wp.float64``) on the computing device, plus the metadata,
+            ``sigma`` (``wp.float64``; ``wp.int32`` and ``wp.float32`` under
+            ``storage="compact"``) on the computing device, plus the metadata,
             energy books and provenance a :class:`~pyradmc.scoring.dij.DijResult`
             carries.
+
+        Raises
+        ------
+        MemoryError
+            When the matrix cannot be held on the device. Unlike :meth:`run_dij`,
+            which reads each group's block back, this method keeps the whole matrix
+            on the device: 24 bytes an entry (int64 index, float64 dose and sigma;
+            12 under ``storage="compact"``) beside the dense group maps while the groups
+            accumulate, and 32 (16) bytes an entry while they are concatenated. After
+            each group it books that output against the memory free once the transport
+            state was allocated, projecting the matrix from the entries per column so
+            far. If the dense
+            maps no longer fit beside it, an auto-sized ``beamlet_group_size``
+            shrinks for the groups still to come (bit-inert, like every grouping);
+            an explicit one is kept. If the matrix still cannot fit, the call raises
+            before transporting the next group, naming the projected size and the
+            memory, instead of failing out of memory part-way. The remedies are
+            :meth:`run_dij` (the matrix in host memory), a coarser
+            ``scoring_grid``, or fewer beamlets per call. On a device that does not
+            report its free memory (cpu) nothing is booked. The projection is a mean
+            over the columns so far; a run whose later columns are much fuller
+            raises when their block is reached, still before allocating it.
         """
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if devices is not None:
             distinct = list(dict.fromkeys(devices))
             if len(distinct) > 1:
@@ -1913,6 +2820,7 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching_voxel_tolerance,
             msc_model=msc_model,
             devices=devices,
             concurrent_batches=concurrent_batches,
@@ -1920,6 +2828,9 @@ class WarpEngine:
             physics=physics,
             device_blocks=True,
             truncation_mode=truncation_mode,
+            region_masks=region_masks,
+            voxel_mask=voxel_mask,
+            storage=storage,
         )
         device = run.devices[0]
         n_beamlets = source.n_beamlets
@@ -1934,20 +2845,18 @@ class WarpEngine:
         if len(run.group_starts) == 1:
             _, indices, dose, sigma = run.blocks.pop(run.group_starts[0])
         else:
-            indices = wp.empty(nnz, dtype=wp.int64, device=device)
-            dose = wp.empty(nnz, dtype=wp.float64, device=device)
-            sigma = wp.empty(nnz, dtype=wp.float64, device=device)
-            offset = 0
-            for gs in run.group_starts:
-                # Popped, so each group's buffers are released once copied: the
-                # peak is the assembled matrix plus the blocks not yet copied.
-                _, b_indices, b_dose, b_sigma = run.blocks.pop(gs)
-                n = int(b_indices.shape[0])
-                if n:
-                    wp.copy(indices, b_indices, dest_offset=offset, count=n)
-                    wp.copy(dose, b_dose, dest_offset=offset, count=n)
-                    wp.copy(sigma, b_sigma, dest_offset=offset, count=n)
-                offset += n
+            # One field at a time, each block's field released once copied: the
+            # peak is the matrix plus one 8-byte field (32 bytes an entry), where
+            # building all three before releasing any held two matrices.
+            fields = [list(run.blocks.pop(gs)[1:]) for gs in run.group_starts]
+            indices, dose, sigma = (
+                _concatenate_field(fields, i, nnz, dtype, device)
+                for i, dtype in enumerate(
+                    (wp.int32, wp.float32, wp.float32)
+                    if storage == "compact"
+                    else (wp.int64, wp.float64, wp.float64)
+                )
+            )
         indptr = wp.array(indptr_host, dtype=wp.int64, device=device)
         wp.synchronize_device(device)
         return DeviceDijResult(
@@ -1969,6 +2878,9 @@ class WarpEngine:
             scoring_mode=scoring_mode,
             provenance=run.provenance,
             truncation_mode=truncation_mode,
+            region_tallies=run.region_tallies,
+            voxel_mask=run.voxel_mask,
+            storage=storage,
         )
 
     def _compute_dij(
@@ -1988,6 +2900,7 @@ class WarpEngine:
         scoring_mode: str,
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
+        matching_voxel_tolerance: MatchingVoxelTolerance,
         msc_model: str,
         devices: Sequence[str] | None,
         concurrent_batches: int,
@@ -1995,6 +2908,9 @@ class WarpEngine:
         physics: PhysicsOptions | str,
         device_blocks: bool,
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> _DijRun:
         """Validate, schedule and run every beamlet group; merge shards and books.
 
@@ -2002,10 +2918,11 @@ class WarpEngine:
         only in where the per-group blocks end up (``device_blocks``) and how they
         are concatenated.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
         # The host assembler's own check, made before any transport so the device
         # path (which has no assembler) refuses a bad argument equally early.
         check_truncation(truncation, truncation_mode)
+        check_storage(storage)
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -2028,20 +2945,72 @@ class WarpEngine:
         # One float travels to the kernels; non-positive is the single-midpoint
         # sentinel, matching pyradmc.transport.electron.substep_pieces.
         deposit_resolution = 0.0 if deposit_resolution_cm is None else deposit_resolution_cm
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        # A beamlet source declares its kinds (undeclared: photons). The tables are
+        # built to the run's energy ceiling, as in run().
+        kinds = run_primary_kinds(source, "photon")
         resolved = resolve_physics(
-            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="dij",
         )
         _kernel_physics_codes(resolved)
+        table_energy = run_energy_ceiling(source.max_energy, kinds, resolved)
+        widened = covering_engine(self, table_energy)
+        if widened is not None:
+            return widened._compute_dij(
+                source,
+                n_histories_per_beamlet=n_histories_per_beamlet,
+                n_batches=n_batches,
+                seed=seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                truncation=truncation,
+                correlated=correlated,
+                beamlet_group_size=beamlet_group_size,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
+                msc_model=msc_model,
+                devices=devices,
+                concurrent_batches=concurrent_batches,
+                progress=progress,
+                physics=physics,
+                device_blocks=device_blocks,
+                truncation_mode=truncation_mode,
+                region_masks=region_masks,
+                voxel_mask=voxel_mask,
+                storage=storage,
+            )
+        if kinds != frozenset({"photon"}) and source.warp_beamlet_sampler is not None:
+            # The in-kernel sampler's signature returns no kind; it would start
+            # every primary as a photon. Refuse rather than transport the wrong kind.
+            raise ValueError(
+                f"a warp_beamlet_sampler emits photons only, but this source declares "
+                f"{sorted(kinds)}; drop the sampler to use the pre-sampling route"
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
+        matching_tolerance = _matching_tolerance_arg(matching[0])
 
         scoring = self._scoring_geometry(scoring_grid)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
+        regions = region_voxel_indices(region_masks, scoring.shape)
+        stored_voxels = dij_voxel_mask(voxel_mask, scoring.shape)
 
         device_list = [self.device] if devices is None else list(dict.fromkeys(devices))
         if not device_list:
             raise ValueError("devices must name at least one device")
 
+        # Only an auto-sized group may shrink to fit a device-resident matrix
+        # (_DeviceOutputPlan); an explicit one is used as given, bar the index caps.
+        group_size_auto = beamlet_group_size is None
         if beamlet_group_size is None:
             # One shared size for every device: group_starts partitions the beamlet
             # axis once, so a multi-device set takes the tightest device's fit. The
@@ -2049,9 +3018,11 @@ class WarpEngine:
             # size and, at the auto chunk size, are the same order as the dense maps.
             # ``n_beamlets * per_batch`` bounds the block a group can ever launch, so
             # this over- rather than under-states the queue cost.
+            sizing = self._queue_sizing(table_energy, ecut)
+
             def _fit(d: str) -> int:
                 lanes_d = min(concurrent_batches, n_batches) if wp.get_device(d).is_cuda else 1
-                chunk_d = min(self._chunk_histories(d), n_beamlets * per_batch)
+                chunk_d = min(self._chunk_histories(d, sizing.factor), n_beamlets * per_batch)
                 free = _device_free_bytes(d)
                 if free > 0:
                     # The shard refits the engine's idle pooled queues to its own
@@ -2063,7 +3034,7 @@ class WarpEngine:
                     scoring.n_voxels,
                     n_beamlets,
                     lanes_d,
-                    _queue_bytes(chunk_d, self.queue_factor, lanes_d),
+                    _queue_bytes(sizing.histories(chunk_d), sizing.factor, lanes_d),
                 )
 
             beamlet_group_size = min(_fit(d) for d in device_list)
@@ -2078,6 +3049,15 @@ class WarpEngine:
                 "independently seeded calls"
             )
         beamlet_group_size = _index_safe_group_size(beamlet_group_size, per_batch)
+        # The dense group maps are int32-indexed too (deposit offset, fold, finalize,
+        # column maximum, truncation sweeps and compaction cursors): cap the group so
+        # ``group * n_voxels`` stays inside it. Bit-inert, like the cap above.
+        if scoring.n_voxels > _MAX_DENSE_ENTRIES:
+            raise ValueError(
+                f"{scoring.n_voxels} scoring voxels exceed the kernels' int32 dense-map "
+                f"index ({_MAX_DENSE_ENTRIES}) for even one column; coarsen scoring_grid"
+            )
+        beamlet_group_size = _dense_index_safe_group_size(beamlet_group_size, scoring.n_voxels)
 
         # Beamlet groups are independent — no cross-group reduction — so sharding them
         # over devices needs no communication at all. Assignment is greedy from a
@@ -2092,13 +3072,20 @@ class WarpEngine:
         # to run, each column still bit-equal to a whole run of its computing device
         # — pass a single device where strict run-to-run reproducibility on mixed
         # hardware matters. The energy books are exact integer quanta either way.
-        group_starts = list(range(0, n_beamlets, beamlet_group_size))
-        pending = deque(group_starts)
-        pending_lock = threading.Lock()
+        # The queue is a cursor over the beamlet axis and a pull names its size: a
+        # shard pulls ``beamlet_group_size`` columns (the last group may be short),
+        # except that a device-resident Dij may shrink its later groups to fit
+        # (_DeviceOutputPlan). Bit-inert either way: every column is computed whole.
+        cursor = 0
+        cursor_lock = threading.Lock()
 
-        def _next_group() -> int | None:
-            with pending_lock:
-                return pending.popleft() if pending else None
+        def _next_group(size: int) -> tuple[int, int] | None:
+            nonlocal cursor
+            with cursor_lock:
+                if cursor >= n_beamlets:
+                    return None
+                start, cursor = cursor, min(cursor + size, n_beamlets)
+                return start, cursor - start
 
         provenance = self._provenance(
             seed,
@@ -2108,6 +3095,7 @@ class WarpEngine:
             step_energy_fraction,
             deposit_resolution_cm,
             resolved,
+            matching,
             devices=device_list,
         )
 
@@ -2122,8 +3110,10 @@ class WarpEngine:
             ecut=ecut,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution=deposit_resolution,
+            matching_tolerance=matching_tolerance,
             msc_model_gs=msc_model_gs,
             physics=resolved,
+            table_energy=table_energy,
             transport_electrons=transport_electrons,
             truncation=truncation,
             correlated=correlated,
@@ -2134,6 +3124,10 @@ class WarpEngine:
             emitter=emitter,
             device_blocks=device_blocks,
             truncation_mode=truncation_mode,
+            group_size_auto=group_size_auto,
+            regions=regions,
+            stored_voxels=stored_voxels,
+            storage=storage,
         )
         # Kernel modules are loaded up front whenever any host thread beyond this
         # one will launch (device workers or batch lanes): warp's module loading is
@@ -2146,12 +3140,27 @@ class WarpEngine:
             codes = _kernel_physics_codes(resolved)
             model_kernels = (
                 kernels.make_photon_kernel(codes["pair"]),
-                kernels.make_electron_kernel(codes["bremsstrahlung"], codes["positron"]),
+                *(
+                    kernels.make_electron_kernel(
+                        codes["bremsstrahlung"],
+                        codes["positron"],
+                        field=self._field_kernel,
+                        matching=matching_tolerance >= 0.0,
+                        leptons=leptons,
+                    )
+                    for leptons in _lepton_launches(codes["positron"])
+                ),
             )
             for d in device_list:
                 wp.load_module(kernels, device=d)
                 if truncation_mode == "stochastic":
                     wp.load_module(sparsify, device=d)
+                if regions is not None:
+                    from pyradmc.backends.warp import region_tally
+
+                    wp.load_module(region_tally, device=d)
+                if stored_voxels is not None or storage == "compact":
+                    wp.load_module(dij_output, device=d)
                 for model_kernel in model_kernels:
                     wp.load_module(model_kernel.module, device=d)
             if type(source) is SegmentedFanSource:
@@ -2187,9 +3196,20 @@ class WarpEngine:
             emitted_energy = n_beamlets * n_histories_per_beamlet * source.max_energy
         elif emitted_quanta:
             emitted_energy = float(emitted_quanta) * ENERGY_QUANTUM_MEV
+        blocks = {gs: block for r in shard_results for gs, block in r.blocks.items()}
+        region_tallies = None
+        if regions is not None:
+            sums = np.zeros((len(regions), n_beamlets, n_batches))
+            for r in shard_results:
+                for gs, block in r.region_sums.items():
+                    sums[:, gs : gs + block.shape[1], :] = block
+            region_tallies = {
+                name: RegionTally(n_voxels=int(idx.size), batch_sums=sums[i].copy())
+                for i, (name, idx) in enumerate(regions.items())
+            }
         return _DijRun(
-            blocks={gs: block for r in shard_results for gs, block in r.blocks.items()},
-            group_starts=group_starts,
+            blocks=blocks,
+            group_starts=sorted(blocks),
             devices=device_list,
             grid_shape=scoring.shape,
             provenance=provenance,
@@ -2197,12 +3217,14 @@ class WarpEngine:
             energy_deposited=deposited_quanta * ENERGY_QUANTUM_MEV,
             energy_escaped=escaped_quanta * ENERGY_QUANTUM_MEV,
             energy_unscored=unscored_quanta * ENERGY_QUANTUM_MEV,
+            region_tallies=region_tallies,
+            voxel_mask=stored_voxels,
         )
 
     def _run_dij_shard(
         self,
         device: str,
-        next_group: Callable[[], int | None],
+        next_group: Callable[[int], tuple[int, int] | None],
         *,
         source,
         n_histories_per_beamlet: int,
@@ -2213,8 +3235,10 @@ class WarpEngine:
         ecut: float,
         step_energy_fraction: float,
         deposit_resolution: float,
+        matching_tolerance: float,
         msc_model_gs: int,
         physics: ResolvedPhysics,
+        table_energy: float,
         transport_electrons: bool,
         truncation: float,
         correlated: bool,
@@ -2225,6 +3249,10 @@ class WarpEngine:
         emitter: ProgressEmitter,
         device_blocks: bool = False,
         truncation_mode: TruncationMode = "hard",
+        group_size_auto: bool = False,
+        regions: dict[str, np.ndarray] | None = None,
+        stored_voxels: np.ndarray | None = None,
+        storage: DijStorage = "full",
     ) -> _DijShard:
         """Pull beamlet groups from the shared queue and run them on one device.
 
@@ -2234,7 +3262,11 @@ class WarpEngine:
         keyed by group start, plus its energy books in exact quanta for the caller
         to merge in a device-order-independent way. ``device_blocks`` leaves each
         block's indices/dose/sigma on the device (``run_dij_device``); the
-        computation is the same either way, only the final copy differs.
+        computation is the same either way, only the final copy differs. On a
+        device that reports its free memory, ``device_blocks`` also books the
+        accumulating output (:class:`_DeviceOutputPlan`): later groups shrink when
+        ``group_size_auto``, or the shard raises ``MemoryError`` before transporting
+        a group the matrix cannot hold.
 
         ``concurrent_batches`` > 1 transports that many batches of the current group
         concurrently, each lane on its own CUDA stream with its own queues, RNG
@@ -2244,7 +3276,7 @@ class WarpEngine:
         gi, density, material = self._upload_grid(device)
         si, voxel_mass = self._upload_scoring(scoring, device)
         tab = self._upload_tables(
-            source.max_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=physics
+            table_energy, pcut, ecut, device, with_gs=msc_model_gs == 1, physics=physics
         )
         n_beamlets = source.n_beamlets
         n_voxels = scoring.n_voxels
@@ -2298,8 +3330,9 @@ class WarpEngine:
         # the mean/sigma they imply (see the finalize_run launch), so the group needs
         # no separate dense output maps.
         max_group = min(beamlet_group_size, n_beamlets)
-        shard_chunk = self._chunk_histories(device)
-        max_capacity = max(1, min(shard_chunk, max_group * per_batch)) * self.queue_factor
+        sizing = self._queue_sizing(table_energy, ecut)
+        shard_chunk = self._chunk_histories(device, sizing.factor)
+        max_capacity = sizing.capacity(max(1, min(shard_chunk, max_group * per_batch)))
         # A cpu device has no streams; lanes beyond the first would serialize on the
         # single device queue anyway, so they collapse to the sequential path.
         lanes = 1
@@ -2309,11 +3342,10 @@ class WarpEngine:
         # workspace per lane, shared with run(). The dense group maps stay per call:
         # their size is budgeted from free memory at the call, and parking up to half
         # the card between calls would starve whatever runs next.
-        workspaces = self._acquire_workspaces(device, lanes, max_capacity)
-        lane_resources = [
-            ws.lane(wp.zeros(max_group * n_voxels, dtype=wp.int64, device=device), lanes > 1)
-            for ws in workspaces
-        ]
+        workspaces = self._acquire_workspaces(device, lanes, max_capacity, sizing.factor)
+        (lane_resources, s1, s2, n_chunks, voxel_chunk, col_max_dev, chunk_counts_dev) = (
+            _dij_dense_maps(workspaces, lanes, max_group, n_voxels, device)
+        )
         counters = workspaces[0]
         fold_stream = counters.fold_stream() if lanes > 1 else None
         counters.clear_books()
@@ -2324,20 +3356,7 @@ class WarpEngine:
         emitted_counter = None
         if beamlet_generator is not None or use_spectral or use_segments:
             emitted_counter = counters.book("emitted")
-        s1 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
-        s2 = wp.zeros(max_group * n_voxels, dtype=wp.float64, device=device)
         total_q = counters.book("total_q")
-        # Truncation runs one thread per (column, chunk) rather than one per column;
-        # the layout is scheduling only and the output is independent of it. Sized
-        # from the widest group and this device's SM count, so the launch fills the
-        # card: the chunk count a group needs falls as the group widens. A trailing
-        # short group reuses this layout — it launches proportionally fewer threads
-        # for proportionally less work, at unchanged per-thread cost.
-        n_chunks, voxel_chunk = kernels.truncation_chunk_layout(
-            n_voxels, max_group, int(getattr(wp.get_device(device), "sm_count", 0) or 0)
-        )
-        col_max_dev = wp.zeros(max_group, dtype=wp.float64, device=device)
-        chunk_counts_dev = wp.zeros(max_group * n_chunks, dtype=wp.int32, device=device)
         stochastic = truncation_mode == "stochastic"
         # The roulette's own stream (DIJ_ROULETTE_SALT), as on the host assembler.
         roulette_seed = seed ^ DIJ_ROULETTE_SALT
@@ -2367,10 +3386,19 @@ class WarpEngine:
             ecut=ecut,
             step_energy_fraction=step_energy_fraction,
             deposit_resolution=deposit_resolution,
+            matching_tolerance=matching_tolerance,
             msc_model_gs=msc_model_gs,
             transport_electrons=transport_electrons,
             dose_to_water=dose_to_water,
             device=device,
+        )
+        # Region tallies (region_masks): sized at the widest group, which later groups
+        # only shrink from. None on the default path, where the fold launches nothing
+        # extra.
+        region_dev = (
+            _RegionTallyDevice.allocate(regions, max_group, n_batches, device)
+            if regions is not None
+            else None
         )
         fold_args = dict(
             voxel_mass=voxel_mass,
@@ -2380,10 +3408,35 @@ class WarpEngine:
             s2=s2,
             total_q=total_q,
             device=device,
+            regions=region_dev,
         )
 
-        while (group_start := next_group()) is not None:
-            group = min(beamlet_group_size, n_beamlets - group_start)
+        # A device-resident Dij books its output against the memory left once the
+        # transport state above is allocated (synchronized first, so the allocator
+        # has returned what earlier work freed). Unknown free memory (cpu): no plan.
+        output_plan = None
+        if device_blocks:
+            wp.synchronize_device(device)
+            free = _device_free_bytes(device)
+            if free > 0:
+                output_plan = _DeviceOutputPlan(
+                    device=device,
+                    free=free,
+                    dense_per_beamlet=(8 * lanes + 16) * n_voxels,
+                    group=max_group,
+                    n_beamlets=n_beamlets,
+                    shrinkable=group_size_auto,
+                    storage=storage,
+                )
+
+        mask_dev = None
+        if stored_voxels is not None:
+            mask_dev = wp.array(
+                stored_voxels.ravel().astype(np.uint8), dtype=wp.uint8, device=device
+            )
+
+        while (pulled := next_group(beamlet_group_size)) is not None:
+            group_start, group = pulled
             block_histories = group * per_batch  # one batch's block
             chunk = min(shard_chunk, block_histories)
             # The per-group upload for whichever in-kernel route is active: analytic
@@ -2415,6 +3468,20 @@ class WarpEngine:
                 # One drain per batch, folded into s1/s2 before the next batch
                 # reuses edep. Batch order is the fold order (accumulate_dij_batch).
                 res = lane_resources[0]
+                # The pre-sampled route samples ahead across the group's batches.
+                plan = None
+                if not (in_kernel_builtin or beamlet_generator is not None):
+                    plan = _PresampledPlan(
+                        source,
+                        seed,
+                        group_start,
+                        group,
+                        n_histories_per_beamlet,
+                        per_batch,
+                        correlated,
+                        chunk,
+                        n_batches,
+                    )
                 for batch in range(n_batches):
                     shard.emitted_energy += self._run_dij_batch(
                         res,
@@ -2424,9 +3491,10 @@ class WarpEngine:
                         chunk,
                         block_histories,
                         group_arrays,
+                        presampled_plan=plan,
                         **route_args,
                     )
-                    self._fold_dij_batch(res.edep, group, None, **fold_args)
+                    self._fold_dij_batch(res.edep, group, None, batch=batch, **fold_args)
             else:
                 self._run_dij_group_lanes(
                     lane_resources,
@@ -2460,6 +3528,10 @@ class WarpEngine:
                 device=device,
             )
             mean_dev, sigma_dev = s1, s2
+            if region_dev is not None:
+                # Every tally launch precedes this on the default stream, or on the
+                # fold stream the lanes path synchronized above.
+                shard.region_sums[group_start] = region_dev.read(group)
             # One readback for the group's books (per group, so no int64 sum spans
             # more than it did); it synchronizes the default stream.
             books = counters.read_books()
@@ -2489,6 +3561,15 @@ class WarpEngine:
                 inputs=[mean_dev, n_voxels, col_max_dev],
                 device=device,
             )
+            if mask_dev is not None:
+                # After the maximum, so the threshold is the unmasked column's; a zero
+                # entry is dropped by both modes' keep test.
+                wp.launch(
+                    dij_output.clear_unmasked,
+                    dim=group * n_voxels,
+                    inputs=[mean_dev, n_voxels, mask_dev],
+                    device=device,
+                )
             if stochastic:
                 # Russian roulette on the tail (sparsify module): the same tiling and
                 # threshold, the roulette's uniform keyed on the *global* column
@@ -2533,6 +3614,8 @@ class WarpEngine:
             np.cumsum(per_chunk[:, :-1], axis=1, out=within_column[:, 1:])  # ... and within one
             chunk_base = (column_base[:, None] + within_column).reshape(-1).astype(np.int32)
             nnz = int(counts.sum())
+            if output_plan is not None:
+                output_plan.admit(group, nnz)  # raises before allocating a block that cannot fit
             out_indices = wp.zeros(nnz, dtype=wp.int64, device=device)
             out_dose = wp.zeros(nnz, dtype=wp.float64, device=device)
             out_sigma = wp.zeros(nnz, dtype=wp.float64, device=device)
@@ -2577,21 +3660,27 @@ class WarpEngine:
                     ],
                     device=device,
                 )
+            if storage == "compact":
+                # One field at a time, each released once converted (rebinding drops
+                # the wide array), so a block peaks at 28 bytes an entry.
+                out_indices = _converted(out_indices, dij_output.to_int32, wp.int32)
+                out_dose = _converted(out_dose, dij_output.to_float32, wp.float32)
+                out_sigma = _converted(out_sigma, dij_output.to_float32, wp.float32)
             if device_blocks:
                 # run_dij_device: the compaction buffers are fresh per group, so they
                 # are the block itself — handed over without a readback or a copy.
                 shard.blocks[group_start] = (counts, out_indices, out_dose, out_sigma)
             else:
-                # Copy, do not alias: on a cpu device ``numpy()`` is a *view* of the
-                # warp array, and these blocks outlive both the reused ``counts_dev``
-                # and this group's compaction buffers. (The blocks are the sparse
-                # result itself, so owning them costs nothing beyond what the
-                # DijResult holds anyway.)
+                # ``numpy()`` is a fresh host array for a CUDA device. On a cpu device
+                # it is a view that keeps the compaction buffer alive, and that buffer
+                # is fresh per group and written by nothing after this. Either way the
+                # block is the sparse result itself, and copying it again only costs
+                # time and a second matrix of host memory.
                 shard.blocks[group_start] = (
-                    counts.copy(),
-                    out_indices.numpy().copy(),
-                    out_dose.numpy().copy(),
-                    out_sigma.numpy().copy(),
+                    counts,
+                    out_indices.numpy(),
+                    out_dose.numpy(),
+                    out_sigma.numpy(),
                 )
             # Tick only now, with the group *complete*. Ticking right after transport
             # instead charged each group's reduction, truncation and readback to its
@@ -2603,6 +3692,28 @@ class WarpEngine:
             # the last sync is the per-chunk counts readback, so the tick lands with
             # only the (small) compaction launch still in flight.
             emitter.tick(group * n_histories_per_beamlet)
+
+            if output_plan is not None:
+                # Before the next pull: shrink the groups still to come, or raise
+                # before transporting one the matrix cannot hold.
+                planned = output_plan.next_group()
+                if planned < max_group:
+                    beamlet_group_size = max_group = planned
+                    # Release the wider maps, every alias included, before allocating
+                    # the narrower ones: the plan counted them as given back.
+                    fold_args.update(s1=None, s2=None)
+                    lane_resources = res = s1 = s2 = mean_dev = sigma_dev = None
+                    col_max_dev = chunk_counts_dev = None
+                    (
+                        lane_resources,
+                        s1,
+                        s2,
+                        n_chunks,
+                        voxel_chunk,
+                        col_max_dev,
+                        chunk_counts_dev,
+                    ) = _dij_dense_maps(workspaces, lanes, max_group, n_voxels, device)
+                    fold_args.update(s1=s1, s2=s2)
 
         shard.deposited_quanta = deposited_quanta
         shard.escaped_quanta = escaped_quanta
@@ -2646,10 +3757,12 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
         device,
+        presampled_plan=None,
     ) -> float:
         """Generate and drain one batch of one group with a lane's resources.
 
@@ -2691,6 +3804,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -2729,6 +3843,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -2767,6 +3882,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -2804,6 +3920,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -2839,12 +3956,14 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
             device,
             res.stream,
             res.workspace,
+            presampled_plan,
         )
 
     def _fold_dij_batch(
@@ -2860,8 +3979,26 @@ class WarpEngine:
         s2,
         total_q,
         device,
+        batch: int = 0,
+        regions: _RegionTallyDevice | None = None,
     ) -> None:
-        """Fold one batch's quanta map into the running sums (accumulate_dij_batch)."""
+        """Fold one batch's quanta map into the running sums (accumulate_dij_batch).
+
+        With ``regions``, the batch's region tallies are taken first, on the same
+        stream: the fold resets every entry it consumes.
+        """
+        if regions is not None:
+            regions.launch(
+                edep,
+                voxel_mass,
+                n_voxels,
+                group,
+                batch,
+                float(per_batch),
+                float(ENERGY_QUANTUM_MEV),
+                device,
+                stream,
+            )
         _launch(
             kernels.accumulate_dij_batch,
             group * n_voxels,
@@ -2948,7 +4085,7 @@ class WarpEngine:
                             cond.wait()
                         if state["failed"]:
                             return
-                        self._fold_dij_batch(res.edep, group, fold_stream, **fold_args)
+                        self._fold_dij_batch(res.edep, group, fold_stream, batch=b, **fold_args)
                         wp.synchronize_stream(fold_stream)
                         state["next_fold"] = b + 1
                         cond.notify_all()
@@ -3056,6 +4193,7 @@ class WarpEngine:
         *,
         source,
         kind,
+        primary_kind,
         in_kernel,
         is_device_ps,
         is_spectral,
@@ -3078,6 +4216,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3111,6 +4250,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -3180,6 +4320,7 @@ class WarpEngine:
                     device,
                     res.stream,
                     res.workspace,
+                    primary_kind=primary_kind,
                 )
             history += n_chunk
             remaining -= n_chunk
@@ -3210,6 +4351,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3254,6 +4396,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3285,6 +4428,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3360,6 +4504,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3392,6 +4537,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3482,6 +4628,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3513,6 +4660,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3576,6 +4724,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3606,6 +4755,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3654,6 +4804,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3684,12 +4835,16 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
         device,
         stream=None,
         workspace=None,
+        primary_kind="photon",
+        columns=None,
+        while_draining=None,
     ) -> float:
         """Host-sample a chunk via ``source.sample_batch``, seed queues by kind, drain.
 
@@ -3700,13 +4855,23 @@ class WarpEngine:
         each positron whose annihilation photons the device books into
         deposited/escaped (so the emitted = deposited + escaped ledger closes, as on
         the reference backend).
+
+        ``primary_kind`` is the run's: a record whose kind the source left unset
+        (upload code 0) is transported as that kind, before anything reads the
+        codes (the queue split, the positron latent energy); an explicit code is
+        transported as itself.
+
+        ``columns`` is this chunk's ``sample_batch`` output when the caller sampled
+        it already (:class:`_HostAhead`); ``while_draining`` is passed to the drain.
         """
         q_photon, q_photon_alt, q_electron, q_electron_alt = queues
         for q in queues:
             _reset_count(q, device, stream)
 
-        batch = source.sample_batch(seed, history_offset, n_chunk)
-        pt = batch["particle_type"]
+        batch = (
+            columns if columns is not None else source.sample_batch(seed, history_offset, n_chunk)
+        )
+        pt = resolve_unset_kinds(batch["particle_type"], primary_kind)
         hist = (history_offset + np.arange(n_chunk, dtype=np.int64)).astype(np.int32)
         transport_kind = _IAEA_TO_TRANSPORT[pt]
 
@@ -3763,12 +4928,14 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
             device,
             stream,
             workspace,
+            while_draining,
         )
 
         latent = np.where(pt == 3, 2.0 * ELECTRON_MASS_MEV, 0.0)
@@ -3800,6 +4967,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -3865,6 +5033,7 @@ class WarpEngine:
             ecut,
             step_energy_fraction,
             deposit_resolution,
+            matching_tolerance,
             msc_model_gs,
             transport_electrons,
             dose_to_water,
@@ -3937,12 +5106,14 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
         device,
         stream=None,
         workspace=None,
+        while_draining: Callable[[], None] | None = None,
     ) -> None:
         """Ping-pong the photon and electron kernels until every queue is empty.
 
@@ -3956,13 +5127,19 @@ class WarpEngine:
         With ``stream`` set (a Dij batch lane), every launch, count reset, and
         count readback is ordered on that stream, so lanes on the same device
         never observe each other's queues.
+
+        ``while_draining`` is host work to overlap with this drain (the next
+        chunk's pre-sampling, :class:`_HostAhead`): called once, after the first
+        block of rounds is enqueued and before the host first waits on the
+        device. It must not touch this drain's queues; it changes no launch.
         """
         # The kernels compiled for the models these tables were built under (one
         # kernel per model, not a run-time branch; see kernels.make_photon_kernel
         # and kernels.make_electron_kernel). Resolved once per drain, on the host.
-        photon_kernel = kernels.photon_kernel_for(tab)
+        photon_kernel, electron_kernel, positron_kernel = self._kernels_for(
+            tab, device, matching_tolerance
+        )
         photon_model_tables = self._photon_model_tables_for(tab, device)
-        electron_kernel = kernels.electron_kernel_for(tab)
         model_tables = self._model_tables_for(tab, device)
 
         def photon_round(dim, q_in, q_electron_out, q_photon_out, max_blocks=0):
@@ -3995,9 +5172,11 @@ class WarpEngine:
                 max_blocks,
             )
 
-        def electron_round(dim, q_in, q_photon_out, q_electron_out, max_blocks=0):
+        def lepton_launch(
+            kernel, positron_count, on, dim, q_in, q_photon_out, q_electron_out, max_blocks
+        ):
             _launch(
-                electron_kernel,
+                kernel,
                 dim,
                 [
                     gi,
@@ -4018,11 +5197,13 @@ class WarpEngine:
                     ecut,
                     step_energy_fraction,
                     deposit_resolution,
+                    matching_tolerance,
                     msc_model_gs,
                     dose_to_water,
+                    positron_count,
                 ],
                 device,
-                stream,
+                on,
                 max_blocks,
             )
 
@@ -4030,6 +5211,31 @@ class WarpEngine:
             # Every engine route passes its lane's pooled workspace; a bare call
             # gets a throwaway one, whose buffers are made on demand below.
             workspace = _Workspace(device)
+        listed = apart = None
+        if positron_kernel is not None:
+            listed, apart = workspace.positron_buffers(stream)
+        own = stream if stream is not None or apart is None else wp.get_stream(device)
+
+        def electron_round(dim, q_in, q_photon_out, q_electron_out, max_blocks=0):
+            outs = (q_photon_out, q_electron_out, max_blocks)
+            if positron_kernel is None:
+                lepton_launch(electron_kernel, 0, stream, dim, q_in, *outs)
+                return
+            # Positrons apart (kernels.splits_positrons): list them, then transport
+            # the listed positrons and the electrons, both out of ``q_in``. On CUDA
+            # the two run at the same time, positrons on a stream of their own: they
+            # are few, so alone their launch would leave the device idle until its
+            # longest history ends. Both only read ``q_in``, write disjoint RNG slots
+            # and meet in atomics, so their interleaving moves no bit.
+            _launch(kernels.fill_int32, 1, [listed, 0], device, stream)
+            _launch(kernels.list_positrons, dim, [q_in, listed], device, stream, max_blocks)
+            if apart is not None:
+                apart.wait_stream(own)
+            lepton_launch(positron_kernel, listed, apart, dim, q_in, *outs)
+            lepton_launch(electron_kernel, 0, stream, dim, q_in, *outs)
+            if apart is not None:
+                own.wait_stream(apart)
+
         rounds = self.drain_rounds
         if rounds is None:
             rounds = (
@@ -4040,6 +5246,10 @@ class WarpEngine:
         if rounds == 0:
             # Host-sized: read each count back and launch exactly that many threads.
             staging = workspace.staging
+            if while_draining is not None:
+                # Every launch here waits on a count first, so nothing would overlap
+                # it; called up front to keep the hook's contract (once per drain).
+                while_draining()
             while True:
                 n_photon = _queue_count(q_photon, stream, staging)
                 if n_photon > 0:
@@ -4068,7 +5278,7 @@ class WarpEngine:
         assert (
             q_photon_alt.capacity == q_electron.capacity == q_electron_alt.capacity == capacity
         ), "drain queues differ in capacity"
-        max_blocks = _blind_max_blocks(device, capacity, self.queue_factor)
+        max_blocks = _blind_max_blocks(device, capacity, workspace.queue_factor)
         issued = 0
         block = rounds
         while True:
@@ -4099,6 +5309,11 @@ class WarpEngine:
                 device,
                 stream,
             )
+            if while_draining is not None:
+                # The block is enqueued and the device busy: overlap the host work
+                # with it before the readback below waits.
+                while_draining()
+                while_draining = None
             if stream is None:
                 books = status.numpy()
             else:
@@ -4213,6 +5428,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4271,6 +5487,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -4325,6 +5542,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4406,6 +5624,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -4444,6 +5663,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4511,6 +5731,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -4548,6 +5769,7 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
@@ -4607,6 +5829,7 @@ class WarpEngine:
                 ecut,
                 step_energy_fraction,
                 deposit_resolution,
+                matching_tolerance,
                 msc_model_gs,
                 transport_electrons,
                 dose_to_water,
@@ -4643,12 +5866,14 @@ class WarpEngine:
         ecut,
         step_energy_fraction,
         deposit_resolution,
+        matching_tolerance,
         msc_model_gs,
         transport_electrons,
         dose_to_water,
         device,
         stream=None,
         workspace=None,
+        plan=None,
     ) -> float:
         """Host pre-sample one batch of each beamlet's primaries and upload them.
 
@@ -4664,69 +5889,84 @@ class WarpEngine:
         energy/position carrying the sampled statistical weight (the collimated sources
         attenuate by weight), and the emitted book sums ``weight * energy``, matching
         the reference Dij. Returns this batch's emitted energy for the group.
+
+        The group's batch is transported in equal chunks of at most ``chunk``
+        histories that run across beamlets, as the in-kernel routes do, rather than
+        one drain per beamlet: a VHEE spot Dij's beamlet batch is far smaller than a
+        chunk, and the per-beamlet drains left the device mostly idle. Each history
+        keeps its key, tag and columns, so this is bit-inert like the group size
+        (test-pinned). ``plan`` (:class:`_PresampledPlan`) cuts and samples the
+        chunks; the next one is sampled while the current one drains, across the
+        batch boundary when the caller runs the group's batches in order and passes
+        one plan for all of them. The emitted sum still adds the beamlets in order.
         """
-        emitted = 0.0
-        for local in range(group):
-            beamlet = group_start + local
-            offset = (0 if correlated else beamlet * n_per) + batch * per_batch
-            cols = source.sample_beamlet_batch(seed, offset, per_batch, beamlet)
-            emitted += float(
-                np.sum(cols["weight"].astype(np.float64) * cols["energy"].astype(np.float64))
+        if plan is None:
+            plan = _PresampledPlan(
+                source, seed, group_start, group, n_per, per_batch, correlated, chunk, batch + 1
             )
-            i = np.arange(per_batch, dtype=np.int64)
-            key = (offset + i).astype(np.int32)
-            tag = np.full(per_batch, local, dtype=np.int32)
-            r0 = 0
-            while r0 < per_batch:
-                r1 = min(r0 + chunk, per_batch)
-                nc = r1 - r0
-                sub = slice(r0, r1)
-                sub_batch = {
-                    name: cols[name][sub]
-                    for name in ("energy", "x", "y", "z", "ux", "uy", "uz", "weight")
-                }
-                for q in queues:
-                    _reset_count(q, device, stream)
+        for k in range(plan.n_chunks):
+            cols, pt, key, tag = plan.take(batch, k)
+            transport_kind = _IAEA_TO_TRANSPORT[pt]
+            for q in queues:
+                _reset_count(q, device, stream)
+            # Photons seed the photon queue, electrons and positrons the electron
+            # queue, each with its own transport kind (the run path's routing). A
+            # photon-only source makes the one photon call it always made.
+            photon = pt == 1
+            self._seed_queue(
+                queues[0],
+                seed,
+                key[photon],
+                tag[photon],
+                transport_kind[photon],
+                cols,
+                photon,
+                device,
+                stream,
+            )
+            if not photon.all():
+                charged = ~photon
                 self._seed_queue(
-                    queues[0],
-                    seed,
-                    key[sub],
-                    tag[sub],
-                    np.full(nc, PHOTON, dtype=np.int32),
-                    sub_batch,
-                    np.ones(nc, dtype=bool),
-                    device,
-                    stream,
-                )
-                self._drain_queues(
-                    queues[0],
-                    queues[1],
                     queues[2],
-                    queues[3],
-                    gi,
-                    si,
-                    density,
-                    material,
-                    tab,
-                    slots,
-                    edep,
-                    escaped,
-                    unscored,
-                    deposited,
-                    violations,
-                    pcut,
-                    ecut,
-                    step_energy_fraction,
-                    deposit_resolution,
-                    msc_model_gs,
-                    transport_electrons,
-                    dose_to_water,
+                    seed,
+                    key[charged],
+                    tag[charged],
+                    transport_kind[charged],
+                    cols,
+                    charged,
                     device,
                     stream,
-                    workspace,
                 )
-                r0 = r1
-        return emitted
+            self._drain_queues(
+                queues[0],
+                queues[1],
+                queues[2],
+                queues[3],
+                gi,
+                si,
+                density,
+                material,
+                tab,
+                slots,
+                edep,
+                escaped,
+                unscored,
+                deposited,
+                violations,
+                pcut,
+                ecut,
+                step_energy_fraction,
+                deposit_resolution,
+                matching_tolerance,
+                msc_model_gs,
+                transport_electrons,
+                dose_to_water,
+                device,
+                stream,
+                workspace,
+                plan.ahead_of(batch, k),
+            )
+        return plan.emitted.pop(batch)
 
     def _upload_grid(self, device: str):
         """Return the transport grid (and field) on ``device``, uploaded once per device."""
@@ -4853,15 +6093,17 @@ class WarpEngine:
                 _lru_put(state.tables, full_key, tab, _TABLES_RESIDENT)
                 # The model data the electron kernel takes beside this struct,
                 # held with it (strong reference: the identity cannot be
-                # recycled) and dropped when the struct is evicted.
+                # recycled) and dropped when the struct is evicted. The air-gap
+                # code rides here too, not on the struct: an unread field there
+                # slows every kernel that takes it (kernels.Tables).
                 model = self._electron_model_tables(
-                    state, bh_host, positron_host, ecut, pcut, e_max, device
+                    state, bh_host, positron_host, ecut, pcut, e_max, device, physics
                 )
                 photon_model = self._photon_model_tables(state, physics, device)
                 resident = {id(t) for t in state.tables.values()}
                 for stale in [k for k in state.model_tables if k not in resident]:
                     del state.model_tables[stale]
-                state.model_tables[id(tab)] = (tab, model, photon_model)
+                state.model_tables[id(tab)] = (tab, model, photon_model, codes["air_gap"])
             return tab
 
     def _build_tables(
@@ -4891,7 +6133,7 @@ class WarpEngine:
                     "coherent_cumulative",
                 )
             }
-            _lru_put(state.table_arrays, base_key, base, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, base_key, base)
         tab = Tables()
         for name, arr in base.items():
             setattr(tab, name, arr)
@@ -4904,17 +6146,31 @@ class WarpEngine:
         tab.n_points = host.n_points
         tab.n_coherent = host.n_coherent
         if gs_host is not None:
+            grid = gs_host.grid
             gs_key = ("gs", ecut, e_max)
             gs_values = _lru_get(state.table_arrays, gs_key)
             if gs_values is None:
-                gs_values = wp.array(gs_host.values.astype(np.float32), dtype=float, device=device)
-                _lru_put(state.table_arrays, gs_key, gs_values, 2 * _TABLES_RESIDENT)
+                gs_values = wp.array(grid.values.astype(np.float32), dtype=float, device=device)
+                _arrays_put(state.table_arrays, gs_key, gs_values)
             tab.gs_values = gs_values
-            tab.gs_ix0 = gs_host.ix0
-            tab.gs_iy0 = gs_host.iy0
-            tab.gs_n_eta = gs_host.values.shape[0]
-            tab.gs_n_theta2 = gs_host.values.shape[1]
-            tab.gs_n_u = gs_host.n_u
+            tab.gs_ix0 = grid.ix0
+            tab.gs_iy0 = grid.iy0
+            tab.gs_n_eta = grid.values.shape[0]
+            tab.gs_n_theta2 = grid.values.shape[1]
+            tab.gs_n_u = grid.n_u
+            if gs_host.log_eta is not None:
+                # Per-material laws: the grid stacks one block per law, and the
+                # kernel reaches a material's block through its shifted log_eta
+                # (build_gs_material_grid). log_eta is read by GS alone, so the
+                # shifted row replaces the field here: no new field, no new read.
+                eta_key = ("gs-log-eta", ecut, e_max)
+                log_eta = _lru_get(state.table_arrays, eta_key)
+                if log_eta is None:
+                    log_eta = wp.array(
+                        gs_host.log_eta.astype(np.float32), dtype=float, device=device
+                    )
+                    _arrays_put(state.table_arrays, eta_key, log_eta)
+                tab.log_eta = log_eta
         else:
             # Placeholder the kernel never reads: the branch is on the launch
             # flag, but a wp.struct must carry a valid array on every field.
@@ -4927,7 +6183,15 @@ class WarpEngine:
         return tab
 
     def _electron_model_tables(
-        self, state: _DeviceState, bh_host, positron_host, ecut, pcut, e_max, device
+        self,
+        state: _DeviceState,
+        bh_host,
+        positron_host,
+        ecut,
+        pcut,
+        e_max,
+        device,
+        physics: ResolvedPhysics = CLINICAL_PHYSICS,
     ) -> kernels.ElectronModelTables | int:
         """Build the electron kernel's ``model`` argument for one resident ``Tables``.
 
@@ -4940,9 +6204,17 @@ class WarpEngine:
         ``(ecut, e_max)``. The fields of a model the kernel was not compiled for
         carry a 1-element placeholder it never reads.
         """
-        if bh_host is None and positron_host is None:
+        reads_air = physics.air_gap in _AIR_GAP_MODELS_WITH_DATA
+        if bh_host is None and positron_host is None and not reads_air:
             return 0
         model = kernels.ElectronModelTables()
+        # The air gap's world data: scalars, read only by a kernel compiled for the
+        # "analytic" or "transport" model (the resolver refuses both without an
+        # AirGap).
+        self._set_air_fields(model, physics)
+        # The transported air's substep cap (zero, unread, when there is no air).
+        gap = self.air_gap
+        model.air_max_substep = gap.max_substep if reads_air and gap is not None else 0.0
 
         def upload(values) -> wp.array:
             return wp.array(values.astype(np.float32), dtype=float, device=device)
@@ -4950,7 +6222,7 @@ class WarpEngine:
         placeholder = _lru_get(state.table_arrays, ("model-placeholder",))
         if placeholder is None:
             placeholder = wp.zeros((1, 1), dtype=float, device=device)
-            _lru_put(state.table_arrays, ("model-placeholder",), placeholder, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, ("model-placeholder",), placeholder)
 
         if bh_host is not None:
             key = ("bethe-heitler", ecut, pcut, e_max)
@@ -4961,7 +6233,7 @@ class WarpEngine:
                     "stopping_radiative_restricted": upload(bh_host.stopping_radiative_restricted),
                     "brems_screening": upload(bh_host.screening),
                 }
-                _lru_put(state.table_arrays, key, arrays, 2 * _TABLES_RESIDENT)
+                _arrays_put(state.table_arrays, key, arrays)
         else:
             arrays = dict.fromkeys(
                 ("brems_cross_section", "stopping_radiative_restricted", "brems_screening"),
@@ -4982,7 +6254,7 @@ class WarpEngine:
                         positron_host.energy_of_restricted_range
                     ),
                 }
-                _lru_put(state.table_arrays, key, arrays, 2 * _TABLES_RESIDENT)
+                _arrays_put(state.table_arrays, key, arrays)
             model.positron_r_log_min = positron_host.range_log_r_min
             model.positron_r_inv_dlog = positron_host.range_inv_dlog
         else:
@@ -5013,9 +6285,20 @@ class WarpEngine:
         from the source here and uploaded once per device: they depend on
         neither cutoff nor the energy grid.
         """
-        if physics.pair != "bethe-heitler":
+        transported_air = physics.air_gap == "transport"
+        if physics.pair != "bethe-heitler" and not transported_air:
             return 0
         model = kernels.PhotonModelTables()
+        # The air box a photon is tracked through, under "transport" only (the
+        # analytic crossing moves charged particles): zeros otherwise, unread.
+        self._set_air_fields(model, physics if transported_air else CLINICAL_PHYSICS)
+        if physics.pair != "bethe-heitler":
+            placeholder = _lru_get(state.table_arrays, ("model-placeholder",))
+            if placeholder is None:
+                placeholder = wp.zeros((1, 1), dtype=float, device=device)
+                _arrays_put(state.table_arrays, ("model-placeholder",), placeholder)
+            model.pair_screening = placeholder
+            return model
         key = ("pair-bethe-heitler",)
         screening = _lru_get(state.table_arrays, key)
         if screening is None:
@@ -5027,14 +6310,36 @@ class WarpEngine:
                 dtype=np.float32,
             )
             screening = wp.array(host, dtype=float, device=device)
-            _lru_put(state.table_arrays, key, screening, 2 * _TABLES_RESIDENT)
+            _arrays_put(state.table_arrays, key, screening)
         model.pair_screening = screening
         return model
 
-    def _model_entry(self, tab: Tables, device: str) -> tuple:
-        """Return the ``(tab, electron model, photon model)`` record of a resident ``tab``.
+    def _set_air_fields(
+        self,
+        model: kernels.ElectronModelTables | kernels.PhotonModelTables,
+        physics: ResolvedPhysics,
+    ) -> None:
+        """Write the air gap's box, density and material onto a model struct.
 
-        The three are made together by :meth:`_upload_tables`; a ``Tables`` struct
+        Zeros when the resolved model reads no air (or the engine has none): a
+        kernel not compiled for an air model never reads them.
+        """
+        gap = self.air_gap
+        if physics.air_gap in _AIR_GAP_MODELS_WITH_DATA and gap is not None:
+            model.air_x_lo, model.air_y_lo, model.air_z_lo = gap.lower
+            model.air_x_hi, model.air_y_hi, model.air_z_hi = gap.upper
+            model.air_density = gap.density
+            model.air_material = gap.material
+        else:
+            model.air_x_lo = model.air_y_lo = model.air_z_lo = 0.0
+            model.air_x_hi = model.air_y_hi = model.air_z_hi = 0.0
+            model.air_density = 0.0
+            model.air_material = 0
+
+    def _model_entry(self, tab: Tables, device: str) -> tuple:
+        """Return the ``(tab, electron model, photon model, air-gap code)`` record.
+
+        The four are made together by :meth:`_upload_tables`; a ``Tables`` struct
         that did not come from there has no model data, and is refused rather
         than run with a placeholder under a model that reads it.
         """
@@ -5054,6 +6359,43 @@ class WarpEngine:
     def _photon_model_tables_for(self, tab: Tables, device: str) -> kernels.PhotonModelTables | int:
         """Return the photon kernel's ``model`` argument for a resident ``tab``."""
         return self._model_entry(tab, device)[2]
+
+    def _kernels_for(
+        self, tab: Tables, device: str, matching_tolerance: float
+    ) -> tuple[wp.Kernel, wp.Kernel, wp.Kernel | None]:
+        """Return a resident ``tab``'s ``(photon, electron, positron)`` kernels.
+
+        The third is ``None`` where the electron kernel carries both charges
+        (:func:`~pyradmc.backends.warp.kernels.splits_positrons`).
+
+        ``matching_tolerance`` is the electron kernel's argument: negative for a run
+        without the matching-voxel rule (``matching_voxel_tolerance=None``), which
+        takes the kernel compiled without it (:func:`_matching_tolerance_arg`).
+        """
+        air_gap = int(self._model_entry(tab, device)[3])
+        electron_kernel, *positron_kernel = (
+            kernels.electron_kernel_for(
+                tab, air_gap, self._field_kernel, matching_tolerance >= 0.0, leptons
+            )
+            for leptons in _lepton_launches(int(tab.positron_model))
+        )
+        return (
+            kernels.photon_kernel_for(tab, air_gap),
+            electron_kernel,
+            positron_kernel[0] if positron_kernel else None,
+        )
+
+    @functools.cached_property
+    def _field_kernel(self) -> bool:
+        """Whether to run the electron kernel compiled with the field code.
+
+        Only for a field that is nonzero somewhere: the kernel without the field code
+        computes what the field kernel computes where ``|B| = 0``, whose substeps never
+        set ``has_field`` (:func:`~pyradmc.backends.warp.kernels.make_electron_kernel`).
+        Cached: the field is immutable for the engine's lifetime (see the class), and
+        a map is scanned once.
+        """
+        return field_is_nonzero(self.magnetic_field)
 
     def _bethe_heitler_host(self, host, ecut: float, pcut: float, e_max: float):
         """Return the screened Bethe-Heitler tables for these tables, built once.
@@ -5109,14 +6451,22 @@ class WarpEngine:
         window covers exactly the keys the kernel's lookups can produce for
         the materials present in this engine's voxel map; the fixed build seed
         makes every node bit-identical to the reference backend's lazy cache.
+
+        Each present material's single-scattering law comes from the source
+        (``elastic_spin_factor``); with none, this is the one screened-Rutherford
+        grid it always was, keyed by the tables' own ``log_eta``.
         """
-        from pyradmc.data.goudsmit_saunderson import build_gs_grid, gs_window_from_tables
+        from pyradmc.data.goudsmit_saunderson import build_gs_material_grid
 
         key = ("gs", ecut, e_max)
         with self._table_cache_lock:
             gs_host = self._table_cache.get(key)
             if gs_host is None:
                 present = np.unique(self.grid.material).astype(int).tolist()
-                gs_host = build_gs_grid(*gs_window_from_tables(host, present))
+                laws = [self.cross_sections.elastic_spin_factor(m) for m in present]
+                by_material = [None] * host.log_eta.shape[0]
+                for m, law in zip(present, laws, strict=True):
+                    by_material[m] = law
+                gs_host = build_gs_material_grid(host, present, by_material)
                 self._table_cache[key] = gs_host
         return gs_host

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from pyradmc.data.tabulated.recipe import TableRecipe
+
 __all__ = ["TabulatedData"]
 
 
@@ -46,3 +48,7 @@ class TabulatedData:
     # and the source falls back to Thomson coherent scattering.
     coherent_x: np.ndarray | None = None  # (n_x,) 1/angstrom
     coherent_cumulative: np.ndarray | None = None  # (n_materials, n_x)
+    # How the table was built (:mod:`~pyradmc.data.tabulated.recipe`): what a launch
+    # needs to compile the same table wider, and what fixes the lookup spacing to the
+    # reference span. None for a hand-built table or a file compiled before recipes.
+    recipe: TableRecipe | None = None

@@ -36,7 +36,7 @@ DEVICES = [
     pytest.param("cuda:0", marks=pytest.mark.gpu),
 ]
 EXPLICIT = PhysicsOptions(
-    bremsstrahlung="thin-target", pair="uniform-split", positron="moller-at-rest"
+    bremsstrahlung="bethe-heitler", pair="bethe-heitler", positron="bhabha-in-flight"
 )
 ENERGY_MEV = 10.0
 LOGGER = "pyradmc.backends.warp.engine"
@@ -118,7 +118,7 @@ class TestResolutionIsRecorded:
 
         records = [r for r in caplog.records if "physics" in r.getMessage()]
         assert len(records) == 1
-        assert "pair=uniform-split" in records[0].getMessage()
+        assert "pair=bethe-heitler" in records[0].getMessage()
         assert "photon primaries up to 10 MeV" in records[0].getMessage()
         assert result.provenance is not None
         assert result.provenance.physics == CLINICAL_PHYSICS
@@ -158,9 +158,9 @@ class TestTheKernelsReceiveTheModels:
 
         tab = _engine()._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
 
-        assert tab.brems_model == KERNEL_PHYSICS_CODES["bremsstrahlung"]["thin-target"]
-        assert tab.pair_model == KERNEL_PHYSICS_CODES["pair"]["uniform-split"]
-        assert tab.positron_model == KERNEL_PHYSICS_CODES["positron"]["moller-at-rest"]
+        assert tab.brems_model == KERNEL_PHYSICS_CODES["bremsstrahlung"]["bethe-heitler"]
+        assert tab.pair_model == KERNEL_PHYSICS_CODES["pair"]["bethe-heitler"]
+        assert tab.positron_model == KERNEL_PHYSICS_CODES["positron"]["bhabha-in-flight"]
 
     def test_resident_tables_are_keyed_by_the_model_codes(
         self, monkeypatch: pytest.MonkeyPatch
@@ -174,13 +174,13 @@ class TestTheKernelsReceiveTheModels:
         assert again is first
 
         codes = {process: dict(row) for process, row in kernels.KERNEL_PHYSICS_CODES.items()}
-        codes["bremsstrahlung"]["thin-target"] = 7
+        codes["bremsstrahlung"]["bethe-heitler"] = 7
         monkeypatch.setattr(kernels, "KERNEL_PHYSICS_CODES", codes)
         other = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
 
         assert other is not first
         assert other.brems_model == 7
-        assert first.brems_model == kernels.BREMS_THIN_TARGET
+        assert first.brems_model == kernels.BREMS_BETHE_HEITLER
         assert other.mu_compton is first.mu_compton
 
 

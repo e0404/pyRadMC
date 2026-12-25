@@ -17,16 +17,18 @@ tests here pin that the angle survives the rotation.
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
-from scipy import stats
 
-from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.materials import WATER
 from tests.conftest import SEED
-from tests.physics.test_bethe_heitler_sampling import K_CUT, _shape_args, _spectrum_p_value
+from tests.physics.test_bethe_heitler_sampling import (
+    K_CUT,
+    _shape_args,
+    _spectrum_p_value,
+    effective_charge,
+    two_bs_p_value,
+)
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -42,6 +44,8 @@ ENERGIES = (20.0, 300.0)
 AXIS = (0.6, -0.48, 0.64)  # deliberately not axis-aligned
 # Columns per energy: photon energy, 1 - cos, chord^2 by 1 - cos form, chord^2 by cosine form.
 COLUMNS = 4
+# The angle depends on the photon energy: drawn at this fraction of the electron's.
+PHOTON_FRACTION = 0.25
 
 
 @pytest.fixture(scope="module", params=DEVICES)
@@ -56,7 +60,7 @@ def device_samples(request: pytest.FixtureRequest) -> np.ndarray:
 
     p = warp_physics()
     photon_energy = p.sample_bethe_heitler_photon_energy
-    one_minus_cos = p.sample_bremsstrahlung_one_minus_cos_theta
+    one_minus_cos = p.sample_bremsstrahlung_2bs_one_minus_cos_theta
     rotate = p.rotate_direction
     rotate_small = p.rotate_direction_one_minus_cos
     z_ratio, c_nuc, c_el, g_nuc, g_el = _shape_args(WATER)
@@ -79,7 +83,7 @@ def device_samples(request: pytest.FixtureRequest) -> np.ndarray:
             energy = energies[j]
             base = j * COLUMNS
             out[tid, base] = photon_energy(energy, K_CUT, z_ratio, c_nuc, c_el, g_nuc, g_el, state)
-            x = one_minus_cos(energy, state)
+            x = one_minus_cos(energy, PHOTON_FRACTION * energy, z_ratio, g_nuc, state)
             out[tid, base + 1] = x
             phi = 2.0 * 3.14159265 * uniform(state)
             vx, vy, vz = rotate_small(ax, ay, az, x, phi)
@@ -99,26 +103,14 @@ def device_samples(request: pytest.FixtureRequest) -> np.ndarray:
     return np.asarray(out.numpy(), dtype=np.float64)
 
 
-def _beta(energy: float) -> float:
-    total = energy + ELECTRON_MASS_MEV
-    return math.sqrt(energy * (energy + 2.0 * ELECTRON_MASS_MEV)) / total
-
-
 def _angle_p_value(x: np.ndarray, energy: float) -> float:
-    """Chi-squared of ``1 - cos`` in 40 equal-probability bins of the angular law.
+    """Chi-squared of ``1 - cos`` in 40 equal-probability bins of formula 2BS in water.
 
-    From the closed-form inverse ``x(u) = 2 (1 - beta)(1 - u) / (1 - beta + 2 beta u)``;
-    binned in ``x`` itself so the oracle does not round the angle the way a cosine
-    would.
+    Binned in ``1 - cos`` itself, so the oracle does not round the angle the way a
+    cosine would.
     """
-    beta = _beta(energy)
-    one_minus_beta = (ELECTRON_MASS_MEV / (energy + ELECTRON_MASS_MEV)) ** 2 / (1.0 + beta)
-    u = np.linspace(1.0, 0.0, 41)
-    edges = 2.0 * one_minus_beta * (1.0 - u) / (one_minus_beta + 2.0 * beta * u)
-    edges[0], edges[-1] = 0.0, 2.0 + 1.0e-6
-    observed, _ = np.histogram(x, bins=edges)
-    assert observed.sum() == x.size, "a sample fell outside [0, 2]"
-    return float(stats.chisquare(observed).pvalue)
+    charge = effective_charge(WATER)
+    return two_bs_p_value(x, energy, PHOTON_FRACTION * energy, ((charge, 1.0),))
 
 
 @pytest.mark.parametrize(("column", "energy"), list(enumerate(ENERGIES)))
@@ -135,7 +127,7 @@ class TestCompiledSamplers:
         _, p_value, _ = _spectrum_p_value(k, energy, _shape_args(WATER))
         assert p_value > 0.01, f"compiled spectrum off at T={energy} MeV: p={p_value:.2e}"
 
-    def test_emission_angle_follows_the_boosted_law(
+    def test_emission_angle_follows_koch_motz_2bs(
         self, device_samples: np.ndarray, column: int, energy: float
     ) -> None:
         x = device_samples[:, column * COLUMNS + 1]

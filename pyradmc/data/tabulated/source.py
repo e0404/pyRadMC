@@ -6,6 +6,14 @@ answers the host query API by log-linear interpolation on its grids (the same ba
 Both energy grids must be geometric (uniform in log energy); the precompiler emits
 them that way.
 
+The lookup's inverse log spacing is taken over the grid's **reference span** when the
+table carries a build recipe: the first ``recipe.n_points`` nodes, which end at the
+30 MeV reference top whatever the table's ``e_max``
+(:func:`~pyradmc.data.tabulated.precompile.compiled_grids`). A wider table repeats
+those nodes, so it then repeats every lookup below the narrower table's top bit for
+bit, which a spacing over the full span (different in the last bits) does not. A
+table without a recipe keeps the full-span spacing it was always read with.
+
 The electron quantities that depend on the delta-ray cut (restricted stopping,
 Moller, and Class-II scattering power) are tabulated at one ``delta_cut``: a query
 at a different cut raises rather than returning a silently wrong restriction, so
@@ -18,6 +26,7 @@ import math
 
 import numpy as np
 
+from pyradmc.data.goudsmit_saunderson import McKinleyFeshbachLaw
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
 from pyradmc.data.materials import MATERIALS, WATER
 from pyradmc.data.tables import lookup_loglinear_2d
@@ -43,8 +52,14 @@ _ELECTRON_TABLES = (
 )
 
 
-def _grid_metadata(energies: np.ndarray) -> tuple[float, float, int]:
-    """``(log_e_min, inv_dlog, n_points)`` for a geometric grid; validates uniformity."""
+def _grid_metadata(
+    energies: np.ndarray, n_reference: int | None = None
+) -> tuple[float, float, int]:
+    """``(log_e_min, inv_dlog, n_points)`` for a geometric grid; validates uniformity.
+
+    ``inv_dlog`` is taken over the first ``n_reference`` nodes (the reference span
+    of an append-only grid), or over the whole grid when ``None``.
+    """
     n = int(energies.shape[0])
     if n < 2:
         raise ValueError("energy grid needs at least two nodes")
@@ -52,7 +67,10 @@ def _grid_metadata(energies: np.ndarray) -> tuple[float, float, int]:
     dlog = np.diff(log_e)
     if not np.allclose(dlog, dlog[0], rtol=1e-6):
         raise ValueError("energy grid is not geometric (uniform in log energy)")
-    return float(log_e[0]), float((n - 1) / (log_e[-1] - log_e[0])), n
+    top = n - 1 if n_reference is None else n_reference - 1
+    if not 1 <= top <= n - 1:
+        raise ValueError(f"reference span of {n_reference} nodes outside a {n}-node grid")
+    return float(log_e[0]), float(top / (log_e[top] - log_e[0])), n
 
 
 class TabulatedCrossSections(CrossSectionSource):
@@ -80,12 +98,20 @@ class TabulatedCrossSections(CrossSectionSource):
                 raise ValueError(f"non-positive density {density} for material {material}")
 
         self._data = data
+        self._spin_laws: tuple[McKinleyFeshbachLaw, ...] | None = None
         self._geometry_densities = tuple(geometry_densities)
         self._photon_energies = np.asarray(data.photon_energies, dtype=np.float64)
         self._electron_energies = np.asarray(data.electron_energies, dtype=np.float64)
         self._log_electron = np.log(self._electron_energies)
-        self._p_log_min, self._p_inv_dlog, self._p_n = _grid_metadata(self._photon_energies)
-        self._e_log_min, self._e_inv_dlog, self._e_n = _grid_metadata(self._electron_energies)
+        # The recipe's n_points is the reference span of both energy grids (module
+        # docstring); without a recipe the spacing is the full span, as always.
+        n_reference = None if data.recipe is None else data.recipe.n_points
+        self._p_log_min, self._p_inv_dlog, self._p_n = _grid_metadata(
+            self._photon_energies, n_reference
+        )
+        self._e_log_min, self._e_inv_dlog, self._e_n = _grid_metadata(
+            self._electron_energies, n_reference
+        )
         # float64 views for the scalar lookups (which index float arrays).
         self._mu = {p: np.asarray(a, dtype=np.float64) for p, a in data.mu_over_rho.items()}
         self._electron = {
@@ -101,6 +127,16 @@ class TabulatedCrossSections(CrossSectionSource):
             self._n_coherent = int(self._coherent_x.shape[0])
 
     @property
+    def data(self) -> TabulatedData:
+        """The compiled table this source answers from (read-only by contract)."""
+        return self._data
+
+    @property
+    def geometry_densities(self) -> tuple[tuple[int, float], ...]:
+        """The ``(material, maximum mass density)`` pairs the majorant covers."""
+        return self._geometry_densities
+
+    @property
     def n_materials(self) -> int:
         """The compiled table's row count; queries beyond it raise on lookup."""
         return len(self._data.materials)
@@ -110,8 +146,10 @@ class TabulatedCrossSections(CrossSectionSource):
         """The compiled grids' top node (the lower of the two), in MeV.
 
         Above it every lookup would clamp flat to the top-node value, so the
-        declared domain ends exactly there; recompile with a higher ``--e-max``
-        to go further.
+        declared domain ends exactly there. An engine widens a table that carries a
+        build recipe at launch when a run needs more
+        (:mod:`~pyradmc.data.tabulated.extension`); without one, recompile with a
+        higher ``--e-max`` to go further.
         """
         return float(min(self._photon_energies[-1], self._electron_energies[-1]))
 
@@ -200,6 +238,29 @@ class TabulatedCrossSections(CrossSectionSource):
         """Class-II multiple-scattering power at the compiled cut, rad^2 cm^2/g."""
         self._check_delta_cut(delta_cut)
         return self._electron_lookup("scattering_power", energy, material)
+
+    def elastic_spin_factor(self, material: int) -> McKinleyFeshbachLaw:
+        """Return the McKinley-Feshbach factor of EEDL's elastic shape, every material.
+
+        EEDL's elastic angular distribution is screened Rutherford times the spin
+        factor (within 0.8 % to 90 degrees, 3.8 % at 150, for H, C and O at 10 and
+        21 MeV; ``tests/validation/test_gs_spin_eedl.py``), and the compiled
+        :meth:`scattering_power` is that distribution's transport moment. Shaping
+        the Goudsmit-Saunderson tables with the same factor keeps shape and moment
+        from one source: scaling a spin-free shape to the spin-reduced moment
+        narrowed the core by about 3 % (``docs/decisions.md``, "Spin factor in the
+        tabulated GS shape"). Between EEDL's angular grids (0.256 to 10 MeV) the
+        factor is what carries the shape.
+        """
+        if not 0 <= material < self.n_materials:
+            raise ValueError(f"material index {material} beyond this source")
+        laws = self._spin_laws
+        if laws is None:
+            laws = tuple(
+                McKinleyFeshbachLaw(MATERIALS[m].composition) for m in range(self.n_materials)
+            )
+            self._spin_laws = laws
+        return laws[material]
 
     # -- sub-grid product integration (AGENTS.md 2.7) -----------------------
 

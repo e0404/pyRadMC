@@ -85,4 +85,4 @@ def test_default_sample_beamlet_batch_matches_emit() -> None:
         expected = source.emit(2, rng.init_state(SEED, i))
         assert batch["x"][i] == pytest.approx(expected.x, rel=1e-6)
         assert batch["y"][i] == pytest.approx(expected.y, rel=1e-6)
-    assert np.all(batch["particle_type"] == 1)  # photons
+    assert np.all(batch["particle_type"] == 0)  # kind unset: a photon in a Dij

@@ -29,6 +29,9 @@ direct forward run's batch variance. The quadrature is numerically the *same* nu
 both modes (marginal column variances are mode-invariant); only its meaning changes. The
 library exports the column variances with a warning and leaves the plan-sigma route to
 the adapter: an independent Dij, a direct forward run, or batch-resolved scoring.
+Those factors are per voxel. A region aggregate (a mean dose, an integral, a DVH
+point) is hit far harder: at 5 mm beamlets its variance is about 100 times an
+independent Dij's ("Correlated sampling and region aggregates", 2026-12-10).
 
 **Compton splitting ships off** (`PHOTON_SPLIT_N = 1`). Built, unbiased, test-pinned at
 N = 2 — and dormant. Efficiency `1/(σ²·time)` came out below 1 on the analytic-water Dij,
@@ -81,7 +84,8 @@ gate by 3-8 % at 5-10 MeV. The tabulated
 implementation combines EEDL nuclear scattering with the same analytic subthreshold
 electron moment (its 15 MeV axial excess fell from +11 % to +8 %; at 6 MeV it now
 overscatters slightly, build-up 1.03, because EEDL's nuclear moment is interpolated
-across its 0.256-10 MeV shape gap and sits 1.1-1.3x the closed form at 1-6 MeV).
+across its 0.256-10 MeV shape gap and sits 1.1-1.3x the closed form at 1-6 MeV;
+fixed 2026-12-17, see "EEDL's angular gap in the tabulated scattering power").
 Stated omission: no Mott (spin-relativistic) factor on the
 closed-form moment, a few percent at `beta -> 1` in low-Z media.
 
@@ -124,7 +128,8 @@ registry media, and it singled out the water 20 MeV anchor before that was corre
 - no Landau-Pomeranchuk-Migdal and no dielectric suppression (they matter well above
   1 GeV in condensed media);
 - the electron is not deflected by the emission;
-- the emission angle does not depend on the photon energy or on Z;
+- the emission angle does not depend on the photon energy or on Z (until 2026-12-24; since
+  then it follows formula 2BS, see "The 2BS photon angle");
 - the Coulomb correction, a high-energy result, is applied at every energy — the total
   is unaffected, being imposed by the normalization, but the shape below 1-2 MeV is
   the Born shape, not a partial-wave one;
@@ -1386,6 +1391,2282 @@ better for tungsten at 6 MV in both regions and both setups, but on one MLC geom
 No adaptive `delta`. The edge-gradient route (`SegmentedEdgeSource`, not on develop)
 does not see the option.
 
+## Scope: photon and electron beams, VHEE included, 2026-12-02
+
+Maintainer decision, on the `vhee-integration` branch: pyRadMC is a photon and electron
+engine. Electron beams, up to VHEE scanned pencil beams of roughly 50 to 250 MeV, are a
+modality, not only a range-validation instrument. Hadron and ion beams stay out of scope.
+The physics this needs was already in place as optional models (Bethe-Heitler
+bremsstrahlung and pair sharing, Bhabha and in-flight annihilation, energy domains to
+1 GeV). What the scope change adds is the beam side (electron Dij, electron spot sources,
+air-gap transport) and the validation (Fano gates at VHEE energies, an external
+benchmark). Until that benchmark passes, electron-beam results are uncertified research
+output (AGENTS.md section 8).
+
+## Fano cavity at VHEE energies, 2026-12-04
+
+`tests/validation/test_fano_vhee.py` puts 50 and 200 MeV electrons through the Fano
+oracle of the low-energy gates, field-free, on the `"auto"` path. No engine code changed.
+Every number below is the mean of five independent seeds with the standard error of that
+mean; CUDA, shared GPU, 2e7 to 4e7 histories per seed.
+
+**The low-energy phantom does not scale, because photons never reach equilibrium.** Walls
+and lateral margins are sized to the CSDA range (19.8 cm at 50 MeV, 49.6 cm at 200 MeV),
+with coarse lateral voxels since the gap is laterally uniform. That puts the electrons in
+equilibrium, but a fifth (50 MeV) to a half (200 MeV) of the energy is radiated, into
+photons with a 60 cm mean free path: the dose per mass falls from the centre to 0.51 of
+it at the faces at 50 MeV. The resulting residual is not symmetric about the gap,
+because along directions that run through the gap a gap point sees less mass between
+itself and the vacuum than a wall point does. A control phantom with the gap at wall density takes out the dome's
+curvature, but not this. Measured at 50 MeV, the gap's ratio to its control moves by
++0.13 % (a tenth of the density) and +0.27 % (air density) when the lateral margin goes
+from 20 to 40 cm. That is geometry, not transport.
+
+**Test instrument: PCUT at the source energy.** With PCUT equal to the source energy no
+photon is made. All radiative loss is charged to the continuous loss and deposited along
+the track. That is a per-mass process, so Fano still holds, and nothing reaches farther
+than an electron range. The phantom is then in full equilibrium: the control reads
+1.0001 +- 0.0003 / 1.0011 +- 0.0002 (two seed sets) at 50 MeV and 1.0006 +- 0.0005 /
+0.9997 +- 0.0003 at 200 MeV. This is an existing run argument at a test value, like ECUT
+0.05 in the low-energy gates and PCUT 0.99 MeV in the positron cavity above; it is not an
+engine instrument. It skips the photon side of the auto path, so a second gate runs full
+physics against its control, with the geometry residual above added to its gate. A
+photon-killing instrument would make the full-physics gate exact too. It was not needed
+for a meaningful test, so it is not proposed.
+
+**Finding: at VHEE every gap is thin, and the hinge's step-size residual appears in a 2 cm
+gap.** At 1 MeV a 2 cm gap is within 0.4 % of Fano at every contrast; only a 0.2 cm gap
+shows the step-length residual of the hinge at an interface (`test_fano_magnetic`,
+gate 2). At VHEE the water-side substep may reach 4 to 10 g/cm² (a fifth of the range)
+against a gap of 0.2 or 0.002 g/cm², so a 2 cm gap is in the thin regime. Photon-free gap-to-wall
+ratio, 2 cm gap, 0.5 cm z voxels, shipped fraction 0.20:
+
+| Energy | 10 MeV | 20 MeV | 50 MeV | 100 MeV | 200 MeV |
+|---|---|---|---|---|---|
+| a tenth of the density | -0.44 ± 0.07 % | -0.69 ± 0.04 % | -0.78 ± 0.03 % | -0.95 ± 0.01 % | -0.99 ± 0.05 % |
+| air density | -0.67 ± 0.09 % | -1.15 ± 0.12 % | -1.21 ± 0.01 % | -1.40 ± 0.06 % | -1.52 ± 0.09 % |
+
+The residual shrinks with the substep fraction, toward zero, at both ends of the range:
+
+| Fraction | 0.20 | 0.10 | 0.05 | 0.02 | 0.01 |
+|---|---|---|---|---|---|
+| 50 MeV, a tenth | -0.78 % | -0.49 % | -0.26 % | -0.12 ± 0.06 % | |
+| 50 MeV, air | -1.21 % | | -0.47 % | -0.25 ± 0.06 % | |
+| 200 MeV, a tenth | -0.99 % | | -0.72 % | -0.35 ± 0.04 % | -0.19 ± 0.03 % |
+| 200 MeV, air | -1.52 % | | -0.90 % | -0.50 ± 0.07 % | -0.30 ± 0.05 % |
+
+With the z voxel at 0.25 / 0.5 / 1.0 cm (50 MeV, a tenth) it reads -0.71 / -0.78 /
+-0.97 %; a 0.5 cm air gap reads like the 2 cm one (-1.21 %). The deficit is uniform
+across the gap, and the walls next to it show no matching excess. A second set of five
+seeds reproduces every gated number within its error. No residual was found that does
+not shrink with the substep, so no transport bias at VHEE is claimed. What this does
+mean is that at VHEE energies a cavity of any clinical thickness (sinus, airway, lung) is
+in the regime where the shipped fraction leaves a deficit of order 1 % per mass in the
+light medium (measured at a tenth and a thousandth of water's density only). Changing the fraction needs the realistic-geometry measurement of AGENTS.md
+section 8 and is not made here.
+
+**Full physics** (photons, pairs and positrons transported, the gap's ratio over its
+control's): -0.46 / -1.17 % at 50 MeV and -0.49 / -1.19 % at 200 MeV (a tenth / air). This
+is less than photon-free, since part of the dose comes from photon-generated electrons.
+
+**Gates.** Photon-free at 0.20: 1.5 % at a tenth of the density and 2 % at air density
+(worst measured -0.99 and -1.52 %, margins of 10 and 5 standard errors). Photon-free at
+0.02: 0.75 % (worst -0.50 +- 0.07 %). Full physics over its control: 1.5 / 2 %. Controls:
+0.3 % photon-free, 0.5 % with photons (measured +0.18 % and +0.03 %). Each case is gated
+on the mean of five seeds, never on one run.
+
+**Statistics.** For these ROIs (the whole gap, and 2 cm of wall of the same lateral
+extent) the in-run quadrature sigma is not an underestimate: the seed spread is 0.2 to
+1.7 times it. The gate still uses the seed spread. The low-energy gates' 2-3x
+underestimate (AGENTS.md section 8) is therefore not a general property of the quadrature,
+and its cause is still not established.
+
+**Cost.** At 50 MeV, 2e7 histories take about 8 s on the A6000 (a 1 MeV-style budget
+of 1e8 histories is under a minute). GPU utilization read 4-9 % during these runs,
+which points at the host pre-sampling of the per-mass source as the limit (not
+profiled). At 200 MeV, 2e7 histories take 9 to 20 s, and 30 s at fraction 0.01. The
+module runs about 20 minutes.
+
+**The default queue overflowed at 200 MeV.** The Warp engine's former fixed
+`queue_factor=16` raised `particle queue overflow` on the 200 MeV per-mass source: about
+16.7 queued secondaries per chunk history. It raised, so nothing was lost silently, and
+the test passed `queue_factor=64`. Fixed the same day by sizing the queues from the
+run's energy (next section); the gates now run on the default engine.
+
+## Substep fraction at VHEE energies, 2026-12-04 (awaiting the maintainer's decision)
+
+The question left open above: should the GS substep fraction (0.20) be shortened at
+50 to 250 MeV? Measured on the shared RTX A6000, CUDA, `"auto"` physics, shipped ECUT and
+PCUT; nothing in `pyradmc/` changed. Scripts and raw results are local (`local_step/`).
+
+**Outcome of the repeat with the fixed tables (2026-12-07, end of this section): keep
+0.20.** Fractions 0.20 to 0.02 still agree within 0.03 % of the maximum in the regions;
+below 0.02 the dose now moves by 0.05 to 0.25 % in the regions (was up to 0.6 %) and up
+to 0.7 % at single central-axis voxels (was 2.5 %), still not monotonically, and at
+100 MeV and at a bone entrance for reasons outside the GS tables.
+
+**Recommendation as of 2026-12-04: keep 0.20. Fix the Goudsmit-Saunderson table at VHEE screening
+first (below), then repeat the realistic part of this study.** In voxels of 2.5 mm the
+fraction does not limit a VHEE electron's substep; the voxel face does. Fractions 0.20
+and 0.02 give region doses within 0.03 % of the maximum (0.1 % on the central axis),
+and 0.02 costs 1.7 to 2.3 times the run time. Below 0.02 the dose moves by 0.5 to 2.5 %
+of the maximum, without converging. That movement comes from a defect in the GS tables,
+not from the step.
+
+**Fano at lung density** (photon-free, the instrument and fixture of
+`test_fano_vhee.py`: walls of one CSDA range, lateral voxels 4 cm at 50 MeV and 12 cm at
+200 MeV, 0.5 cm in z; gap / adjacent walls − 1, in %, mean of five seeds ± standard
+error):
+
+| Energy, gap | Gap density | 0.20 | 0.10 | 0.05 | 0.02 | 0.01 |
+|---|---|---|---|---|---|---|
+| 50 MeV, 2 cm | 0.26 | −0.55 ± 0.02 | −0.33 ± 0.04 | −0.15 ± 0.05 | −0.00 ± 0.04 | +0.05 ± 0.03 |
+| 50 MeV, 2 cm | 0.10 | −0.80 ± 0.04 | −0.49 ± 0.03 | −0.31 ± 0.02 | −0.12 ± 0.06 | −0.05 ± 0.04 |
+| 50 MeV, 5 cm | 0.26 | −0.57 ± 0.02 | −0.37 ± 0.05 | −0.18 ± 0.05 | −0.09 ± 0.05 | +0.02 ± 0.04 |
+| 50 MeV, 5 cm | 0.10 | −0.84 ± 0.03 | −0.58 ± 0.01 | −0.31 ± 0.04 | −0.08 ± 0.03 | +0.05 ± 0.02 |
+| 200 MeV, 2 cm | 0.26 | −0.73 ± 0.05 | −0.64 ± 0.08 | −0.48 ± 0.07 | −0.19 ± 0.07 | −0.07 ± 0.07 |
+| 200 MeV, 2 cm | 0.10 | −0.99 ± 0.05 | −0.84 ± 0.04 | −0.72 ± 0.03 | −0.35 ± 0.04 | −0.19 ± 0.03 |
+| 200 MeV, 5 cm | 0.26 | −0.80 ± 0.04 | −0.67 ± 0.06 | −0.48 ± 0.04 | −0.28 ± 0.05 | −0.11 ± 0.04 |
+| 200 MeV, 5 cm | 0.10 | −1.09 ± 0.02 | −0.97 ± 0.04 | −0.70 ± 0.02 | −0.36 ± 0.02 | −0.17 ± 0.03 |
+
+Lung density gives about two thirds of the residual at a tenth of water's density. The
+5 cm gap reads like the 2 cm gap. In every row the residual shrinks toward zero as the
+fraction shrinks.
+
+**The residual belongs to the fixture's long substeps, not to VHEE stepping in a
+clinical grid.** With lateral voxels of 4 to 12 cm, an electron running nearly parallel
+to the gap takes a substep of up to a fifth of its range. In cubic voxels the face caps
+every substep at about the voxel diagonal. The same cavity with cubic voxels (gap 20 cm
+wide, or 40 cm at 200 MeV and 0.5 cm, where eight seeds were run; % as above):
+
+| Energy, cubic voxel | 0.26 at 0.20 | 0.26 at 0.02 | 0.10 at 0.20 | 0.10 at 0.02 | 0.001 at 0.20 | 0.001 at 0.02 |
+|---|---|---|---|---|---|---|
+| 50 MeV, 0.25 cm | −0.16 ± 0.06 | −0.07 ± 0.05 | −0.21 ± 0.08 | −0.08 ± 0.04 | −0.26 ± 0.07 | −0.16 ± 0.06 |
+| 50 MeV, 0.5 cm | −0.27 ± 0.05 | −0.03 ± 0.03 | −0.43 ± 0.06 | −0.21 ± 0.05 | −0.60 ± 0.07 | −0.34 ± 0.05 |
+| 50 MeV, 1.0 cm | −0.61 ± 0.04 | +0.04 ± 0.04 | −0.65 ± 0.06 | +0.04 ± 0.03 | −1.01 ± 0.13 | −0.07 ± 0.06 |
+| 100 MeV, 0.25 cm | −0.23 ± 0.09 | −0.18 ± 0.09 | −0.32 ± 0.08 | −0.18 ± 0.06 | | |
+| 200 MeV, 0.5 cm | −0.31 ± 0.06 | −0.22 ± 0.06 | −0.58 ± 0.08 | −0.41 ± 0.07 | | |
+| 200 MeV, 1.0 cm | −0.82 ± 0.13 | −0.56 ± 0.08 | −0.57 ± 0.07 | −0.25 ± 0.07 | −1.30 ± 0.28 | −0.59 ± 0.15 |
+
+The residual follows the voxel size: −0.2 to −0.3 % at 2.5 mm and lung density. In
+fine voxels it hardly responds to the fraction, because the face, not the fraction,
+already limits the substep. The fraction matters only where 0.20 times the range
+exceeds the voxel. Above about 30 MeV in water at 2.5 mm, that holds for every
+fraction down to 0.02. The fine-voxel cavities have fewer histories in the gap, so their
+seed scatter is larger (walls agree within 0.2 to 1.7 %).
+
+**Realistic geometry.** Tabulated EPICS media (compiled to 210 MeV), 2.5 mm voxels, 1e7
+histories per run, eight seeds per fraction. Two kinds of beam: a 3 x 3 cm field (7 x 7
+parallel Gaussian spots, pitch 0.5 cm, sigma 3 mm) and a single sigma-3 mm spot. Three
+phantoms:
+
+- a slab phantom, 12 x 12 x 30 cm: water, then cortical bone at 3 to 5 cm, then lung of
+  density 0.26 at 8 to 18 cm;
+- the validation tier's synthetic thorax (`thorax_hu`) at 2.5 mm, with the field through
+  one lung;
+- the same thorax, with the field through the sternum and the spine.
+
+Regions are taken in the beam core: lung more than 1 cm from an edge, 0.5 cm either side
+of a lung or bone interface, bone, other soft tissue, and the central-axis depth dose
+(1 x 1 cm). Every difference is seed-paired: same seed, other fraction. Paired, the
+errors are 3 to 10 times smaller than for independent arms, because the source sampling
+is shared. Differences are given as a % of D_max of the reference's depth dose, ±
+standard error. The chi-squared statistic is over 0.5 cm blocks, with the seeds as
+batches; the null is 1.
+
+| Case, comparison | lung | lung at interface | tissue at lung | bone | tissue at bone | CAX, largest | blocks chi2/null |
+|---|---|---|---|---|---|---|---|
+| slab field 100 MeV, 0.20 vs 0.02 | +0.03 ± 0.00 | +0.03 ± 0.01 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.09 ± 0.03 | 1.3 |
+| slab field 100 MeV, 0.20 vs 0.01 | +0.26 ± 0.01 | +0.21 ± 0.01 | +0.20 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | +0.51 ± 0.04 | 7.8 |
+| slab field 100 MeV, 0.20 vs 0.005 | +0.59 ± 0.01 | +0.52 ± 0.01 | +0.51 ± 0.01 | +0.03 ± 0.00 | +0.03 ± 0.01 | +1.29 ± 0.02 | 42 |
+| slab field 200 MeV, 0.20 vs 0.02 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.01 ± 0.00 | +0.00 ± 0.00 | +0.09 ± 0.01 | 1.3 |
+| slab field 200 MeV, 0.20 vs 0.01 | +0.09 ± 0.01 | +0.07 ± 0.01 | +0.07 ± 0.00 | +0.01 ± 0.00 | +0.00 ± 0.01 | +0.20 ± 0.05 | 1.7 |
+| slab field 200 MeV, 0.20 vs 0.005 | +0.21 ± 0.01 | +0.11 ± 0.01 | +0.08 ± 0.01 | +0.02 ± 0.01 | +0.01 ± 0.01 | +0.91 ± 0.04 | 74 |
+| slab spot 100 MeV, 0.20 vs 0.01 | +0.18 ± 0.00 | +0.21 ± 0.00 | +0.21 ± 0.00 | +0.03 ± 0.00 | +0.05 ± 0.00 | +0.34 ± 0.01 | 115 |
+| slab spot 200 MeV, 0.20 vs 0.01 | +0.07 ± 0.01 | +0.07 ± 0.01 | +0.07 ± 0.01 | +0.03 ± 0.00 | +0.03 ± 0.00 | +0.11 ± 0.01 | 14 |
+| thorax lung field 100 MeV, 0.20 vs 0.01 | +0.02 ± 0.00 | +0.03 ± 0.00 | +0.02 ± 0.00 | | | −0.24 ± 0.13 | 1.3 |
+| thorax lung field 200 MeV, 0.20 vs 0.01 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | | | −0.09 ± 0.08 | 1.3 |
+| thorax mid field 100 MeV, 0.20 vs 0.02 | | | | +0.02 ± 0.00 | +0.01 ± 0.00 | −0.13 ± 0.11 | 1.3 |
+| thorax mid field 100 MeV, 0.20 vs 0.01 | | | | +0.16 ± 0.01 | +0.11 ± 0.01 | +0.39 ± 0.12 | 2.5 |
+| thorax mid field 100 MeV, 0.20 vs 0.005 | | | | +0.55 ± 0.02 | +0.38 ± 0.01 | +1.43 ± 0.15 | 12 |
+| thorax mid field 200 MeV, 0.20 vs 0.01 | | | | +0.05 ± 0.00 | +0.03 ± 0.00 | +0.22 ± 0.09 | 1.7 |
+
+Fractions 0.20, 0.10, 0.05 and 0.02 agree with one another within 0.03 % of D_max in
+the region means and 0.1 % on the central axis. Those differences are resolved
+(paired), but they are a tenth of what follows. The large difference appears only below
+0.02, the first fraction that shortens a primary's substep below the 2.5 mm face. In the
+slab it enters through the bone, where a substep of 0.01 of the range is 0.19 cm at
+100 MeV. Without the bone, the slab reads +0.09 % in lung at 0.01; without the lung, it
+still reads +0.50 % on the central axis. Total deposited energy agrees within 0.05 %.
+What moves is the lateral spread: at 0.01 and below the core loses dose to the
+penumbra.
+
+**There is no converged reference.** From 0.005 to 0.0025 the dose moves again: +1.29 %
+of D_max on the axis at 100 MeV, and −2.55 % at 200 MeV, which is the opposite sign. The
+lateral rms of the 200 MeV slab field at 18 to 25 cm grows steadily: 1.5290, 1.5313,
+1.5354 and 1.5399 cm (± 0.0001) at 0.20, 0.01, 0.005 and 0.0025.
+
+**Cause: the GS deflection table is wrong at VHEE screening.** A 200 MeV pencil beam
+crossed 3 cm of water and 30 cm of drift. In the lateral variance of the scored energy,
+f ≥ 0.02 gave 0.436 cm² and 0.005 / 0.0025 gave 0.372 / 0.259. The reference loop gave
+the same (0.438, 0.380, 0.272): the defect is in the shared data, not in the Warp port.
+A host test isolates the table: compose GS deflections (`sample_gs_cos_theta`) over
+those 3 cm and compare with direct single-scattering composition. The truth is a
+windowed variance of 0.357 ± 0.005 cm². Steps of 3.0 and 0.5 cm reproduce it (0.354,
+0.351); steps of 0.25 and 0.125 cm give 0.286 and 0.223. The node construction explains
+it. A node with Lambda ≥ `_SERIES_MIN_LAMBDA` (300) is reconstructed from the Legendre
+series, truncated at `_MOMENT_L_MAX` = 1024 orders. At 200 MeV the screening parameter
+is 4.7e-10, a thousand times below 6 MeV. Lambda of 300 to 2600 is then a deflection of
+<θ²> 1e-5 to 1e-4, and 1024 orders do not resolve it: the damping at l = 1024 is still
+about 0.2. The reconstructed <1 − cos> is 2030, 567 and 43 times the exact value at
+<θ²> 1.2e-5, 2e-5 and 4e-5. Normalizing the table to the exact first moment then
+collapses the core. A sampled deflection's median θ² is 0.0006 of the requested <θ²>,
+where about 0.3 is resolved. The moments themselves are correct (checked against direct
+quadrature); the truncation is the fault. At Lambda = 520 the median scaled deflection
+is 0.41 / 0.35 / 0.32 / 0.096 / 0.0005 at 6 / 20 / 50 / 100 / 200 MeV. The onset is
+between 50 and 100 MeV, so the clinical range is not affected. Pinned as a strict xfail in
+`tests/unit/test_gs_vhee_table.py`.
+
+This affects the shipped default, not only short steps. At 2.5 mm voxels a
+face-limited substep at 200 MeV has <θ²> ≈ 8e-5 in water and 2e-5 in lung, both inside
+the band. The VHEE lateral spread at the shipped fraction therefore depends on voxel
+size through this defect. The Fano numbers above are unaffected: the GS law is keyed on
+the mass path, so it obeys Fano whatever its shape.
+
+Two test-side prototypes of a fix, both on a local cache directory (the cache key
+includes both constants):
+
+- **More orders** (`_MOMENT_L_MAX` = 8192, converged against 16384) removes the
+  collapse: the node means are 0.95 to 0.99. The composed spread then comes out
+  *high*, 0.440 and 0.456 at 0.25 and 0.125 cm steps against 0.357. Warp shows the same
+  trend: 0.464, 0.534 and 0.583 at 0.02, 0.005 and 0.0025.
+- **Composition up to Lambda 1e5** fails differently. The doubling construction loses
+  the tail above Lambda of about a thousand: node means of 0.68 to 0.91.
+
+So the fix is a construction change. Two candidates are the order chosen from
+`exp(-Lambda G_l)` together with the tail's representation in the 512 bin averages, or a
+Molière-type law at small eta. It is a physics-data decision for the maintainer, with
+its own failing test. It is not attempted here.
+
+**Cost** (one process, seven interleaved rounds with the order rotated, 2e6 histories,
+the 3 x 3 cm field; median time ratio to 0.20 within a round [interquartile range]; a
+second engine at 0.20 is the null):
+
+| Case | 0.10 | 0.05 | 0.02 | 0.01 | null | mass cap 0.5 | zone 0.5 cm / 0.1 g/cm² |
+|---|---|---|---|---|---|---|---|
+| slab, 100 MeV | 1.11 [1.10, 1.12] | 1.39 [1.37, 1.39] | 2.25 [2.23, 2.28] | 3.71 [3.66, 3.72] | 1.01 [1.00, 1.01] | 1.00 [0.99, 1.01] | 1.07 [1.06, 1.08] |
+| slab, 200 MeV | 1.11 [1.10, 1.12] | 1.38 [1.36, 1.39] | 2.27 [2.25, 2.29] | 3.72 [3.69, 3.76] | 1.01 [1.00, 1.01] | 1.00 [1.00, 1.01] | 1.06 [1.05, 1.06] |
+| thorax lung, 100 MeV | 1.03 [1.03, 1.04] | 1.21 [1.17, 1.21] | 1.74 [1.69, 1.76] | 2.68 [2.59, 2.71] | 0.99 [0.98, 1.02] | 0.99 [0.98, 1.01] | 1.02 [1.01, 1.05] |
+| thorax lung, 200 MeV | 1.04 [1.03, 1.05] | 1.19 [1.16, 1.22] | 1.70 [1.68, 1.73] | 2.61 [2.57, 2.65] | 0.98 [0.97, 1.01] | 0.99 [0.98, 1.00] | 1.02 [1.01, 1.02] |
+
+The shorter fractions cost run time even though they leave the primaries' substeps
+alone at 2.5 mm: they shorten the secondaries' substeps. The two options were emulated
+on the data side, so their ratios count the extra substeps only. A real implementation
+adds its own per-substep work, which AGENTS.md section 8 says must be measured on CUDA.
+
+**Options beyond a global fraction.** Each was emulated without touching the engine.
+Warp sizes a substep from the `csda_range` table and reads that table nowhere else
+outside the AirGap's analytic crossing, so the emulations edit that table:
+
+- *Capping it at L / f* gives `s = min(f R, L) / rho`. That is a mass-length cap of L
+  g/cm², and also exactly the energy-dependent fraction `min(f, L / R(E))`, so the two
+  options are one.
+- *A boundary-approach limit* was emulated by relabelling the voxels near a density
+  change to a spare material row. The row is a byte copy of the original in every table
+  (cross-section, Bethe-Heitler, positron, pair screening), but its csda row is capped.
+  With no cap the relabelled run is byte-identical to the plain one, on the photon-free
+  Fano and on the full-physics slab.
+
+Coarse Fano fixture at 0.20 (% as above; the base value is in the lung table):
+
+| Case | base | cap 1.0 g/cm² | cap 0.5 g/cm² | zone 1 cm, cap 0.25 g/cm² |
+|---|---|---|---|---|
+| 50 MeV, 0.26 | −0.55 | −0.26 ± 0.04 | −0.10 ± 0.05 | −0.26 ± 0.05 |
+| 50 MeV, 0.10 | −0.80 | −0.58 ± 0.03 | −0.23 ± 0.05 | −0.39 ± 0.02 |
+| 200 MeV, 0.26 | −0.73 | −0.35 ± 0.05 | −0.18 ± 0.07 | −0.48 ± 0.07 |
+| 200 MeV, 0.10 | −0.99 | −0.57 ± 0.02 | −0.22 ± 0.05 | −0.51 ± 0.05 |
+
+In the 0.25 cm cubic cavity at 50 MeV, a 0.5 cm zone capped at 0.1 g/cm² moves −0.16 to
+−0.08 ± 0.04 (lung density) and −0.21 to −0.14 ± 0.06 (a tenth). That is within about
+one standard error.
+
+- **Mass cap, equivalently an energy-dependent fraction.** At 0.5 g/cm² it gives in the
+  coarse fixture what a global 0.02 gives, at no measurable cost. It binds only where
+  0.20 times the range exceeds L and the face is farther than L / rho, so in 2.5 mm
+  voxels it changes nothing in water or lung. It is a one-line `min` against a constant
+  in both loops; no `wp.static` branch is needed. It would change clinical results only
+  in coarse grids (electrons above about 5 MeV, voxels above about 5 mm), and it is
+  accuracy-defining: it would need the clinical gates and a timing of the default path
+  on CUDA.
+- **Boundary-approach limit (the PRESTA-II / EGSnrc skin-depth idea).** It targets the
+  interface, but a 1 cm zone helps only half as much as the global cap in the coarse
+  fixture, because long substeps that start outside the zone still hinge across. In
+  fine voxels the gain is within noise. Cost was +2 to +7 % from substeps alone. It is
+  the most invasive option: a per-voxel distance-to-interface map (world data, like
+  the exterior-air map), an argument on both kernels (kept off `Tables`, section 8), a
+  lookup per substep, and the same in the reference loop. Clinical photon and electron
+  results would move wherever the zone binds.
+- **A global fraction change** buys nothing measurable in 2.5 mm voxels between 0.20 and
+  0.02. It costs 1.7 to 2.3 times the run time, and at 0.01 and below it runs into the GS
+  defect.
+
+**Trade-off in one sentence.** Keeping 0.20 leaves a Fano deficit in the light medium of
+0.2 to 0.3 % at clinical voxel sizes (about 1 % only in coarse grids), against 1.7 to
+3.7 times the run time for a shorter step whose dose cannot yet be called more accurate,
+because the GS tables are not step-consistent at VHEE.
+
+**Repeat with the fixed tables, 2026-12-07.** Same phantoms, beams and regions, 2.5 mm,
+tabulated EPICS media compiled to 210 MeV, `"auto"` physics, CUDA, 1e7 histories per run,
+eight seeds per fraction, fractions 0.20 / 0.10 / 0.05 / 0.02 / 0.01 / 0.005; seed-paired
+differences in % of the reference's central-axis maximum ± standard error, against
+0.02 (the plateau) and against 0.005 (the finest). Regions are in the beam core (|x|,
+|y| < 1 cm for the field, 0.5 cm for the spot); "CAX, largest" is the depth of the
+1 x 1 cm central-axis dose with the largest mean difference (a maximum over depths, so
+biased upward); the block chi-squared is over 0.5 cm blocks above a tenth of the
+maximum, seeds as batches, normalized to its null `(n-1)/(n-3)`.
+
+| Case, comparison | lung | lung at interface | tissue at lung | bone | tissue at bone | CAX, largest | chi2/null |
+|---|---|---|---|---|---|---|---|
+| slab field 100 MeV, 0.20 vs 0.02 | +0.02 ± 0.00 | +0.01 ± 0.01 | +0.00 ± 0.00 | +0.01 ± 0.00 | −0.01 ± 0.00 | +0.08 ± 0.03 | 1.2 |
+| slab field 100 MeV, 0.01 vs 0.02 | −0.10 ± 0.01 | −0.06 ± 0.01 | −0.07 ± 0.01 | −0.01 ± 0.00 | −0.02 ± 0.01 | −0.23 ± 0.03 | 1.7 |
+| slab field 100 MeV, 0.005 vs 0.02 | +0.13 ± 0.01 | +0.08 ± 0.02 | +0.06 ± 0.02 | +0.00 ± 0.01 | −0.02 ± 0.01 | +0.29 ± 0.05 | 3.8 |
+| slab field 200 MeV, 0.20 vs 0.02 | +0.03 ± 0.00 | +0.02 ± 0.01 | +0.02 ± 0.01 | +0.01 ± 0.00 | +0.00 ± 0.00 | +0.10 ± 0.02 | 1.3 |
+| slab field 200 MeV, 0.01 vs 0.02 | −0.03 ± 0.01 | −0.02 ± 0.01 | −0.02 ± 0.01 | −0.00 ± 0.00 | −0.01 ± 0.01 | −0.14 ± 0.04 | 1.0 |
+| slab field 200 MeV, 0.005 vs 0.02 | −0.08 ± 0.01 | −0.05 ± 0.02 | −0.05 ± 0.01 | −0.01 ± 0.01 | −0.02 ± 0.01 | −0.14 ± 0.05 | 1.1 |
+| slab spot 100 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | +0.03 ± 0.01 | 3.1 |
+| slab spot 100 MeV, 0.01 vs 0.02 | −0.06 ± 0.01 | −0.07 ± 0.01 | −0.07 ± 0.00 | −0.02 ± 0.00 | −0.01 ± 0.00 | −0.12 ± 0.01 | 7.9 |
+| slab spot 100 MeV, 0.005 vs 0.02 | +0.02 ± 0.01 | +0.04 ± 0.01 | +0.05 ± 0.01 | −0.02 ± 0.00 | +0.02 ± 0.01 | +0.12 ± 0.01 | 6.3 |
+| slab spot 200 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.01 ± 0.00 | +0.02 ± 0.01 | 2.5 |
+| slab spot 200 MeV, 0.01 vs 0.02 | −0.01 ± 0.01 | −0.02 ± 0.01 | −0.01 ± 0.01 | −0.01 ± 0.00 | −0.02 ± 0.00 | −0.05 ± 0.01 | 1.3 |
+| slab spot 200 MeV, 0.005 vs 0.02 | −0.05 ± 0.01 | −0.06 ± 0.01 | −0.05 ± 0.01 | −0.03 ± 0.00 | −0.05 ± 0.00 | −0.09 ± 0.01 | 3.4 |
+| thorax lung field 100 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.03 ± 0.00 | +0.02 ± 0.01 | | | −0.19 ± 0.17 | 1.3 |
+| thorax lung field 100 MeV, 0.005 vs 0.02 | −0.01 ± 0.00 | −0.03 ± 0.01 | −0.03 ± 0.01 | | | −0.36 ± 0.11 | 1.0 |
+| thorax lung field 200 MeV, 0.20 vs 0.02 | +0.01 ± 0.00 | +0.02 ± 0.00 | +0.02 ± 0.00 | | | +0.20 ± 0.10 | 1.2 |
+| thorax lung field 200 MeV, 0.005 vs 0.02 | −0.01 ± 0.00 | −0.01 ± 0.00 | +0.00 ± 0.00 | | | +0.21 ± 0.13 | 1.1 |
+| thorax mid field 100 MeV, 0.20 vs 0.02 | | | | +0.03 ± 0.01 | +0.00 ± 0.00 | −0.19 ± 0.15 | 1.2 |
+| thorax mid field 100 MeV, 0.01 vs 0.02 | | | | −0.04 ± 0.02 | −0.04 ± 0.02 | +0.17 ± 0.04 | 1.3 |
+| thorax mid field 100 MeV, 0.005 vs 0.02 | | | | +0.22 ± 0.02 | +0.15 ± 0.01 | +0.60 ± 0.15 | 3.4 |
+| thorax mid field 200 MeV, 0.20 vs 0.02 | | | | +0.01 ± 0.00 | +0.00 ± 0.00 | −0.19 ± 0.09 | 1.2 |
+| thorax mid field 200 MeV, 0.01 vs 0.02 | | | | −0.03 ± 0.00 | −0.02 ± 0.00 | −0.29 ± 0.07 | 1.1 |
+| thorax mid field 200 MeV, 0.005 vs 0.02 | | | | −0.07 ± 0.01 | +0.00 ± 0.00 | −0.69 ± 0.01 | 13.3 |
+
+Against 0.005, 0.20 reads −0.11 / −0.07 / −0.05 % (slab field 100 MeV, lung / interface /
+tissue at lung), +0.11 / +0.07 / +0.06 % (200 MeV), −0.19 / −0.14 % in and next to the
+sternum and spine at 100 MeV, +0.08 % at 200 MeV, and within 0.06 % in the thorax lung
+field; on the axis up to −0.27 % (slab, 100 MeV) and +0.71 % (the first sternum voxel at
+z = 3.12 cm, 200 MeV, ± 0.01, the same for every fraction from 0.20 to 0.01).
+
+Findings:
+
+- **The plateau holds.** 0.20, 0.10, 0.05 and 0.02 agree within 0.03 % of the maximum in
+  every region, as before the fix, with block chi-squared near its null except the
+  single-spot slab (2.5 to 3.1), where the paired errors are smallest.
+- **Below 0.02 the dose moves five to ten times less than before, but it does not
+  converge.** 0.01 and 0.005 move the regions by 0.05 to 0.25 % (before: 0.2 to 0.6 %,
+  2.5 % on the axis), with opposite signs at 100 MeV in the slab (−0.10 then +0.13 % in
+  lung). The first fraction to shorten a primary's substep below the 2.5 mm face is 0.005
+  at 100 MeV (0.005 of the range is about 0.2 cm in water) and 0.01 in bone.
+- **What is left at 200 MeV is the legacy composition nodes; at 100 MeV and at the bone
+  entrance it is not the GS tables.** An experiment (not shipped) built the clinical-
+  screening composition nodes (`eta` < 1e-6, `Lambda` < 300; secondaries and slowed
+  electrons) in the planar form too, eight seeds, fractions 0.20 / 0.02 / 0.01 / 0.005.
+  The 200 MeV slab field then converges: 0.01 and 0.005 against 0.02 within 0.01 % in
+  every region (from −0.03 and −0.08 %), axis within its noise. The 100 MeV slab field
+  does not change (0.005 against 0.02: +0.23 % in lung), nor does the −0.69 % at the
+  first sternum voxel at 200 MeV and 0.005. Those follow the substep length near an
+  interface, where the hinge and the face crossing have step-size behaviour of their
+  own (the entrance-layer deficit of the Warp loop, recorded with the GS fix, is a
+  candidate not investigated; since found to act only while a particle's range is in
+  the top bin of the inverse-range table, about the first 0.7 % of its energy, so
+  unlikely to reach an interface at depth: "Entrance layers of an electron beam on
+  Warp, 2026-12-07").
+- **Recommendation: keep 0.20.** 0.02 costs 1.7 to 2.3 times the run time (cost table
+  above) and buys at most 0.03 % of the maximum; nothing below 0.02 is a converged
+  reference yet. The GS tables no longer limit that question; the boundary handling and,
+  at the 0.1 % level, the clinical composition nodes do.
+
+## Goudsmit-Saunderson tables at VHEE screening, 2026-12-07
+
+The fix the previous section asked for, approved by the maintainer on 2026-12-07.
+Scripts and raw results are local (`local_gs/`).
+
+**Decision: nodes whose 1024-order series is not converged are built in the planar
+form, and their widest bin is sampled from a truncated Rutherford law. Every other
+node is unchanged bit for bit.** `uses_planar_construction` decides per node: the
+series' last coefficient `exp(-Lambda G_1024) - e^-Lambda` against the series cutoff
+1e-12, tested at `max(Lambda, 300)`. Every node with screening below `eta` = 2.46e-8
+qualifies for short enough steps (water above 27 MeV; adipose above 25 MeV, cortical
+bone above 33 MeV), so no node a clinical electron keys is affected; the window reaches
+`eta` 1.9e-11 at 1 GeV. The grid cache is at version 2 (rows carry the widest-bin
+parameter, the planar constants are in the key); version-1 files are no longer read
+and stay on disk.
+
+**Diagnosis: four error sources in the series nodes, one of them dominant, and a fifth
+below `Lambda` 300.** Water at 200 MeV, `eta` 4.69e-10, unless stated.
+
+1. *The moments are right.* The quadrature `G_l` against the closed form
+   `1 - l (Q_{l-1}(z) - z Q_l(z))`, `z = 1 + 2 eta` (Legendre functions of the second
+   kind, 60-digit decimal recurrence): within 2e-9 relative for every `l` up to 16 384
+   and `eta` from 4.5e-7 to 1.9e-11. `Lambda delta G` is below 1e-4 at every node.
+2. *Truncation is the collapse.* The damping at the last order, `exp(-Lambda G_1024)`,
+   is 0.3 / 0.15 / 0.02 / 2e-5 at `Lambda` 310 / 520 / 1040 / 3000 (100 MeV: 0.02 /
+   2e-3 / 4e-6 at 310 / 520 / 1040; 50 MeV: 1e-5 at 310; 1 GeV: 0.5 to 0.9). The
+   truncated series has a spurious wide tail: the reconstructed `<1 - cos>` is 553 times
+   exact at `Lambda` 520. At 4096 orders the node is converged and its quantiles match
+   explicit composition of single scatters within that oracle's noise (median scaled
+   deflection 0.2752 against 0.2756).
+3. *The reconstruction loses the extreme tail.* The 4096-point CDF grid in `1 - mu`
+   from 1e-12 is adequate (the CDF's own first moment is exact to 1e-5), but the 2^19
+   midpoint quantiles cannot represent the tail beyond the `2^-19` quantile: 3.0 % of
+   `<1 - cos>` is lost at `Lambda` 520, 0.05 to 0.1 % where the legacy series is
+   converged at VHEE.
+4. *The normalization turns any first-moment error into a core-width error.* 553
+   times too much `<1 - cos>` in a spurious tail becomes a core 553 times too narrow:
+   median scaled deflection 0.0005 against 0.275. The brief's table of medians, with
+   the fix (`Lambda` 100, 310, 520, 1040, 3000): 6 MeV 0.350 / 0.384 / 0.415 / 0.456 /
+   0.519 (unchanged); 50 MeV 0.243 / 0.295 / 0.318 / 0.349 / 0.395; 100 MeV 0.225 /
+   0.274 / 0.295 / 0.324 / 0.367; 200 MeV 0.210 / 0.255 / 0.275 / 0.302 / 0.342; 1 GeV
+   0.182 / 0.220 / 0.238 / 0.261 / 0.296. The resolved median falls with `eta` because
+   the single-scattering tail carries a larger share of `<1 - cos>`: a share
+   `2 / (ln(1/eta) - 1)` per e-fold of angle, 15 % at 6 MeV and 10 % at 200 MeV.
+5. *Below 300 the composition loses the tail.* Self-convolution replicates each base
+   scatter `2^k` times, so the tail is sampled from only `2^19 Lambda_0` scatters: the
+   raw first moment is 0.54 to 0.62 of exact at 200 MeV, and the normalized core too
+   wide (median 0.340 against 0.210 at `Lambda` 100). **The "dip" at 50 MeV and
+   `Lambda` 310 in the brief is this, not the onset of the series defect:** the series
+   there is right (0.294 against 0.295); the composition value at `Lambda` 100 is high
+   (0.340 against 0.243).
+
+**Why 8192 orders overshot: the widest bin.** With 8192 orders the series nodes are
+converged (item 2) and only 3 % off in the mean (item 3), yet composing 0.125 cm steps
+over 3 cm gave a wide-window variance 21 % high and a 99th percentile of `theta^2`
+1.9 times the truth. The cause is the table format. Its 512 equal-probability atoms put
+everything beyond the `1 - 1/512` quantile into one atom at that bin's mean, and at
+VHEE screening that bin holds about 40 % of `<1 - cos>` (four e-folds of tail at 10 %
+each). Per step it is a kick of fixed size with probability 1/512; composed over many
+short steps those kicks add up like diffusion, so the composed core widens, while the
+true tail stays rare and wide. Exact nodes (the planar construction below) with an
+atom there reproduce the overshoot: windowed variance (|x| < 3 cm) 0.407 against
+0.339 cm² at 0.125 cm, median `theta^2` 39 % high at 0.01 cm. With the widest bin
+sampled from its truncated Rutherford law every step agrees (table below).
+
+**The planar construction.** Each screened-Rutherford scatter is represented by its
+chord `v = 2 sin(theta/2)`, for which `1 - mu = v^2/2` exactly and the law is exactly
+the planar `(1/pi)(1 + x^2)^-2` with `x = v / (2 sqrt(eta))` up to 180 degrees. Adding
+the chords in one tangent plane, the deflection is compound Poisson with characteristic
+function `exp(-Lambda'(1 - q K_1(q)))`; its CDF is a Hankel transform, computed by the
+logarithmic FFT (the kernel's Mellin transform is an exact phase) with the leading
+`x^-2` tail subtracted in closed form, and condensed into exact conditional bin means.
+Named approximation: composition in the plane, relative error `O(<theta^2>)`. The
+criterion keeps `<theta^2>` below 4e-4 wherever it applies (the series converges once
+the deflection is wide enough), so the error is at most 1e-4 there. Checks:
+
+- the transform against closed-form pairs: 1e-15 absolute, 1e-8 relative at `x` = 1e5;
+- the single-scattering limit (`Lambda` 1e-4) to `O(Lambda)`;
+- its bin means against the converged closed-form series: 1.3e-5 (200 MeV, `Lambda`
+  520) to 9e-5 (`eta` 2e-8, `Lambda` 300), the widest bin included;
+- the transition: just past the switch the legacy node and the planar node agree
+  within 2.6e-4 (50 MeV) to 9.8e-4 (1 GeV) in every bin but the widest five;
+- medians against explicit composition at `Lambda` 3 and 30, 50 to 1000 MeV, within 2 %;
+- moments, sampler included, against `exp(-Lambda G_l)` from the closed form:
+  `1 - <P_1>` to 7e-7, `1 - <P_2>` and `1 - <P_10>` 0.2 to 1.4 % high (an atom in the
+  widest bin gives +5 and +20 %), and `<P_l>` at the order where it is 0.5 within
+  4e-4 absolute (50, 200 and 1000 MeV, `Lambda` 1, 30 and 520).
+
+A planar node takes 7 ms, against about 0.1 s for a legacy one.
+
+**The widest bin.** Its law is `p(w) ~ w^-2` on `[a, a e^t]`, with `a` the bin's lower
+edge and `t` such that the mean is the bin's exact conditional mean, capped at
+180 degrees. The sampler draws it from the same uniform (its position inside the bin),
+so the one-uniform contract and the exact first-moment anchor hold for every blend.
+Beyond the `1 - 1/512` quantile the law is the single-scattering tail smeared by a far
+narrower core, so the form is exact in that limit. Each grid row carries `t` after its
+512 entries; legacy nodes carry 0, for which the sampler's arithmetic is unchanged.
+
+**Step-length invariance.** 200 MeV, 3 cm of water at constant energy, random hinge,
+30 cm drift; lateral variance inside |x| < 1.5 / 2 / 3 cm at the scoring plane (cm²),
+and the median and 99th percentile of the final `theta^2`; 1e5 histories per row, the
+truth from explicit single scattering, 4 x 1e5 histories:
+
+| Step | 1.5 cm | 2 cm | 3 cm | median theta² | p99 theta² |
+|---|---|---|---|---|---|
+| single scattering | 0.2808 ± 0.0006 | 0.3116 ± 0.0011 | 0.3385 ± 0.0007 | 4.05e-4 | 5.92e-3 |
+| 3 cm | 0.2800 | 0.3092 | 0.3356 | 4.04e-4 | 5.77e-3 |
+| 0.5 cm | 0.2791 | 0.3098 | 0.3383 | 4.04e-4 | 6.07e-3 |
+| 0.25 cm | 0.2795 | 0.3102 | 0.3352 | 4.05e-4 | 6.13e-3 |
+| 0.125 cm | 0.2798 | 0.3111 | 0.3368 | 4.03e-4 | 6.25e-3 |
+| 0.0625 cm | 0.2816 | 0.3126 | 0.3379 | 4.06e-4 | 6.08e-3 |
+| 0.03 cm | 0.2814 | 0.3124 | 0.3397 | 4.02e-4 | 6.17e-3 |
+| 0.01 cm | 0.2805 | 0.3122 | 0.3416 | 4.03e-4 | 6.42e-3 |
+| before, 0.25 cm | 0.1951 | 0.2040 | 0.2260 | 2.70e-4 | 2.50e-2 |
+| before, 0.125 cm | 0.0188 | 0.0310 | 0.0813 | 1.26e-5 | 2.07e-2 |
+
+The windowed variances carry about ± 0.0012 to 0.0020 each. What remains is in the
+99th percentile, 3 to 8 % high below 0.1 cm: the next-widest bins are still atoms.
+Pinned in `tests/unit/test_gs_step_invariance.py` (3 / 0.125 / 0.03 cm against each
+other) and `tests/validation/test_gs_vhee_step_invariance.py` (3 to 0.03 cm against
+single scattering).
+
+**Clinical results do not move.** Of the 9882 nodes of the version-1 grid on this
+machine (`eta` 2.8e-10 to 9.1e-4, the full `theta^2` range), the 8449 the criterion
+leaves to the legacy construction are bit-identical in version 2, with widest-bin
+parameter 0; the other 1433 are the VHEE columns `eta` < 2.46e-8. 12 MeV electrons and
+6 MV photons through a water / bone / lung slab (analytic data) give byte-identical
+dose before and after, on the reference engine, Warp CPU and Warp CUDA.
+
+**Cost on the default path (CUDA): none resolved.** The sampler's widest-bin branch and
+the 513-entry rows are on every GS substep, clinical included. Identical clinical data
+(64^3 voxels of 2.5 mm, water / bone / lung, analytic source), 6 MV photons (4e7
+histories) and 12 MeV electrons (1e7), 0.35 to 0.37 s per run; each process warms up and
+times fifteen runs, the variants interleaved with the order rotated, eight rounds; the
+figure is the median over rounds of each round's ratio to the pre-change code:
+
+| Variant | 12 MeV electrons | 6 MV photons |
+|---|---|---|
+| this change (branch, 513 entries), set 1 / set 2 | 0.9997 / 0.9971 | 0.9991 / 1.0000 |
+| without the branch, 513 entries (set 1) | 0.9985 | 1.0003 |
+| this change, rows padded to 544 on upload (set 1 / set 2) | 0.9921 / 0.9974 | 0.9925 / 0.9967 |
+
+Per-round ratios scatter by 0.3 to 0.5 % (up to 3 % in single rounds). A first
+measurement, four rounds of seven runs with two variants, read 1.014 for the electrons
+and 1.007 for the photons; it did not reproduce in either longer set, and the branch and
+the stride show no effect above about 0.5 %. Padding the rows was therefore not adopted.
+
+**Reference against Warp.** The device grid sampler against the host one on a VHEE
+window, every node planar, 2e5 draws, chi-squared over bins with six edges in the
+widest 1 %: passes on CPU and CUDA (an atom instead of the tail law gives chi-squared
+430 on nine bins). In transport, 200 MeV pencil, water and lung at 2.5 mm, 3000
+histories a side: consistent below the first centimetre. **The first centimetre is not,
+and that is not the GS tables:** Warp deposits 0.45 and 0.74 of the reference in the
+first two 2.5 mm layers at 200 MeV (0.87 of the first at 40 MeV, 0.95 at 15 MeV), with
+the Gaussian hinge as with GS, under every physics model, and at 8ee365e before this
+change; the missing energy is booked as escaped. The reference's entrance dose is the
+restricted collision loss (29.7 MeV/g per primary in the 2.5 mm voxel against about 30).
+Pinned as a strict xfail in `tests/validation/test_gs_vhee_cross_backend.py`; not
+investigated further here. (Resolved the same day: the flattened inverse-range table, not the
+loop; see "Entrance layers of an electron beam on Warp, 2026-12-07".)
+
+**Validation gates.** The GS validation tests pass (eta ladder, thorax cross-backend,
+binning fidelity, the `Lambda` 500 composition check) and so do 28 of the 30 Fano gates.
+Lung density, 2 cm gap, photon-free, five seeds: −0.54 ± 0.03 / +0.00 ± 0.03 % at
+50 MeV and −0.74 ± 0.05 / −0.25 ± 0.03 % at 200 MeV (fractions 0.20 / 0.02), against
+−0.55 / −0.00 and −0.73 / −0.19 % before: unchanged, as expected for a law keyed on the
+mass path. The two that fail are not this change:
+
+- `test_fano_magnetic[0.5-2cm-air]`: the field moves the ratio by −1.53 % against a 1 %
+  gate. The run is bit-identical at 8ee365e (0.99853 field-free, 0.98329 at 1.5 T, every
+  digit), clinical nodes being unchanged; it is the marginal case AGENTS.md section 8
+  records, at a seed realization beyond the range measured there.
+- `test_fano_vhee[200-air]` full physics: the mean, 0.98655, is inside its 2 % gate, but
+  the seed spread gives 0.00124 against the 0.001 statistics guard (8ee365e on the same
+  seeds: 0.9876 ± 0.0006). The second documented seed set (1000003 on) gives
+  0.98650 ± 0.00050 after and 0.98702 ± 0.00066 before (four controls; see the next
+  item), so the mean moved by −0.05 ± 0.08 % and the guard failure is the realization.
+  Maintainer decision: that case and its control now run ten seeds of the same scheme
+  (`N_SEEDS_FULL_200_AIR`): 0.98709 ± 0.00066 over a control of 1.00058 ± 0.00027,
+  passing, in 165 s; none of the ten seeds meets the hang below.
+
+**`test_vhee_pencil_through_air_is_fermi_eyges[gs]` fails after this change, and its
+expectation is what is wrong (2026-12-08, reported to the maintainer; the test is
+unchanged).** It compares the unwindowed lateral `<x^2>` of a 100 MeV pencil after 100 cm
+of air with Fermi-Eyges, `T L^3 / 6`, at z = (mean − FE) / (std(x²)/sqrt(2N)). Under GS
+it reads 0.798 FE (z = −5.72); at 8ee365e it read 1.019 FE. An independent oracle,
+explicit screened-Rutherford single scattering in the same geometry (constant energy,
+the unrestricted scattering power of the test, about 1000 scatters per history, the
+test's 40 x 40 cm face and 60 x 60 cm box), gives 0.78 to 0.83 FE unwindowed: two
+independent sets of 2e5 and 4e5 histories read 0.777 and 0.831, 3.6 of their own batch
+standard errors apart, because `x^2` is tail-dominated up to the face's edge. Even
+without the face the exact answer is not FE: Lewis's moments with the closed-form
+`G_2` give 0.9475 FE, since `<sin^2 theta>` falls short of `2 <1 − cos theta>` by the
+tail's `<(1 − cos)^2>` (`G_2 / 3G_1` = 0.948 at this screening). Fermi-Eyges is the
+Gaussian hinge's own law, which is why `[gaussian]` passes (1.0004 FE).
+
+Inside |x| < 2 sqrt(FE) the comparison is clean: the GS tables composed at 5, 1 and
+0.25 cm steps give 0.4502 / 0.4506 / 0.4505 ± 0.0010 FE against the oracle's
+0.4490 ± 0.0007; the reference loop with its Moller split and energy loss gives 0.443 to
+0.450 (substep cap 5, 1 and 0.25 cm, no trend); at 8ee365e the same window (|x| < 2 cm)
+read 36 % above the oracle, the composition nodes' widened core (`Lambda` about 50 per
+5 cm of air). At 200 MeV and at 30 cm of air the GS unwindowed values (0.764, 0.843 FE)
+also sit with the oracle (0.788 ± 0.026, 0.916 ± 0.099). So the GS law is right and the
+test's expectation is not, for an exact angular law; and its z is not calibrated for a
+tail-dominated `x^2` (the naive standard error 0.0088 against 0.0094 by bootstrap over
+particles, and independent samples disagree by more than either). A sound gate would
+compare a windowed `<x^2>` with single-scattering composition run in the test (about
+30 s for 1e5 histories), or an unwindowed one with Lewis's `G_2` and a face large enough
+to hold the tail.
+
+**The maintainer chose the windowed comparison (2026-12-08).** The `[gaussian]` case
+keeps Fermi-Eyges as `test_vhee_pencil_through_air_is_fermi_eyges`; under GS the test is
+now `test_vhee_pencil_through_air_matches_single_scattering`: the lateral second moment
+inside |x| < 2 sigma_FE per plane (1.0 cm, 97.9 % of the coordinates) against
+screened-Rutherford single scattering through the same box onto the same face, 1e5
+histories run in the test, from the transport's own source (its `elastic_screening`, and
+the rate from its unrestricted `scattering_power`). Each arm's error is the ratio
+estimator's over particles, which keeps the correlation of a particle's `x` and `y`.
+Seed scan, 20 seeds per arm: the quoted errors are 0.94 (transport) and 0.81 (oracle) of
+the seed spreads; over the 400 pairs z has standard deviation 0.90 and never passes 4
+(5.8 % pass 3). Its mean is −1.52: the transport's core is 1.24 ± 0.17 % below single
+scattering, so about 0.6 % of runs would cross 4; at the shipped seeds z = −2.44. That
+offset is the transport's Class II partition, not the GS tables: composed alone, the
+tables read +0.1 % against the oracle at the unrestricted strength and −3.6 % at the
+ECUT-restricted strength without hard collisions (the restricted power is 0.957 of the
+unrestricted in air at 100 MeV), and the explicit Moller deflections, rarer and wider
+than a screened-Rutherford share of the same moment, return two thirds of that to the
+core. Power: the tables of 8ee365e read z = +27, and a law whose widest bin carries a
+quarter more of the first moment (the row renormalized) z = −14. No Warp variant of the
+test exists; Z_BOUND stays 4.
+
+**A pre-existing hang under GS at VHEE.** The full-physics control (water, no gap) of the
+200 MeV Fano fixture never finishes at seed 1000003 with 2e7 histories in 10 batches on
+CUDA (killed after 7.5 h; reproduced with a 300 s limit), at 8ee365e as with this change.
+It completes with the Gaussian hinge, at 1e7 and 1.59e7 histories, and at every other
+seed of both sets; with 1.625e7 it hangs. Not isolated further and not fixed here; any
+long VHEE GPU run should carry a time limit until it is. (Resolved the same day: a Warp
+random stream of period eight, not GS; see the next section.)
+
+**Open, for the maintainer.**
+
+- *The legacy composition nodes at clinical screening lose the tail too.* Their raw
+  first moment is 0.69 to 1.12 of exact, varying node by node with the build seed
+  (`eta` 4.5e-7 to 2.9e-8, `Lambda` 1 to 299), so the normalized core is too wide or
+  too narrow by as much: the median scaled deflection reads 0.154 / 0.350 / 0.340
+  against 0.172 / 0.318 / 0.380 by explicit composition at 6 MeV and `Lambda` 10 / 100 /
+  299, and 0.341 against 0.272 at 20 MeV and `Lambda` 100. The planar construction
+  matches explicit composition there too (within 1 % at 6 and 20 MeV; at 1 MeV and
+  `Lambda` 299, `<theta^2>` 0.12, within 0.6 % in the median). Replacing those nodes
+  would move clinical electron and photon doses and needs the clinical gates; it was
+  not done.
+- *The atom in the widest bin of every legacy node:* `1 - <P_2>` +5 % and `1 - <P_10>`
+  +20 % at clinical screening too. Giving legacy nodes a tail parameter would move
+  clinical results as well.
+- The Warp entrance deficit above (resolved: "Entrance layers of an electron beam on
+  Warp, 2026-12-07").
+- The hang above (resolved; next section).
+- *Building the clinical composition nodes in the planar form* (`eta` < 1e-6) removes the
+  residual step-fraction dependence of the 200 MeV slab field below 0.02 (see the repeat
+  in the previous section); it was an experiment, not shipped.
+
+## A Warp stream of period eight: the VHEE hang, 2026-12-07
+
+**The hang was a random stream, not multiple scattering.** The 200 MeV full-physics
+Fano control at seed 1000003 (2e7 histories, CUDA) never finished because one primary
+drew its uniforms from a stream that repeats every eight draws, and its first Moller
+rejection loop met only rejected pairs.
+
+**Narrowed deterministically.** A history's transport stream is
+`init_slot(seed, history)` and its host-sampled position comes from a PCG64 stream
+advanced to the history, so any sub-range of histories reruns exactly by shifting the
+engine's history offset (scratch driver, not shipped). Chunk by chunk the run stopped in
+the chunk from 15333338; in chunks of 2000 in [15950000, 15952000); in chunks of one at
+history 15951234, which hangs alone (90 s limit) while its neighbour runs in 6 s.
+
+**A kernel that never returns, not a host loop.** An iteration cap on the photon and
+electron kernels' step loops never fired; a cap on each rejection sampler did:
+`sample_moller_delta_energy` at 41.642 MeV (ECUT 0.2 MeV) rejected 1e7 rounds, and,
+let through, the next Moller events at 37.4, 32.6, 27.0 and 20.1 MeV did the same, each
+with the slot at 3043653478 and the same four uniforms. The GPU ran the one lane for
+ever (99 % utilization), and the host thread at 100 % was the CUDA driver's spin-wait
+in the drain's status readback. Warp CPU does the same: the stream is integer
+arithmetic, and the trajectory agrees to float rounding (41.6402 against 41.6420 MeV at
+the same substep).
+
+**The particle.** The primary itself: a 200 MeV electron born at (98.50, 174.54,
+3.70) cm with direction (-0.4389, -0.5106, 0.7394) and slot
+`rand_init(1000003, 15951234)` = 3015203597. Its first Moller event came at substep
+201, at (97.60, 103.34, 52.89) cm in water voxel (8, 8, 105), on a 1.907 cm substep
+at 41.642 MeV, with nothing degenerate in position, direction, step or energy.
+
+**Cause.** `wp.randf` computes `rand_pcg(state)` — one step of the 32-bit LCG followed
+by the RXS-M-XS output permutation (Jarzynski and Olano, JCGT 9(3), 2020) — and stores
+that *output* as the next state. The stream is therefore the orbit of the seed under a
+fixed permutation of the 2^32 states, and a permutation's orbits can be short.
+Enumerated over all 2^32 states on the GPU: the cycles up to length 256 have 4, 8, 10,
+13, 19, 21, 32, 73, 148 and 206 states (534 in all). 3015203597 is on the 8-cycle,
+whose uniforms are 0.5075, 0.6686, 0.1749, 0.8340, 0.5728, 0.9337, 0.7020, 0.7087.
+The Moller sampler takes two per round and accepts when the second, times its bound
+(2.25 here), is below the acceptance (about 1); in the phase the particle reached, the
+second members are 0.6686, 0.8340, 0.9337 and 0.7087, so no round can accept. The
+other phase would have accepted at 0.1749. Everything before that event had drawn
+from the same eight values too. The earlier observations follow: 1.59e7 histories
+never reach history 15951234; the Gaussian hinge, a gap of air density and another
+seed each change how many draws come before the first Moller event, or which history
+sits on a short cycle; the GS change of the same day had nothing to do with it. A
+state lies on a cycle of length at most 256 with probability 534 / 2^32 = 1.2e-7, per
+stream: per primary and per spawned secondary. Most such particles only transport
+with a periodic stream (wrong, but finite and rare); a hang needs a phase in which a
+sampler rejects every round.
+
+**Fix: the shim draws PCG32.** `pyradmc/rng/warp_shim.py` keeps the LCG state in the
+slot and returns the top 24 bits of its permutation (O'Neill, HMC-CS-2014-0905, 2014).
+The LCG (odd increment, multiplier 1 mod 4) is one cycle through all 2^32 states, so
+every seed has the full period; the arithmetic per draw is that of `wp.randf`, and the
+first draw from a seed is `wp.randf`'s. Seeding (`wp.rand_init`) and
+`keyed_uniform` (one draw from a fresh state) are unchanged; `spawn_stream` seeds a
+child from the parent's next two words, as before. Pinned in
+`tests/unit/test_warp_rng.py`: the device stream equals a host emulation bit for bit on
+CPU and CUDA, from the trapped history among others; streams seeded on the 4- and
+8-cycles give 4096 distinct draws in 4096; and the Moller sampler returns from the
+recorded slot and energy. The reproducer now finishes in 30 s, gap over walls 0.99911
+(walls 0.99958), within the control's seed spread (1.00058 +- 0.00027 over ten seeds).
+The reference backend draws from NumPy's PCG64, a generator per history with period
+2^128, and has no such orbit; the same particle state is an ordinary Moller event
+there.
+
+**What moved.** Every Warp result, CPU and CUDA, by a realization: from the second draw
+of every particle on, the streams differ. The reference is untouched. Measured on
+CUDA, sixteen seeds per version, deposited over emitted energy (after - before, in %
+of before): 6 MV (Ali-Rogers `varian-6mv`, 10 x 10 cm, 4e6 histories) in water
+-0.0001 +- 0.0167 and in a water / cortical bone / lung slab +0.0034 +- 0.0156; 12 MeV
+electrons (10 x 10 cm, 4e6) in water -0.0012 +- 0.0015 and in the slab -0.0015 +-
+0.0014; 200 MeV electrons (6 x 6 cm, 2e5) in water +0.0015 +- 0.0203. Dose maps of
+one seed per version agree by the batched chi-squared over voxels above 10 % of the
+maximum (p = 0.99, 0.95, 0.99, 0.99, 1.00). Repeat runs of either version are
+bit-identical. Run time on CUDA, after over before, medians of four interleaved
+rounds of one process per version each (12 MeV 4e7, 6 MV 1e8, 200 MeV 2e6, runs of
+0.6 to 1.1 s): 0.993, 0.998 and 0.999, with rounds spread by 1 to 4 % because the test
+suite shared the GPU; no cost is resolved, as the per-draw arithmetic is unchanged.
+
+**The tests that failed on the new realization (maintainer decision, 2026-12-08: keep
+the fix; answer with statistics, tolerances back to the maintainer).** Every Warp test
+draws a different realization at its fixed seed, and four failed on it (CPU and CUDA
+alike where both run: the two targets share the integer stream), with the 50 MeV
+air-density Fano guard. Each was scanned over seeds `SEED + 104729 k`, both arms moving
+together, to measure its false-alarm rate:
+
+- *Electron return effect, lateral pin* (`test_electron_return_effect_on_warp`): the
+  ratio's expectation is 1.189 on both paths (1e7 histories), 0.039 above the 1.15 pin;
+  its seed spread was 0.048 at 1e5 histories, one realization in five failing before
+  the fix and after. **Now 1.6e6 histories:** spread 0.0137 over 200 seeds at 1.4e6,
+  so the pin sits 3.0 sd below the expectation, about one realization in 800 (100
+  seeds at 1.6e6: none below 1.160). The four parameters take 19.6 s, about 15 s more.
+- *50 MeV air-density full physics, Fano* (`test_fano_vhee.py`): twenty seeds give a
+  per-seed spread of 0.00141 (gap over control) and 0.00092 (control); the 0.001 guard
+  trips on 8.7 % of five-seed realizations and on none of 200000 simulated ten-seed
+  ones. **Now ten seeds, as the 200 MeV case already had** (`N_SEEDS_FULL_AIR`): ten
+  more 2e7-history runs in the validation tier.
+- *Air-gap bath electrons* (`test_matches_the_reference[bath-electrons]`): **not
+  changed; statistics do not make it honest.** Failures at alpha 0.01 were 3 of 50
+  seeds at the shipped 1600 / 16000 histories, 2 of 50 at twice and 4 of 100 at four
+  times both arms (about 25 s more per run of the two devices), the bulk of the p-values
+  uniform (KS p 0.94 at four times) but with p = 1e-5 twice in 100. The outliers are
+  single voxels on the faces of the 4 cm grid, next to the transported bath, where the
+  reference's eight-batch sigma is a few times below the deviation, of either sign.
+  Raising the histories does not shrink the rate; the oracle's treatment of those
+  voxels (more replicates, or the grid-face voxels) is the maintainer's call.
+  *Repeated after the entrance-table fix (merged 2026-12-08): unchanged, so not that
+  defect.* 6 of 100 seeds fail at the shipped statistics (12 below 0.05, KS p 0.36) and
+  4 of 100 at four times (8 below 0.05, KS p 0.70), with the same extreme seeds at the
+  same p (1.3e-5, 1.4e-5). What remains, pooled over 30 seeds at four times: no bias
+  (Warp over reference 0.9989 on the 56 face voxels, 1.0039 on the 8 interior ones;
+  mean z +0.03 and +0.12), and the batch sigmas match the seed scatter on the median
+  (ratio 0.99 reference, 1.01 Warp; at most 1.36). The excess is in the tails: 8 of
+  1680 face voxel-samples beyond |z| = 4 against about 2 expected from the eight-batch
+  t law, of both signs, from reference realizations scattering beyond their own batch
+  sigma (Warp's values in those voxels repeat across seeds to 1 %). Two face voxels sit
+  at pooled z +3.4 and +3.3 (Warp 4.5 and 4.0 % high), two at -2.8 and -2.7, which over
+  64 voxels is not significant.
+  *More batches, tried 2026-12-08 (maintainer decision), not shipped: they do not make it
+  honest.* Joint scans of 100 seeds, alpha 0.01: 32 batches at the shipped histories
+  fail 4 of 100 (95 % interval 1.1 to 9.9 %; 13 below 0.05, KS p 0.25), 32 batches at
+  four times the histories 8 of 100 (3.5 to 15 %; KS p 0.24), against 4 of 100 at eight
+  batches and four times. The extreme realizations are the same at every batch count
+  (seeds 22878936, 25916077, 26963367 fail at 8 and 32 batches alike): a reference
+  low in a sparse voxel by up to 30 % with a correspondingly low sample sigma (at
+  25916077, voxel (2, 1, 1): 0.160 +- 0.011 against Warp 0.227 +- 0.005), the skewed
+  per-history deposits that no batch count corrects. And the failure rate grows with
+  power because there is a small real difference: pooled over 30 seeds at four times,
+  with the seed scatter alone as the error, the 64 voxels give a sum of t^2 of 106
+  against a null mean of 69 (p 0.006), 90 of it from the 56 grid-face voxels, the
+  largest Warp over reference +4.5 and -3 %. The test stays as it is; aggregating the
+  face voxels, or the face difference itself, is open.
+  *Maintainer decision 2026-12-08:* the `bath-electrons` case is a strict xfail (CPU
+  and CUDA; its fixed seed fails on both, p 7.5e-4) whose reason states the face
+  difference and the skewed reference realizations; the face difference is open and
+  under investigation (AGENTS.md section 8).
+  *Investigated 2026-12-08: there is no face difference.* At 2.4e7 reference
+  histories the face groups agree within 0.1 %, and the failures are the test
+  statistic's ("The bath's grid faces, Warp against the reference", below).
+  *2026-12-09:* the xfail is replaced by a calibrated block comparison with
+  pre-declared retries ("Calibrated retries, and the bath compared by blocks").
+- *Exterior air at 1.5 T* (`test_warp_matches_the_reference_through_the_path[1.5T]`):
+  **not changed; more statistics expose a real difference.** At the shipped six
+  replicates of 1500 histories the p-values are far from uniform on both trees (median
+  0.13, KS p 1e-5 before and 4e-10 after; on 30 shared seeds, 1 and 4 failures at 0.01,
+  paired Wilcoxon p 0.34, so not the stream). At twelve replicates of 3000 every seed
+  fails, before the fix (6 of 6, p 1e-6 to 1e-13) as after (20 of 20, median p 7e-12):
+  Warp deposits 2.9 % less than the reference in the exterior-air blocks (183 blocks,
+  mean z -0.91), down to 0.63 to 0.80 of it in blocks on the grid's outer faces, while
+  the water body agrees (24 blocks, 1.013, mean z +0.25). A pre-existing Warp/reference
+  difference at the grid boundary, plausibly the entrance deficit of AGENTS.md section 8
+  (energy booked as escaped at the outer faces); the shipped statistics pass it most of
+  the time. Not a statistics question.
+  *Repeated after the entrance-table fix (merged 2026-12-08): the difference was that
+  defect.* At twelve replicates of 3000, 2 of 20 seeds fail at 0.01 (p 0.003, 0.008; 3
+  below 0.05, median p 0.38, KS p 0.34) against 20 of 20 before; at the fixed seed the
+  exterior-air blocks read 0.9856 of the reference with mean z -0.06 (was -0.91), the
+  worst blocks at |z| 3.1 or less and of both signs, and the body 1.012 (mean z +0.25,
+  as before). At the shipped six replicates of 1500: 2 of 50 fail (KS p 0.01, but skewed high: median p 0.69), one
+  of them the fixed seed at p = 2e-6. That realization is noise, not shift: z of both
+  signs in sparse air blocks and partial-body blocks (largest +8.4 and -5.6), mean z
+  +0.03 over the air blocks, sum of z^2 2.2 per block where the six-replicate law gives
+  about 1.3; it is the reference realization at that seed (the next-lowest seed,
+  22460020, was also low before both fixes).
+  *More replicates, tried 2026-12-08 (maintainer decision), not shipped: within the
+  time budget they do not reach 1 %.* Joint scans of 100 seeds at 1.5 T, alpha 0.01:
+  24 replicates of 375 histories (the same total) fail 4 of 100 (1.1 to 9.9 %, KS p
+  0.04), 48 of 188 7 of 100 (2.9 to 13.9 %), 24 of 560 3 of 100 (0.6 to 8.5 %, KS p
+  0.03); the shipped 6 of 1500 gave 2 of 50 (KS p 0.01). Together about 3 % (10 of
+  300 in the 24-replicate designs, 1.6 to 6.0 %), with the bulk of the p-values skewed
+  high (medians 0.55 to 0.63) and the excess in the tail. Only 24 of 750 (twice the
+  histories) looks calibrated: 3 of 100 (0.6 to 8.5 %), KS p 0.80, 5 below 0.05; at
+  0.35 T it gives 2 of 100 (KS p 0.40, against 1 of 100 and KS p 0.006 at 6 of 1500).
+  It costs 48 s more on the 1.5 T CPU parameter (94.9 s against 46.8 s; the reference
+  arm runs there) and 14 s on the 0.35 T one, beyond the 30 s allowance, so it waits
+  for the maintainer. The fixed seed passes in every new design (p 0.12 to 0.56).
+  *Maintainer decision 2026-12-08: 24 of 750 is shipped* for both field strengths, CPU
+  and CUDA, alpha and seeds unchanged. Measured afterwards on a quieter machine, the
+  comparison's CPU parameters take 64.7 s (1.5 T) and 19.4 s (0.35 T), the CUDA ones
+  about 1 s each; the module runs in 121 s.
+- *Arc generator, one grazing ray on CUDA* (`test_arc_generator_is_the_per_angle_generators[0-cuda:0]`):
+  one ray of 4500 lies within 1e-8 rad of an attenuator face plane (tilting its
+  direction by 1e-8 gives chords up to 0.0065 cm, by 1e-7 up to 0.039 cm); the float32
+  device chord, 0.026 cm, exceeds the absolute chord tolerance where the host's is 0.
+  Warp CPU passes. **Changed, maintainer approval 2026-12-08:** each attenuator's bound
+  (`RTOL L + ATOL`) is widened by the host chord's own spread under a tilt of the
+  float32 ray by four ulps along each axis (`_chord_spread` in
+  `tests/physics/test_warp_segment_generators.py`, shared by the four callers). The
+  float32 ray fixes a chord only to the offset at the attenuator over the sine of the
+  grazing angle: about 1e-7 cm for the bulk (median spread 1e-7 to 4e-7 cm), the chord
+  itself for a ray in a face plane (0 to 3 rays in 4000 to 4500 widened by more than
+  `ATOL`, the trapped one by 0.027 cm). The bulk median check (1e-5) is unchanged. Test
+  time, three segment modules, medians of three interleaved runs: CPU 2.22 to 2.35 s,
+  CUDA 2.41 to 2.49 s, about 0.2 s in all.
+
+**No guard added.** A per-particle iteration cap could not have caught this one: the
+loop that spun was a rejection sampler in `pyradmc/physics/`, and a cap there truncates
+the sampled distribution in a shared pure function, on the reference too. The step
+loops' own termination needs no cap once every stream has the full period. Not
+implemented; a maintainer decision if a belt-and-braces diagnostic is wanted.
+
+## Entrance layers of an electron beam on Warp, 2026-12-07
+
+A bug fix, no default changed. The "entrance deficit" recorded with the GS fix above
+(Warp at 0.45 and 0.74 of the reference in the first two 2.5 mm water layers of a
+200 MeV pencil) was in the flattened tables, not in the transport loop. Everything
+here was measured on Warp CPU; no CUDA run was made (another measurement had the GPU).
+
+**Cause.** Warp takes a substep's continuous loss as `E(R(e)) - E(R(e) - rho s)`, both
+ends through `energy_of_restricted_range` (AGENTS.md section 8). That inverse table has
+one log-range grid for all materials, topped by the *longest* material's range at the
+table's `e_max`. Every other material's own top range `R_m(e_max)` falls inside a bin
+`[r_j, r_j+1]` (0.67 % wide in range at 2048 nodes over six decades), and
+`build_cross_section_tables` stored the host query's clamp, `e_max`, at every node
+above it. A primary of a monoenergetic beam starts at `e_max`, so its first lookups
+interpolate between `E(r_j)` and that clamped node: the slope over the reachable part
+`[r_j, R_m]` was the fraction `(ln R_m - ln r_j) / (ln r_j+1 - ln r_j)` of the true one,
+and so was the loss, until the range left the bin. The fraction depends on where `R_m`
+falls, i.e. on the energy and on the material set; with the analytic source's five
+materials, at a 1e-3 g/cm^2 substep from the top: water 0.66 / 0.14 / 0.64 / 0.23 at
+6 / 15 / 40 / 200 MeV, air 0.10 / 0.56 / 0.19 / 0.34, cortical bone (the longest at
+those energies) 0.997. The positron table (`build_positron_tables`) was built the same
+way. The reference loop calls the host's `energy_after_mass_path` and never reads these
+tables, which is why only Warp showed it, and why it did not depend on the angular law
+or the physics models. Nothing in the kernel was wrong.
+
+**Oracle, independent of both loops.** The primary's restricted collision loss across
+a layer, `S_res(E0) rho dz`, is a lower bound on the energy in that layer (deltas
+deposited there, sub-PCUT bremsstrahlung, backscatter and obliquity only add to it).
+On the kernel's own arithmetic (host replay of the two lookups), the loss of the first
+2.5 mm of water from 200 MeV was 0.1815 MeV against `S_res rho dz` = 0.4242 MeV (0.43),
+from 15 MeV 0.4073 against 0.4196 (0.97); after the fix 0.4239 (0.999) and 0.4195
+(1.000). In transport, the validation test's grid (tabulated EPICS data, 200 MeV, GS,
+3000 histories a side, Warp on CPU), central entrance voxel in MeV/g per primary, against
+the primary-only bound `S_res / dz^2` = 27.15:
+
+| | layer 1 | layer 2 |
+|---|---|---|
+| reference (before = after, bit for bit) | 29.1 | 29.8 |
+| Warp before | 12.8 (0.44 of ref) | 21.7 (0.73) |
+| Warp after | 29.0 (0.996) | 29.7 (0.997) |
+
+Warp before sat at 0.47 of a lower bound it cannot physically go below; the reference
+sits 7 % above it, the secondaries' share. The strict xfail in
+`tests/validation/test_gs_vhee_cross_backend.py` passes on this CPU replay (chi-squared
+6707 on 2 voxels before), and the comparison below the first centimetre passes before
+and after. The reference was right; it was not changed.
+
+**Fix.** `pyradmc.data.tables._continue_above_own_top`, called for every electron and
+positron row: the nodes above a material's own top range continue the straight line
+(in `ln r`) through `(r_j, E(r_j))` and `(R_m, e_max)`. Inside `[r_j, R_m]` the lookup is
+then the chord between two exact host values, like every other bin; the extended nodes
+are never read by a particle at or below `e_max`, and a float32 rounding past `R_m`
+reads the same line. No value at or below `R_m` changes, no `Tables` field is added and
+no kernel changes, so every lookup outside the top bin is bit for bit what it was.
+After it, a substep from the top loses the host loss within 0.4 % in every material at
+6, 15, 40 and 200 MeV (the ordinary chord error of a bin), and the rows stay monotone.
+
+**What moved (Warp CPU, seed-paired, analytic data unless stated).** Only particles
+whose range is in a material's top bin, i.e. within roughly 0.7 % of the table top in
+range, read a changed value; after the first such substep the random streams diverge,
+so seed-paired runs differ voxel by voxel at the noise level everywhere downstream,
+and the systematic part is what is quoted.
+
+- Bit-identical: 6 MV photons (Ali-Rogers Varian spectrum, water and a water / lung /
+  bone slab), 6 MeV monoenergetic photons, a photon `run_dij` (6 MeV beamlet grid),
+  12 MeV positrons under `"bhabha-in-flight"` (their tables top out 0.77 MeV above the
+  source), the analytic air gap (`run` and `run_dij`, 15 MeV after 100 cm of air: the
+  primaries reach the water below its top bin), and the reference engine. Photons
+  reach the top bin only through a photoelectron of a photon at the spectrum's top.
+- Electron beams, water: the first 2.5 mm from 6 MeV gains 2.1 % of the primary's
+  restricted loss (table replay: 0.4058 to 0.4144 MeV), the first 1 cm from 12 MeV
+  0.12 %; measured in 1 cm voxels at 12 MeV, the first layer +0.18 % (source inside the
+  grid), +0.09 % (from vacuum), +0.18 % (slab), deeper layers unchanged within noise,
+  total deposited +0.007 / -0.001 / +0.023 %. Electron `run_dij` (12 MeV spots, from
+  vacuum and inside): largest voxel change 0.23 / 0.28 % of the column maximum, column
+  sums -0.002 / -0.003 %. A source with an energy spread moves only for its primaries in
+  the top 0.7 %.
+- Air: at 15 MeV a primary lost 0.56 of its restricted loss over the first 0.055 g/cm^2
+  (45 cm of air at 1.205e-3 g/cm^3): 0.026 MeV of the 0.212 MeV a 100 cm air path
+  takes. With an `AirGap` under `air_gap="transport"` (15 MeV spot 100 cm upstream of
+  a 10 cm water cube, 1e5 histories), the escaped books (the air's share) gain
+  0.037 MeV per primary (the replay above predicts 0.026 for the primary's continuous
+  loss alone; the gap was not resolved, and the books' noise was not estimated), the
+  water holds 0.32 % less in total, and the distal fall-off moves upstream: -0.68 +- 0.25 %
+  and -0.31 +- 0.10 % of the maximum at 6.5 and 7.5 cm depth, the plateau unchanged
+  within 0.4 %. Air voxels inside a grid (a CT's couch-side air, an MR-linac's
+  extended air) behave the same way.
+
+Why the deficit decayed over two layers at 200 MeV and was confined to the first
+layer at 15 MeV: the top bin is 0.67 % of the range, about 0.8 g/cm^2 of water at
+200 MeV and 0.06 at 15 MeV, and the reachable part of it shorter still.
+
+Pinned by `tests/unit/test_range_tables.py` and `test_positron_tables.py` (a substep from
+the top against the host loss, every material, 6 to 200 MeV, 1 % against a measured 0.4 %
+chord error) and `tests/integration/test_entrance_dose_warp.py` (15 MeV, a 0.5 mm water
+column and a 10 cm air column on Warp CPU, against the restricted-loss bound and the
+reference: the water layer read 0.88 of the bound and z = -11.7, the air layers 0.58,
+before the fix). The GPU comparison (`test_entrance_layers_agree_at_200_mev`, no longer an
+xfail) was not run on CUDA here.
+
+## The bath's grid faces, Warp against the reference, 2026-12-08
+
+**No difference; the test statistic fails.** The `bath-electrons` comparison of
+`tests/integration/test_air_gap_transport.py` (broad 10 MeV electrons from 1 cm
+upstream in a 10 cm water `AirGap` under `air_gap="transport"`, through a 4 cm water
+grid, ranging out behind it) was suspected of a Warp-only face difference (Warp over
+reference up to +4.5 and -3 % in single face voxels, pooled over 30 seeds at 6400
+reference histories each; "A Warp stream of period eight", above). Nothing was
+changed in either backend.
+
+**Method.** Independent runs, the error taken from their scatter, never from a batch
+sigma: the reference in 50 000-history runs (30 processes), Warp in 4e6-history runs
+on CUDA, seeds `7000003 + 104729 k`. The beam and grid are symmetric under the eight
+reflections of the square, which gives twelve voxel classes (corner, edge and centre
+column, per layer); the face groups are the upstream layer (z0), the downstream layer
+(z3), the lateral ring of the two middle layers and the interior.
+
+**Warp over reference, by face group** (sums over the group; scatter errors in the
+last digits):
+
+| case | ref histories | upstream z0 | downstream z3 | lateral z1-2 | interior | grid |
+|---|---|---|---|---|---|---|
+| bath, three independent sets | 2.4e7 | 1.0000(1) | 1.0006(3) | 1.0000(2) | 0.9998(3) | 1.0000(1) |
+| grid in vacuum | 6e6 | 0.9998(1) | 0.9995(3) | 1.0000(3) | 0.9994(5) | 0.9997(1) |
+| grid in voxelized water | 6e6 | 0.9997(2) | 1.0012(7) | 0.9996(4) | 0.9994(5) | 0.9998(1) |
+| bath, 6 MeV | 3e6 | 0.9996(3) | 1.013(14) | 0.9993(9) | 1.0006(10) | 0.9997(2) |
+| bath, 20 MeV | 3e6 | 0.9996(2) | 0.9997(3) | 0.9998(5) | 0.9995(7) | 0.9997(2) |
+| bath, substep fraction 0.05 | 1.5e6 | 0.9996(3) | 0.9999(13) | 0.9996(6) | 1.0005(9) | 0.9998(3) |
+| bath, `max_substep` 0.2 cm | 3e6 | 1.0001(3) | 0.9999(10) | 0.9995(4) | 1.0002(8) | 0.9999(2) |
+| bath, ECUT 0.5 MeV | 3e6 | 0.9998(2) | 1.0006(11) | 0.9998(4) | 0.9995(8) | 0.9998(2) |
+| bath, 2 MeV photons | 5.4e7 | 0.9998(7) | 1.0004(7) | 0.9993(7) | 0.9994(8) | 0.9997(4) |
+| bath, Warp CPU (2e7) | 6e6 | 0.9997(2) | 1.0015(8) | 0.9998(4) | 0.9994(6) | 0.9998(2) |
+
+The 6 MeV pencil beside the grid (`bath-beside`, whose dose all enters through the
+bath and the lateral face x = 4 cm), 2.9e7 reference histories against 1e9: the
+voxel layer on that face 1.0002 +- 0.0003, the grid 1.0002 +- 0.0003, escaped energy
+0.88840 against 0.88837; a first set's +0.17 +- 0.06 % (6e6 histories) did not
+repeat in the second (0.9998 +- 0.0004). One of the second set's 30 reference
+processes ended without output and is missing; nothing selects it by its result.
+
+Warp ran 2e8 histories per case (8e8 for the bath, 2.2e9 photons). Single voxels of
+the pooled bath agree within 0.4 % at 0.1 to 0.2 % resolution (the largest |t| 2.7
+of 64); the photons within 0.9 % at 0.2 to 0.4 %. The bath's own step-size effect
+against voxels (the 0.4 to 0.7 % of section "Air outside the grid") is the same on
+both: voxelized-to-bath class ratios agree between the backends within 0.05 %, e.g.
+centre column z3 1.0076 on both, edge column z0 0.9987 on both. The vacuum and
+voxelized cases, and the variants, share the source-sampling streams with the first
+bath set (same seeds, same first two uniforms per history), so they are not
+independent tests of each other; the three bath sets are.
+
+What the suspected difference was: the per-voxel sum of t^2 is not a calibrated
+statistic here. On the first two bath sets it reached 107.6 on 64 voxels, but the
+same sum over each voxel's deviation from its own symmetry orbit, on the reference
+alone, where no physics difference can exist, reached 100.7: neighbouring voxels
+are correlated (adjacent voxels rho 0.17 on average, up to 0.54 along the beam),
+which inflates the variance of the sum by 1.5. Over all three sets the sum is 83.4,
+and with the run covariance the two-sample Hotelling T^2 gives p 0.28 on the 64
+voxels and 0.044 on the twelve classes (largest: centre column z3, 1.0015 +-
+0.0006). A lateral contrast seen in the first two sets (corner over centre column
+1.0014 +- 0.0007) went away in the third (0.9997 +- 0.0007); pooled 1.0006 +-
+0.0005. (The flattened scattering-power and range tables reproduce the host
+functions in water within 1e-5.)
+
+**Why the test fails: its statistic, measured by resampling.** 24 000 reference
+batches of 200 histories and 24 000 Warp batches of 2000 (the test's batch sizes),
+drawn into trials of the test, with the oracle, mask and alpha unchanged. Their
+means agree (total 1.00004). Fraction of trials failing at alpha 0.01:
+
+| design | trials | fail at 0.01 | below 0.05 | KS p |
+|---|---|---|---|---|
+| shipped: 8 batches, 1600 / 16000 | 3000 | 3.6 % | 8.8 % | 1.5e-5 |
+| 8 batches, four times the histories | 750 | 2.9 % | 7.3 % | 0.01 |
+| 32 batches, four times the histories | 750 | 4.3 % | 11.2 % | 8e-4 |
+| Warp against Warp, 8 batches of 2000 | 1500 | 2.5 % | 6.9 % | 2e-16 |
+
+These match the seed scans above (3 to 6, 4 and 8 of 100), so the scans' failures are
+fully accounted for by the null. Two causes. The oracle's null variance assumes
+independent voxels (the Warp-against-Warp line, nearly Gaussian batches, still fails
+2.5 %). And the reference's sparse voxels are zero-inflated: at the worst seed,
+25916077, voxel (2, 1, 1) took nothing from 88 % of the 1600 histories (mean 0.160
+MeV, sd 0.54, largest 5.3), the source had put 157 primaries in its column against
+178 expected, and its batch means ran from 0.106 to 0.200; a 200-history batch mean
+has skewness 0.2 to 0.7, and over eight batches its mean and sigma correlate (0.15
+to 0.46), so a low realization comes with a low sigma. The per-history skewness is
+the same on both backends (0.97 of each other): nothing in the reference is wrong.
+The design also cannot see what it was suspected of: injected into the Warp arm, a
++4.5 % bias on one lateral face voxel is flagged in 2 % of trials, +2 % on the whole
+upstream face in 4 %, +1 % everywhere in 5 %, the false-alarm rate.
+
+**Proposed, not implemented (block aggregation is not approved):** compare blocks,
+not voxels, with the batch covariance. Eight blocks (four layers, each split into
+its outer ring and its inner 2 x 2), summed over their voxels, tested by a two-sample
+Hotelling T^2 on at least 32 batches per side; on the resampled data at four times
+the histories, with the reference's degrees of freedom in the F law (conservative),
+it fails 0.1 % at 0.01 and 2.8 % below 0.05 and detects +2 % on the upstream face in
+41 % of trials and +1 % everywhere in 17 %. An unequal-covariance F (the modified
+Nel and van der Merwe test of Krishnamoorthy and Yu, Stat. Probab. Lett. 66 (2004)
+161) would calibrate it; not tried. Since Warp costs nothing here, a one-sample
+variant against a high-statistics Warp mean is the other option. Summing the voxels
+into the twelve symmetry classes or 27 face groups under the shipped normal
+approximation does not help (4 % at 0.01). The maintainer chose the block design
+(next section), which replaced the xfail.
+
+## Calibrated retries, and the bath compared by blocks, 2026-12-09
+
+Two maintainer decisions of 2026-12-09.
+
+**A statistical test whose false-alarm rate is measured may retry, pre-declared.**
+The maintainer's proposal: rather than buying a lower false-alarm rate with more
+statistics per run, give a calibrated test a fixed number of attempts at seeds fixed in
+advance; it fails only if every attempt fails, so for independent attempts its rate is
+the measured per-run rate to the power of the attempts, aiming at about 1e-6.
+Implemented in `tests/conftest.py`: `RetryPlan` (seeds `SEED + 104729 k`, the stride of
+every seed scan in this record; the attempts from a measured per-run rate and a target,
+or a retry count), `run_calibrated` (a retry only after a failure; each retried failure a
+`StatisticalRetryWarning` naming the test, the seed and the statistic and p-value, shown
+in pytest's warnings summary despite `filterwarnings = error`; a final failure lists
+every attempt) and the decorator `calibrated_retry` (the test takes `attempt_seed`, is
+marked `calibrated_retry`, carries its plan). The rules, and why this is not seed
+shopping, are AGENTS.md 2.4. The cost is power: a detection probability `P` per run
+becomes `P ** attempts`. Pinned in `tests/unit/test_calibrated_retry.py` with a fake
+check of known failure probability: 20 000 plans of three attempts at 0.3 fail at
+`0.3 ** 3`, the seeds are the declared ones, a retry warns with seed and p-value, a
+first pass is one call, a final failure lists every attempt. Applied to one test only;
+a survey of the others is shelved (the maintainer looks at a test when it fails).
+
+**The bath's electron field is compared by blocks** (the design proposed in the
+previous section). `test_bath_electrons_match_the_reference_by_blocks` replaces the
+`bath-electrons` case of the voxel comparison and its strict xfail; the other three
+cases are unchanged. Each side is 64 independent runs of one batch (reference 200
+histories, Warp 2000; batch b of an attempt at seed s runs at s + 7919 b); each batch
+gives eight block sums (per layer, the inner 2 x 2 and the outer ring), compared by the
+two-sample Hotelling T^2 with the batch covariances and the Krishnamoorthy-Yu F law
+(`hotelling_unequal_covariance`, `assert_hotelling_consistent_batched`), alpha 0.01. On
+Gaussian batches with covariances unequal by a factor ten the oracle holds its nominal
+rate (pinned, 4000 trials).
+
+Calibration on this test, alpha 0.01:
+
+| measurement | trials | fail at 0.01 | fail at 0.05 | KS p |
+|---|---|---|---|---|
+| joint seed scan, `SEED + 104729 k`, k = 0 to 419, Warp CUDA | 420 | 4 (0.95 %, 0.26 to 2.4 %) | 8.6 % | 0.55 |
+| resampled measured batches (previous section's data) | 375 | 1.33 % | 6.9 % | 0.02 |
+| 32 batches a side, resampled, for comparison | 750 | 1.07 % | 5.7 % | 0.21 |
+
+Pooled at 64 batches, 9 of 795: a per-run rate of 1.13 %, nominal within its
+uncertainty (the voxel design: 3.6 %). The rate below 0.05 runs somewhat high (8.6 %
+and 6.9 %); the test runs at 0.01. Warp CPU on the scan's first 60 seeds gives the
+CUDA p-values within 0.008 (no failures on either). At the fixed seeds the first
+attempt passes on both targets (p 0.65); the other three attempt seeds give 0.26,
+0.58 and 0.46 on CUDA.
+
+Power per attempt, each bias put into the Warp arm of the 420 scan realizations:
++2 % on the upstream layer 96 %, +1 % everywhere 71 %, +4.5 % on one block 99 % (the
+z1 outer ring, the z0 inner block) but 15 % on the downstream outer ring, the noisiest
+block. Thirty-two batches of the same histories gave 55 %, 22 % and 66 % (resampled):
+the batch count, through the covariance estimate, matters as much as the histories.
+
+Retries: 1.13 % and a target of 1e-6 give four attempts, 1.6e-8 effective (three
+would give 1.4e-6); four still meet 1e-6 at a per-run rate of 3.2 %, above the scan's
+upper bound. With them the power is 87 % (+2 % upstream), 26 % (+1 % everywhere) and
+94 to 95 % (+4.5 % on a high-dose block). A uniform 1 % bias is therefore not something
+this test is there to catch; the voxelized-bath and validation comparisons see the
+field's scale.
+
+Cost: the reference arm (12 800 histories) is computed once per attempt seed and
+shared by the CPU and CUDA parameters. The test takes 33.5 s for both targets (32.7 s
+CPU, 0.9 s CUDA) against 10.0 s for the two xfailed voxel cases it replaces: +24 s in
+the fast tier, while the first attempt passes. A retry would add a full attempt.
+
+## Queue capacity from the run's energy, 2026-12-04
+
+Maintainer decision: fix the overflow as a bug, sizing the default from measurement.
+Each Warp launch transports a particle to the end of its track and queues every
+secondary it makes, so a queue is fullest in the second round: every primary of the
+chunk has queued all of its delta rays (above ECUT) and bremsstrahlung photons (above
+PCUT), and the photon launch then adds those photons' Compton and pair electrons to the
+delta rays before the electron queue is drained. Measured with the host-sized drain,
+whose count readbacks are each queue's peak, on CUDA: peak occupancy per chunk history,
+the mean over 20 chunks of 4096 histories, default cutoffs, shower contained in water
+(60 x 60 x 150 cm above 25 MeV). Spot: Gaussian electron spot (sigma 3 mm); Fano: the
+per-mass source of `test_fano_vhee.py`, photon-free at PCUT = E or with photons;
+air: the spot 50 cm upstream in a transported `AirGap`; Dij: nine spots through
+`run_dij`. The chunk-1 column is the largest single history of 1000.
+
+| Energy | Source | Photon queue | Electron queue | Max, 64-history chunks | Max, one history |
+|---|---|---|---|---|---|
+| 6 MV | spectral 10 x 10 | 1.00 | 0.85 | 1.20 | 5 |
+| 18 MV | spectral 10 x 10 | 1.00 | 0.93 | 1.34 | 7 |
+| 6 MeV | spot | 0.13 | 1.17 | 1.59 | 6 |
+| 20 MeV | spot | 0.68 | 4.20 | 4.91 | 11 |
+| 30 MeV | spot | 1.11 | 6.56 | 7.42 | |
+| 50 MeV | spot / air / Dij | 2.70 | 11.10 / 11.12 / 11.01 | 12.86 | 23 |
+| 50 MeV | Fano, photons / photon-free | 2.17 / 0 | 7.35 / 6.37 | 9.03 | 20 |
+| 75 MeV | spot | 3.99 | 15.62 | 17.36 | |
+| 100 MeV | spot | 5.14 | 19.51 | 21.91 | 37 |
+| 150 MeV | spot | 7.07 | 25.79 | 28.89 | |
+| 200 MeV | spot / air / Dij | 8.65 | 30.72 / 30.69 / 30.60 | 35.30 | 65 |
+| 200 MeV | Fano, photons / photon-free | 7.09 / 0 | 22.50 / 16.69 | 28.19 | 58 |
+| 250 MeV | spot | 9.93 | 34.71 | 39.30 | 72 |
+
+At 200 MeV (spot): lung 30.85 and cortical bone 31.20 instead of water; a photon pencil
+of the same energy 30.84 (6, 18 and 50 MeV photon pencils: 1.12, 1.68, 10.00); PCUT
+0.01 MeV 30.67; ECUT 0.1 / 0.05 MeV 52.3 / 94.1 (x1.7 / x3.1; at 0.05 MeV also x3.4 at
+50 MeV and x3.9 at 20 MeV), ECUT 1 MeV 10.3. The peak is in the second round in every
+case, and it is the electron queue except for photon beams up to 18 MV, whose fullest
+queue is the primaries themselves.
+
+**Rule.** `queue_factor=None` (the new default) takes, per run, 1.25 times the spot
+row's peak at the run's energy ceiling, interpolated linearly in energy and extrapolated
+in proportion to it beyond 250 MeV (the peak grows slower than the energy), scaled by
+`ECUT_MEV / ecut` for a cutoff below the default, and never below 16: 16 up to about
+60 MeV, then 20 at 75, 25 at 100, 33 at 150, 39 at 200 and 44 at 250 MeV. The primary
+kinds do not enter (a photon beam peaks at or below an electron beam of the same
+energy). The margin covers the media (+1.6 % for bone), the interpolation and the
+chunk-to-chunk scatter, whose relative standard deviation is about 0.3 / sqrt(chunk)
+above 50 MeV. A chunk of few histories scatters widely (one 200 MeV history queued up
+to 65), so the auto capacity is never sized for fewer than 256 histories; at 256 the
+margin is at least 13 standard deviations, and 64-history chunks already stayed under
+it in every case measured. An explicit `queue_factor` is used as given, capacity
+exactly chunk times factor. The auto chunk size is computed with the effective factor,
+so a VHEE run gets a smaller chunk within the same memory budget, and its cache is
+keyed on the factor.
+
+**Bit-inert.** The capacity is scheduling: each particle carries its random-number
+state and every tally is an integer atomic. Pinned per device: a 6 MeV run at factor 16,
+auto (16 with the 256-history floor) and 64, under the host-sized and the blind drain;
+a 200 MeV run at auto (39), 64 and 128 (`tests/integration/test_warp_queue_sizing.py`).
+Photon beams and electron beams up to about 60 MeV keep factor 16 and, at any chunk of
+256 histories or more, the capacity and auto chunk size they had, so their run time does
+not change.
+
+**Considered instead.** The overflow cannot be made recoverable without changing the
+schedule: by the time a push overflows, its launch has already deposited dose and
+advanced the random streams of the particles it consumed. Draining in slices, so that a
+launch never consumes more than the free capacity can absorb, would be bit-inert too
+(the run is a function of the multiset of particles each launch consumes), but no
+per-particle bound on the secondaries exists, so it still needs a sizing rule, and it
+adds a scheduler. Sizing the four queues separately (the photon queues peak at a third
+of the electron queue's occupancy at 200 MeV) would save memory but breaks the blind
+drain's one launch dimension. Neither was done.
+
+## Performance at VHEE energies, and the default path on CUDA, 2026-12-04
+
+Measured on the workstation's RTX A6000 (84 SMs, 48 GB, WDDM, driving the display;
+other desktop processes held 3.3 GB and showed 7 to 23 % utilization while idle), SM
+clock 1.86 to 1.92 GHz throughout, P2. Analytic cross-sections unless stated.
+
+**Timing protocol, and what it showed about the noise.** Each version runs in its own
+long-lived process, warmed and compiled, pinned to the P-cores; runs are interleaved
+round-robin with the order rotated each round. A second process of the *same* code is
+the null. On runs of 25 to 190 ms, two baseline processes differed by up to 3 % with
+tight within-process IQRs (6 MV spectral: A2/A 1.031, 95 % CI 1.027 to 1.036), so a
+one-process-per-version A/B cannot resolve 2 % however many rounds it has. Three
+processes per version were then interleaved, and the process medians are the unit;
+their spread was 0.05 to 1.6 % (1 sd). Identical *work* needs identical data: the
+analytic water was recalibrated on the branch (888ccc1), so analytic runs differ in
+workload, not only in code. A water table compiled from EPICS by f1d853e's builder and
+by the branch's is identical, and runs on it give byte-identical output on both
+versions; those are the pure code comparisons.
+
+**Default path, f1d853e against the branch.** Ratios to f1d853e, mean of three process
+medians +- 1 sd, 15 interleaved rounds each:
+
+| Case | 2604af9 | branch, fixed | |
+|---|---|---|---|
+| 20 MeV electrons, 10 x 10 cm, tabulated, 1e7 | 1.015 +- 0.002 | **1.000 +- 0.001** | identical output |
+| 6 MeV photons, 10 x 10 cm, tabulated, 1e7 | 1.011 +- 0.006 | 1.008 +- 0.006 | identical output |
+| 6 MeV electrons, analytic, 1e7 | 1.025 +- 0.002 | 1.010 +- 0.002 | workload differs |
+| 20 MeV electrons, analytic, 1e7 | 1.026 +- 0.003 | 1.010 +- 0.003 | workload differs |
+| 6 MeV photons, analytic, 1e7 (`test_warp_throughput`'s field) | 1.020 +- 0.005 | 1.013 +- 0.008 | workload differs |
+| 6 MV spectral, analytic, 2e7 | 1.028 +- 0.009 | 1.026 +- 0.011 | workload differs |
+| 10 x 10 lattice Dij, analytic, 4e7 (`test_dij_throughput`) | 1.027 +- 0.006 | 1.016 +- 0.008 | workload differs |
+
+The regression was real, and it is resolved: 1.5 to 2.0 % on the electron kernel, with
+the null at 1.00. Bisected on the tabulated 20 MeV field, three processes per commit:
+c7c6b7f 0.997, 68922e6 1.019, 2604af9 1.016. The one change in 68922e6 that the default
+kernels see is the unread int `air_gap_model` added to `Tables` (the laptop timing of
+that commit read 1.013 to 1.021 and could not resolve it). Removing that field alone
+brought 2604af9 to 1.003 +- 0.002. It now rides beside the resident struct on the
+host, and the struct's field list is pinned to f1d853e's
+(`tests/unit/test_warp_tables_layout.py`). So the earlier finding that the three model
+codes on `Tables` cost nothing does not extend to a fourth: every field is paid for.
+What remains against f1d853e on the analytic runs, about 1 % on electrons and 1 to
+2.6 % on photons, appears only where the recalibrated analytic data changes the
+workload, and is not resolved from it on the photon cases; it was not attributed
+further.
+
+**VHEE throughput.** A Gaussian electron spot (sigma 3 mm) into a 60 x 60 x 150 cm water
+phantom in 1 cm voxels, the queue measurement's geometry; the slab phantom puts 2 cm of
+cortical bone at 3 to 5 cm and 10 cm of lung at 8 to 18 cm depth. Ten batches; auto
+chunk 688,128 at every energy here; queue factor 16 / 25 / 39 / 44 at 50 / 100 / 200 /
+250 MeV. Median wall, before (2604af9) and after this work, with nvidia-smi
+utilization (which counts the display too) in brackets; histories/s and energy
+transported per second after.
+
+| Case | before | after | speed-up | histories/s | MeV/s |
+|---|---|---|---|---|---|
+| 6 MeV photons, 10 x 10 cm, 1e7 | 0.248 s (95 %) | 0.245 s | 1.01 | 4.1e7 | 2.45e8 |
+| 50 MeV spot, 1e6 | 0.482 s (40 %) | 0.207 s (75 %) | 2.33 | 4.8e6 | 2.41e8 |
+| 50 MeV spot, 7e6 | 2.99 s (32 %) | 1.17 s (70 %) | 2.55 | 6.0e6 | 2.98e8 |
+| 100 MeV spot, 1e6 | 0.613 s (51 %) | 0.356 s (91 %) | 1.72 | 2.8e6 | 2.81e8 |
+| 100 MeV spot, 7e6 | 3.87 s (42 %) | 2.05 s (85 %) | 1.88 | 3.4e6 | 3.41e8 |
+| 200 MeV spot, 1e6 | 0.911 s (70 %) | 0.670 s (94 %) | 1.36 | 1.5e6 | 2.98e8 |
+| 200 MeV spot, 7e6 | 5.47 s (88 %) | 3.82 s (87 %) | 1.43 | 1.8e6 | 3.67e8 |
+| 250 MeV spot, 1e6 | 1.065 s (73 %) | 0.829 s (97 %) | 1.28 | 1.2e6 | 3.02e8 |
+| 250 MeV spot, 7e6 | 6.33 s (92 %) | 4.59 s (95 %) | 1.38 | 1.5e6 | 3.82e8 |
+| 200 MeV spot, bone/lung slabs, 1e6 | 0.936 s (70 %) | 0.697 s (95 %) | 1.34 | 1.4e6 | 2.87e8 |
+| 9-spot Dij, 50 MeV, 1e6 | 0.477 s (47 %) | 0.167 s (69 %) | 2.85 | 6.0e6 | 2.99e8 |
+| 9-spot Dij, 200 MeV, 1e6 | 1.057 s (76 %) | 0.566 s (97 %) | 1.87 | 1.8e6 | 3.53e8 |
+
+Per MeV transported, a VHEE spot now runs at 1.0 to 1.6 times the 6 MeV photon field's
+rate (2.4e8 MeV/s); before, at 0.4 to 1.1 times.
+
+**Where the time went, before.** Wall time per run split by wrapping the engine's host
+stages (no added synchronization): host sampling of the source 52 % (50 MeV, 1e6), 64 %
+(50 MeV, 7e6), 42 % (100 MeV), 28 to 34 % (200 MeV), 23 % (250 MeV); uploads 2 to 4 %;
+the drain (device time plus its one readback) the rest; per-batch book readbacks under
+1 %. The device idled while the host sampled: the pre-sampled route sampled chunk k + 1
+only after chunk k's drain came back. A `run_dij` drained every beamlet batch on its
+own, 72 drains of 14k histories for the nine-spot 1e6-history Dij on a 688k chunk. The
+host sampler itself took 25 ms per 1e5 histories, mostly in `(n, 3)` broadcasts.
+Nsight Systems on the 7e6-history runs: the electron kernel is 88 % of device time and
+the photon kernel 12 % at 200 MeV (93 / 7 % at 50 MeV); per 350k-history chunk at
+200 MeV the primaries' launch takes 25 ms, the first secondary generation 89 + 10 ms,
+the second 35 + 9 ms, then 6 ms and a tail of near-empty rounds. Host-to-device copies
+are 14 ms per 7e6 histories, readbacks 1.4 ms.
+
+**Fixed, all bit-inert** (42 saved outputs of 2604af9, every route, both air-gap models
+and lanes, byte-identical on cpu and cuda; pinned in
+`tests/unit/test_electron_spot_sources.py` and
+`tests/integration/test_warp_presample_ahead.py`):
+
+- The spot sampler works per component on contiguous columns, with the same float64
+  operations in the same order (16 ms per 1e5). It fills a batch of more than two
+  32k-history blocks on up to eight threads, each block advancing its own PCG64 (22
+  instead of 72 ms per 3.5e5).
+- The drain takes a hook that it calls once the first block is enqueued, before its
+  first readback. The pre-sampled routes sample the next chunk there, across batch
+  boundaries. The source sees the same calls in the same order on the same thread.
+- A `run_dij` packs the group's batch into chunks that span beamlets, as the in-kernel
+  routes do, and both routes cut a batch into even chunks. A full chunk followed by a
+  sliver left the sliver's short drain to hide the next full chunk's sampling.
+
+After: the device is busy 72 % of the 50 MeV run (Nsight; was 45 %) and 92 % of the
+200 MeV run.
+
+**Not done.** (1) An in-kernel generator for the spot sources (a `warp_sampler`,
+Box-Muller from the per-history stream) would remove the host sampling altogether. It
+is not bit-inert: the positions would come from the device stream, not PCG64, so
+results change statistically (the reference's `emit` route already differs that way).
+Expected from the device time measured above: 50 MeV, 7e6 histories, 1.17 s to about
+0.85 s; about 1.15x at 100 MeV; under 1.1x at 200 MeV and above. (2) The remaining
+idle time between chunks, 8 % at 200 MeV and 28 % at 50 MeV, is host work after each
+readback (masks, key arrays, eleven pageable uploads, the emitted sum). Moving its
+NumPy part into the hook is bit-inert and worth a few percent above 100 MeV.
+
+**Air-gap cost at 200 MeV.** The spot plane 50 or 100 cm upstream of the phantom in an
+`AirGap` box (10 cm lateral margin). The chunk is fixed at 688,128 so that the four
+resident engines could not shrink each other's. 1e6 histories forward (ten batches),
+nine spots x 111,112 through `run_dij` (eight batches); interleaved, five rounds, IQR
+0.2 to 1.7 %. Time per history, and the ratio to `"vacuum"` on the same engine:
+
+| Gap | Model | run | ratio | run_dij | ratio |
+|---|---|---|---|---|---|
+| 50 cm | vacuum | 0.79 us | 1.00 | 0.61 us | 1.00 |
+| 50 cm | analytic | 0.78 us | 0.99 | 0.60 us | 0.99 |
+| 50 cm | transport, 5 cm cap | 0.91 us | 1.15 | 0.72 us | 1.17 |
+| 50 cm | transport, 20 cm cap | 0.91 us | 1.15 | 0.72 us | 1.18 |
+| 100 cm | vacuum | 0.79 us | 1.00 | 0.61 us | 1.00 |
+| 100 cm | analytic | 0.78 us | 0.99 | 0.61 us | 1.00 |
+| 100 cm | transport, 5 cm cap | 0.92 us | 1.17 | 0.74 us | 1.21 |
+| 100 cm | transport, 20 cm cap | 0.92 us | 1.16 | 0.73 us | 1.19 |
+
+The analytic crossing costs nothing measurable. Transported air costs 15 to 21 %, and
+the substep cap barely enters (5 against 20 cm within 2 %): the cost is the air's own
+secondaries and the photons tracked through the box, not the primaries' substeps. The
+absolute times are about 15 % above the water-phantom table's (a long run on a hotter
+card); only the ratios are interleaved.
+
+**8 GB cards.** The queue rule gives a 36-SM 8 GB card an auto chunk of 294,912 (the
+SM bound) at 6 MeV, 212,585 at 200 MeV and 188,427 at 250 MeV (the memory bound).
+Forced on the A6000, interleaved, five rounds, IQR under 2 %: at 200 MeV, 7e6
+histories, chunks of 688,128 / 294,912 / 212,585 took 3.97 / 3.85 / 3.84 s, so the
+smaller chunk is not slower (0.97). At 250 MeV, 6e6 histories, 688,128 / 188,427
+took 3.94 / 4.00 s (1.015). 6 MeV photons, 3e7 histories, 688,128 / 294,912: 0.78 /
+0.82 s (1.05). At VHEE energies each history queues 30 or more particles, so a
+200k-history chunk still fills the device: the memory-bound chunk costs an 8 GB card
+nothing measurable there. This emulates the chunk only, not the smaller card's compute.
+
+**Perf tier.** `tests/perf/test_vhee_throughput.py` times the 50 and 200 MeV spot runs
+and the nine-spot 200 MeV Dij at shipped defaults (adoption numbers in its docstring;
+floor 5e7 MeV/s), plus a toy CPU spot run.
+
+## Dij size and truncation at VHEE energies, 2026-12-04
+
+The truncation rules of section 8 (hard and stochastic at 1e-3 of the column maximum)
+were measured on photon plans only. This section measures VHEE spot columns, the
+matrix a VHEE plan makes, and what the two rules cost there. **No default was
+changed**: the threshold and the mode are maintainer decisions (AGENTS.md 2.8).
+
+**Setup.** Warp on CUDA (RTX A6000, shared with another job, so no timing here is
+precise), analytic cross-sections. Phantom 30 x 30 x 36 cm in 2.5 mm voxels (2.07e6
+voxels): water, and a slab phantom with 2 cm cortical bone at 3-5 cm and 10 cm lung
+(0.26 g/cm³) at 8-18 cm depth. Gaussian spots, sigma 3 mm, 70 cm upstream in an
+`AirGap`, crossed by the `"analytic"` model that `"auto"` gives `run_dij`. The photon
+comparison is a 6 MV (Ali-Rogers Varian) 5 mm `SpectralBeamletSource` from SSD 100 cm
+on the same grid. Ten batches, correlated sampling. The engine ran at `truncation=0`
+and both rules were applied on the host to the dense columns: the hard rule exactly as
+`DijAssembler` applies it, and the stochastic rule through the assembler's own host
+roulette, keyed on the global column. Scripts and raw results are kept out of the tree
+(`local_dij/`).
+
+**Column size** (one central beamlet; VHEE at 1e5 histories, photons at 1e6, about
+what each needs for a 2 % column sigma, below). Stochastic is the expected count.
+z99 / r99: depth and radius containing 99 % of the column's dose; r kept: largest
+radius of a kept entry at 10 / 30 cm depth. Bytes are the stored format, 24 B per
+entry (int64 index, float64 dose, float64 sigma).
+
+| beam | medium | untrunc | hard | stoch | hard keeps | z99 | r99 | r kept 10 / 30 cm | bytes hard | bytes untrunc |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 50 MeV | water | 644k | 209k | 345k | 0.963 | 31.9 cm | 10.1 cm | 10.1 / 13.8 cm | 5.0 MB | 15.5 MB |
+| 100 MeV | water | 753k | 213k | 340k | 0.956 | 35.4 | 10.4 | 4.3 / 11.7 | 5.1 MB | 18.1 MB |
+| 200 MeV | water | 638k | 123k | 205k | 0.967 | 35.6 | 7.8 | 3.1 / 7.4 | 3.0 MB | 15.3 MB |
+| 250 MeV | water | 630k | 112k | 188k | 0.968 | 35.6 | 7.4 | 3.0 / 6.2 | 2.7 MB | 15.1 MB |
+| 6 MV | water | 749k | 26k | 156k | 0.776 | 35.1 | 15.1 | 5.0 / 5.1 | 0.6 MB | 18.0 MB |
+| 50 MeV | slabs | 954k | 388k | 596k | 0.955 | 31.6 | 13.2 | 15.3 / 12.9 | 9.3 MB | 22.9 MB |
+| 100 MeV | slabs | 831k | 239k | 393k | 0.950 | 35.4 | 11.0 | 10.9 / 14.0 | 5.7 MB | 20.0 MB |
+| 200 MeV | slabs | 667k | 132k | 234k | 0.958 | 35.6 | 8.3 | 4.3 / 6.4 | 3.2 MB | 16.0 MB |
+| 250 MeV | slabs | 651k | 117k | 211k | 0.959 | 35.6 | 7.9 | 4.7 / 6.5 | 2.8 MB | 15.6 MB |
+
+A VHEE column runs through the whole phantom (z99 at the far face above 100 MeV) and
+keeps 1.1 to 3.9e5 entries after the hard cut, 3 to 15 times a 6 MV beamlet at
+planning statistics. The lung slab widens it by up to 1.9 times at 50 MeV and by 7 %
+at 200 MeV. The hard count is converged in the histories above 3e4 (200 MeV water:
+137k / 124k / 123k / 122k at 1e4 / 3e4 / 1e5 / 3e5), and so is the dose it keeps (0.986
+/ 0.971 / 0.967 / 0.965). The 6 MV beamlet is not: 35k / 65k / 49k / 26k kept, keeping
+0.99 / 0.95 / 0.84 / 0.78 of its dose at 3e4 / 1e5 / 3e5 / 1e6. The untruncated count
+grows without limit (1.0e6 at 3e5 histories): bremsstrahlung photons reach every
+voxel.
+
+**Histories per beamlet.** Median column sigma over the voxels above half the column
+maximum, scaled as 1/sqrt(N) (measured at 1e5 and 3e5, which agree within 5 %), for
+2 % (AGENTS.md section 1):
+
+| | 50 MeV | 100 MeV | 200 MeV | 250 MeV | 6 MV |
+|---|---|---|---|---|---|
+| water | 1.4e5 | 6.3e4 | 4.5e4 | 4.5e4 | 8e5 |
+| slabs | 1.3e5 | 6.3e4 | 4.7e4 | 4.5e4 | 6.3e5 |
+
+A VHEE spot needs 5 to 18 times fewer histories than a 6 MV beamlet. At the
+throughputs of the previous section (1 cm voxels), that is about 25 ms per spot at
+200 MeV and 50 MeV against 20 ms per 6 MV beamlet. The 400-spot plan dose below has a
+forward-run sigma of 0.54 to 0.63 % in the target at 1e5 histories per spot. The same
+plan in 6 MV photons has 1.7 to 2.1 % at 1e6.
+
+**Plan scale, measured.** 400 spots (10 x 10 cm at 5 mm pitch), uniform weights, 1e5
+histories per spot. Matrix size, hard 1e-3: water 2.0 / 2.0 / 1.2 / 1.1 GB, slabs 3.7 /
+2.3 / 1.3 / 1.1 GB at 50 / 100 / 200 / 250 MeV. Stochastic 1e-3 is 1.5 to 1.8 times
+that, and the untruncated matrix 6 to 9 GB. Memory, per process, measured (Warp
+mempool high-water mark, host peak working set) on the 200 MeV water plan:
+
+| call | group | matrix | device peak | host peak |
+|---|---|---|---|---|
+| `run_dij`, hard | auto (400) | 1.18 GB | 26.4 GB | 3.35 GB |
+| `run_dij`, untruncated | auto (400) | 5.98 GB | 31.2 GB | 13.0 GB |
+| `run_dij`, untruncated | 50 | 5.98 GB | 7.4 GB | 13.0 GB |
+| `run_dij_device`, hard | 50 | 1.18 GB | 7.6 GB | 1.1 GB |
+| `run_dij_device`, untruncated | 50 | 5.98 GB | 15.9 GB | 1.1 GB |
+
+So `run_dij` needs twice the matrix on the host (the per-group blocks and their
+concatenation) plus about 1 GB. On the device it needs the dense group maps, which
+the auto size sets to about half the free memory (19.9 GB here), 5.3 GB of resident
+queues and tables at 200 MeV, and one group's block. The device does not limit it: a
+smaller card gets a smaller group. `run_dij_device` keeps every block on the device,
+then concatenates them into a fresh copy, so it peaks at twice the matrix plus the
+resident state. **With the auto group size its dense maps already take half the free
+memory while the blocks accumulate**, so it holds a matrix up to about 19 / 8 / 2 GB
+on a 48 / 24 / 8 GB card (an explicit smaller `beamlet_group_size` lifts that toward
+the concatenation bound). Nothing in the auto size budgets for the growing output:
+past that size the call fails out of memory part-way, after the transport.
+
+**Plan scale, extrapolated** from the measured per-spot hard nnz at 1e5 histories
+(plan means; per-beam matrix in GB; `run_dij_device` fits on 48 / 24 / 8 GB: Y/n;
+`run_dij` fits on any card and needs about twice the matrix in host RAM). The lung
+target is a 5 cm tumour with margin and one spot ring: a 7 cm disc, 154 spots per
+beam at 5 mm.
+
+| plan | 50 MeV water | 200 MeV water | 250 MeV water | 50 MeV slabs | 200 MeV slabs | 6 MV water (1e6) |
+|---|---|---|---|---|---|---|
+| 10 x 10 cm, 1 beam | 2.0 [YYn] | 1.2 [YYY] | 1.1 [YYY] | 3.7 [YYn] | 1.3 [YYY] | 0.23 [YYY] |
+| 10 x 10 cm, 5 beams | 10.0 [Ynn] | 5.9 [YYn] | 5.4 [YYn] | 18.5 [Ynn] | 6.3 [YYn] | 1.2 [YYY] |
+| 10 x 10 cm, 9 beams | 18.1 [Ynn] | 10.6 [Ynn] | 9.7 [Ynn] | 33.4 [nnn] | 11.4 [Ynn] | 2.1 [YYn] |
+| lung, 9 beams | 7.0 [YYn] | 4.1 [YYn] | 3.7 [YYn] | 12.8 [Ynn] | 4.4 [YYn] | 0.8 [YYY] |
+| lung, 16 beams | 12.4 [Ynn] | 7.3 [YYn] | 6.6 [YYn] | 22.8 [nnn] | 7.8 [YYn] | 1.4 [YYY] |
+| lung, 36 beams | 27.8 [nnn] | 16.4 [Ynn] | 14.9 [Ynn] | 51.4 [nnn] | 17.5 [Ynn] | 3.2 [YYn] |
+
+The stochastic mode multiplies these by 1.5 to 1.8, a threshold of 1e-4 by 2.1 to 2.9
+(below), and 2 mm voxels by about (2.5/2)³ = 1.95. A multi-beam VHEE plan at 2 mm
+does not fit an 8 GB card on the device route, and 36-beam plans exceed 48 GB at
+50 MeV. None of these approaches 2^31 entries in a 64-bit offset (`indptr` and
+`indices` are int64 on both routes, so a 51 GB matrix's 2.1e9 entries are safe).
+
+**The int32 limit that was reachable, fixed.** The dense group maps were indexed in
+int32 throughout (deposit offset, fold, finalize, column maximum, truncation sweeps,
+the compaction's int32 write cursors), with no cap on `group * n_voxels`. At 2.07e6
+voxels the 1024 group cap keeps it at 2.12e9, just under 2^31 - 1. At 2 mm over
+30 x 30 x 40 cm (4.5e6 voxels), 478 columns pass it: about 51 GB of dense maps, which
+the auto size takes on a card with more than about 105 GB free (an H200 or B200), and
+which an explicit group of that size reaches anywhere. The engine now caps the group
+as it caps the history block. The cap is bit-inert and pinned in
+`tests/dij/test_warp_dense_index_range.py`.
+
+**Truncation on the 400-spot plan.** Rx is the untruncated mean dose in the target (a
+6 x 6 x 6 cm box at 10-16 cm depth, in the lung slab on the slab phantom). Errors are
+plan-dose differences in % of Rx, as the mean over a region, or as the region's
+relative sum (rel). Normal-tissue regions are bands of untruncated dose outside the
+target. The hard rule against the untruncated sum, at 1e5 histories per spot (6 MV
+at 1e6):
+
+| beam | medium | target mean (max) | D98 | NT 10-50 % Rx (rel) | NT 1-10 % rel | NT 0.1-1 % rel | body rel | NT V5 % |
+|---|---|---|---|---|---|---|---|---|
+| 50 MeV | water | -0.26 (0.62) | -0.26 | -0.43 (-1.8 %) | -18.4 % | -75 % | -3.6 % | -3.7 % |
+| 100 MeV | water | -0.93 (1.45) | -0.91 | -0.96 (-3.9 %) | -26.6 % | -87 % | -4.3 % | -6.2 % |
+| 200 MeV | water | -1.29 (2.01) | -1.06 | -1.12 (-4.4 %) | -25.9 % | -90 % | -3.3 % | -4.3 % |
+| 250 MeV | water | -1.33 (2.03) | -1.20 | -1.10 (-4.5 %) | -25.5 % | -90 % | -3.1 % | -4.6 % |
+| 50 MeV | slabs | -0.15 (0.65) | -0.12 | -0.50 (-2.1 %) | -22.1 % | -77 % | -4.3 % | -6.2 % |
+| 100 MeV | slabs | -1.12 (1.63) | -1.21 | -1.15 (-4.5 %) | -30.5 % | -92 % | -4.9 % | -6.6 % |
+| 200 MeV | slabs | -1.92 (2.70) | -1.75 | -1.32 (-5.3 %) | -32.3 % | -94 % | -4.1 % | -5.5 % |
+| 250 MeV | slabs | -2.11 (3.09) | -1.86 | -1.33 (-5.4 %) | -32.7 % | -95 % | -4.0 % | -5.8 % |
+| 6 MV | water | -11.6 (16.1) | -11.8 | -6.7 (-21.9 %) | -93.9 % | -100 % | -22.1 % | -30 % |
+| 6 MV | slabs | -8.4 (12.8) | -8.5 | -6.1 (-19.5 %) | -89.3 % | -97 % | -19.3 % | -25 % |
+
+Against the histories, 200 MeV, target mean in % of Rx (body rel):
+
+| histories / spot | 1e4 | 3e4 | 1e5 | 3e5 |
+|---|---|---|---|---|
+| water | -0.53 (-1.4 %) | -1.11 (-2.9 %) | -1.29 (-3.3 %) | -1.34 (-3.4 %) |
+| slabs | -0.72 (-1.5 %) | -1.59 (-3.6 %) | -1.92 (-4.1 %) | -2.03 (-4.3 %) |
+| 6 MV water (1e5 / 3e5 / 1e6) | | | -2.4 / -7.6 / -11.6 | |
+
+The hard rule's dependence on the histories transfers to VHEE, but it **saturates by
+about 3e4 histories per spot**: the VHEE column converges fast, so the tail is dropped
+whole well below planning statistics, and the bias is then a fixed property of the
+geometry and energy. That fixed value is 1.1 to 2.1 % of Rx in the target at 100 to
+250 MeV, larger in the lung target than in water, and smaller at 50 MeV (0.15 to
+0.26 %), whose broader spots keep more of the plan inside 1e-3 of their own maxima.
+Normal tissue loses 3 to 5 % of its integral dose and a quarter to a third of the
+dose in the 1-10 % band. An optimizer on this matrix makes up the target deficit with
+the weights, so a forward recalculation of the optimized plan delivers that much more
+in the target and more again in the low-dose bands. The photon comparison on the same
+grid is worse at its planning statistics (-8 to -12 % of Rx in the target at 1e6
+histories per 5 mm beamlet), beyond the 0.983 above half the maximum that section 8
+quotes for a 6 MeV field at 80k histories. The photon default has not been measured
+at 2 % column statistics on a fine grid before this.
+
+The stochastic rule against the untruncated sum, 1e5 histories (6 MV 1e6): every
+region's mean is within 0.006 % of Rx of zero, and (stochastic minus untruncated)
+over the analytic roulette sigma has a mean within 0.002 of zero and a standard
+deviation of 0.998 to 1.002 over the body, in all 26 configurations. Its noise, median sigma over local dose, against the
+forward run's Monte Carlo sigma of the same total histories:
+
+| beam | medium | entries / hard | roulette: target / NT 1-10 % / 0.1-1 % | MC: target / 1-10 % / 0.1-1 % | D98 shift |
+|---|---|---|---|---|---|
+| 50 MeV | water | 1.6 | 0.03 / 2.1 / 14 % | 0.61 / 3.7 / 10.8 % | +0.01 |
+| 200 MeV | water | 1.7 | 0.12 / 4.0 / 28 % | 0.54 / 3.1 / 9.5 % | -0.04 |
+| 250 MeV | water | 1.7 | 0.13 / 4.0 / 29 % | 0.54 / 3.0 / 9.4 % | -0.03 |
+| 50 MeV | slabs | 1.5 | 0.02 / 2.3 / 12 % | 0.63 / 3.7 / 10.1 % | -0.01 |
+| 200 MeV | slabs | 1.8 | 0.15 / 4.8 / 28 % | 0.55 / 3.3 / 10.2 % | -0.03 |
+| 250 MeV | slabs | 1.8 | 0.16 / 5.0 / 30 % | 0.55 / 3.3 / 10.1 % | -0.03 |
+| 6 MV | water | 6.0 | 0.86 / 21 / 39 % | 1.71 / 9.8 / 17.9 % | -0.27 |
+
+In the target the roulette adds under a third of the Monte Carlo sigma, 4 % in
+quadrature. It exceeds the Monte Carlo sigma in the 1-10 % band from 100 MeV up, and
+by up to three times in the 0.1-1 % band, where neither is small.
+
+**Against a forward run** of the same plan (each history picks a spot by weight; same
+analytic air; same total histories; independent seed), the untruncated and the
+stochastic matrices agree in every configuration: VHEE target means within -0.53
+to +0.18 % of Rx (per-voxel noise 0.4 to 2.5 % rms), body within 0.4 %; 6 MV within
+1.5 % of Rx at its larger noise (2.6 to 10 % rms). The hard matrix sits below the forward dose by the amounts above (200 MeV
+slabs, 1e5: target -1.75, body -4.1 %). The forward-over-Dij difference under the
+shipped split of air models (`"transport"` forward) was not measured here.
+
+**Threshold scan** (post hoc on the same untruncated columns, 1e5 histories, hard:
+target mean % of Rx / NT 1-10 % rel / body rel; entries per column; stochastic:
+roulette sigma over local dose in NT 1-10 % / 0.1-1 %):
+
+| threshold | 200 MeV water hard | entries | stoch sigma | 200 MeV slabs hard | 50 MeV slabs hard | 6 MV water (1e6) hard |
+|---|---|---|---|---|---|---|
+| 1e-5 | -0.00 / -0.1 / -0.0 % | 555k | 0.01 / 0.2 % | -0.00 / -0.0 / -0.0 % | -0.00 / -0.0 / -0.0 % | -0.01 / -0.2 / -0.1 % |
+| 3e-5 | -0.01 / -0.3 / -0.1 % | 480k | 0.06 / 0.7 % | -0.00 / -0.3 / -0.1 % | -0.00 / -0.0 / -0.0 % | -0.05 / -1.8 / -0.3 % |
+| 1e-4 | -0.07 / -2.2 / -0.4 % | 345k | 0.31 / 3.3 % | -0.04 / -2.3 / -0.4 % | -0.00 / -0.4 / -0.1 % | -0.40 / -11.6 / -2.2 % |
+| 3e-4 | -0.38 / -9.6 / -1.4 % | 209k | 1.2 / 11 % | -0.37 / -11.8 / -1.6 % | -0.01 / -3.0 / -0.7 % | -2.9 / -55 / -10.8 % |
+| 1e-3 | -1.29 / -25.9 / -3.3 % | 123k | 4.0 / 28 % | -1.92 / -32.3 / -4.1 % | -0.15 / -22.1 / -4.3 % | -11.6 / -94 / -22 % |
+| 3e-3 | -2.99 / -51.5 / -7.0 % | 71k | 10 / 53 % | -5.19 / -59.9 / -8.5 % | -1.48 / -58.1 / -11.3 % | -18.0 / -98 / -26.6 % |
+
+Hard entries per column at 1e-4 against 1e-3: 2.8 (200 MeV water), 3.2 (slabs), 2.9 /
+3.3 (250 MeV), 2.5 / 2.1 (50 MeV), 2.5 / 2.7 (100 MeV). Stochastic at 3e-4 keeps 2.6 to
+3.0 times the hard 1e-3 count at 200 to 250 MeV.
+
+**Do the photon-chosen defaults transfer?** Partly. Neither rule is changed by the
+energy, and the stochastic rule's unbiasedness and its sigma hold exactly. What does
+not transfer is the size of the hard rule's bias at planning statistics: a VHEE plan
+has a fixed 1.1 to 2.1 % target underdose at 100 to 250 MeV (and 3 to 5 % of the
+integral dose), larger than the 1.7 % above half the maximum that the photon record
+quotes at 80k. The memory the threshold saves is the other side: a VHEE matrix is 4 to
+15 times a 6 MV one per beamlet, so the room to lower the threshold is smaller.
+
+**Decided 2026-12-04:** the maintainer made the hard rule at 1e-4 the default for
+beamlets that start electrons or positrons (`DIJ_TRUNCATION_RELATIVE_CHARGED`,
+resolved per call from the source's primary kinds, a mixed source taking the smaller
+threshold), kept photons at 1e-3 until the 6 MV finding below is re-measured on a
+clinical photon plan, and had `run_dij_device`'s output budget fixed. The
+recommendation as it was made: for
+VHEE plans, the hard rule at 1e-4 brings the target bias to 0.08 % of Rx or less and
+the body to 0.4 %, deterministically and without added noise, at 2.1 to 3.3 times
+the entries (the 400-spot 200 MeV field: 3.3 GB against 1.2 GB). Where that memory is
+not available, the stochastic rule at 3e-4 is unbiased at 2.6 to 3.0 times the
+entries, with roulette noise below the Monte Carlo sigma in the 1-10 % band (1.2 to
+1.5 % against 3 %). The stochastic rule at the shipped 1e-3 is unbiased at 1.5 to
+1.8 times, but its noise in the low-dose bands exceeds the Monte Carlo sigma from
+100 MeV up. If one default must serve photons and electrons, the 6 MV numbers argue
+for the lower threshold more strongly than the VHEE ones. A per-modality default
+would need its own `"auto"`-style rule, which is a design decision too. Two
+`DijResult` storage savings are possible: int32 `indices` while `n_voxels < 2^31`
+saves a sixth, and float32 `sigma` saves another sixth. Both change a public dtype,
+and float32 rounds the stored sigma, so neither is bit-inert; neither was done.
+`run_dij_device` budgeting its own output in the auto group size would remove the
+out-of-memory failure above; it is scheduling only, but it is not done here.
+
+## Photon Dij truncation on a clinical plan, 2026-12-09
+
+The VHEE record above left the photon default (`DIJ_TRUNCATION_RELATIVE` = 1e-3, hard)
+open until it was measured on a clinical photon plan at realistic histories per beamlet.
+This section is that measurement. **No default was changed**; the threshold and the mode
+are maintainer decisions (AGENTS.md 2.8). Scripts and raw results are local
+(`local_pdij/`, untracked).
+
+**In brief.**
+
+- The two earlier numbers lie on one curve. The TG-119 arc's −3.8 % (target, 160k
+  histories per beamlet) and the water field's −11.6 % (1e6) differ mainly by the
+  histories (a factor 6), then by the depth of the target. Arc against nine fields, and
+  the normalization, change little.
+- Realistic statistics for 5 mm photon beamlets on a 3 mm grid are 1e5 to 5e5 histories
+  per beamlet, about 4e5 for a 1 % Monte Carlo sigma in the target of the optimized
+  plan.
+- There the hard 1e-3 rule removes 6 to 8 % of the target dose and 12 to 15 % of the
+  body's. A plan optimized on that matrix delivers 5 to 6 % more to the target than the
+  planner sees, and up to 4 times the dose the plan shows in the 1-10 % band.
+- The photon bias saturates too, but late and high: at about −9.4 % of the target dose
+  on TG-119 (−13.3 % in the water field), 90 % of it by 8e5 histories.
+- Hard 1e-4 keeps the target and core within 0.25 % at realistic statistics (0.5 % at
+  saturation), for 2.6 to 10 times the entries of hard 1e-3. Its low-dose bands still
+  read 3 to 12 % low, more with more histories. The stochastic rule is unbiased. At 1e-3
+  its noise exceeds the plan's Monte Carlo sigma in the 1-10 % band from 2e5 to 3e5; at
+  3e-4 it stays below it up to 8e5.
+- Recommendation (below): lower the photon default to the stochastic rule at 3e-4, with
+  hard 1e-4 as the deterministic alternative. Both cost about 9 times the entries of
+  hard 1e-3 at 4e5.
+
+**Setup.** TG-119 C-shape: matRad's `TG119.mat` as pyRadPlan ships it (this repository
+has no TG-119 definition of its own), CT numbers through the default HU calibration,
+cropped as pyradmc-study's `studies/tg119/case.py` crops it (to the body in x and y, to
+the target +- 7.5 cm in z): 104 x 53 x 93 voxels of 3 x 3 x 2.5 mm. matRad's phantom is
+water with HU noise of about 20 HU. Inside the body the calibration makes 94 % of the
+voxels water, 3.7 % adipose and 2.0 % lung (the noise tail and the skin's partial
+volume). Structures and overlap priorities are matRad's: target 7458 voxels, core 1320,
+body 468613. Isocentre at the target's centre of mass. Beams: the 6 MV Ali-Rogers Varian
+spectrum from a point source at SAD 100 cm, nine coplanar fields at 0, 40, ..., 320
+degrees (TG-119's IMRT arrangement), and a 36-beam arc at 10 degrees. Bixels are 5 x 5
+mm at the isocentre, covering the target's beam's-eye view grown by 5 mm, and open (no
+MLC in the transport): 2865 beamlets for the nine fields (256 to 355 per field), 11358
+for the arc. Warp on CUDA (RTX A6000), analytic cross-sections, correlated sampling (the
+shipped Dij), 8 batches, engine at `truncation=0`. Both rules were applied on the host
+to the untruncated columns exactly as `DijAssembler` applies them: the stochastic one
+through its keyed host roulette on the plan-wide column index, as one `run_dij` call
+over the plan would draw it.
+
+Every history count of the nine-field plan ran as two replicas with independent seeds.
+Truncated and untruncated matrices of one replica share every transport stream, so their
+difference is the truncation alone. Biases are the mean of the replicas, with half their
+difference in brackets. The replicas' difference also gives the plan's Monte Carlo sigma
+(median over the region of |a − b| / (√2 · 0.6745) over the local dose), which includes
+the covariance a quadrature of a correlated Dij would miss.
+
+Plans: "uniform" is every beamlet at unit weight, scaled to a 50 Gy target mean on the
+untruncated matrix. "Optimized" is matRad's TG-119 objective (target squared deviation
+from 50 Gy, penalty 1000; core squared overdose above 25 Gy, 300; body squared overdose
+above 30 Gy, 100; each normalized by its voxel count) minimized over w >= 0 by scipy's
+L-BFGS-B from the uniform start. The body term is evaluated on the body voxels above 20
+% of Rx in the uniform plan. At most 3 voxels outside them exceeded 30 Gy (up to 33 Gy)
+in any optimized plan; see the open items. The optimizer runs on each variant's matrix.
+The resulting weights are recalculated on the same replica's untruncated matrix
+("delivered") and on the other replica's (Monte Carlo noise). Stopping at 400 or 1000
+iterations changed no bias below by more than 0.01 % of Rx. Regions: target, core, the
+body without target and core ("NT"), and NT bands by untruncated dose: 10-50 %, 1-10 %
+and 0.1-1 % of Rx. DVH points and means are in % of Rx (50 Gy); the body, the bands and
+the matrix sizes are relative.
+
+**Pipeline checks.** On a reduced case (6 x 6 x 10 cm water in 5 mm voxels, nine 6 MV
+beamlets, 2000 histories), the post-hoc hard cut reproduced each engine's own
+`truncation=1e-3` matrix exactly, on the reference and on Warp CUDA. The post-hoc
+stochastic draw reproduced the reference engine's `truncation_mode="stochastic"` matrix
+exactly. One 5 mm beamlet in a 10 x 10 x 12 cm water phantom, 8 seeds x 6000 histories
+per engine, reference against CUDA: column integral z = +1.25; the fraction of the
+column below 1e-3 and 1e-4 of its maximum z = −0.85 and −0.29; voxels above 1e-3 of the
+maximum, rms z 1.04 over 2928 voxels. The water field's 1e5 / 3e5 / 1e6 numbers of the
+VHEE record are reproduced: −2.43 / −7.78 / −11.62 % target, −22.1 % body at 1e6.
+
+**1. Reconciliation: one curve, read at different histories.** The hard 1e-3 rule's
+change of the target mean, uniform weights, in % of the untruncated target mean (= % of
+Rx), on matrices that differ in one factor at a time:
+
+| setup (6 MV, uniform weights) | 25k | 1e5 | 3e5 / 4e5 | 1e6 / 1.6e6 | plateau |
+|---|---|---|---|---|---|
+| water, one 10 x 10 cm field, 5 mm beamlets, 2.5 mm voxels, target 10-16 cm (the VHEE record's) | −0.38 | −2.43 | −7.78 (3e5) | −11.62 (1e6) | −13.3 (1e7 to 3e7) |
+| same field, target box at 2-8 / 6-12 / 18-24 cm | | −1.5 / −2.0 / −3.1 | −4.2 / −6.1 / −11.3 (3e5) | −5.7 / −8.7 / −17.4 (1e6) | −6.3 / −9.9 / −20.0 |
+| same field, 5 mm voxels | −3.98 | −9.78 | −11.93 (3e5) | −12.62 (1e6) | |
+| same field, 1 cm beamlets (100) | −0.06 | −0.44 | −1.34 (3e5) | −3.31 (1e6) | |
+| TG-119, nine fields, 3 x 3 x 2.5 mm | −0.56 | −3.40 | −7.58 (4e5) | −8.98 (1.6e6) | −9.3 (6.4e6) |
+| TG-119, nine fields, 6 x 6 x 2.5 mm | −2.02 | −5.67 | −7.50 (4e5) | −8.02 (1.6e6) | |
+| TG-119, field 0 alone / field 80 alone | | −2.39 / −3.86 | | | |
+| TG-119, 36-beam arc | −0.41 (20k) | −2.57 (80k), −5.03 (160k) | −7.46 (4e5) | −8.57 (1e6) | |
+| 2026-11-25 record, TG-119 arc | −0.3 (20k) | −2.0 (80k), −3.8 (160k) | | | |
+
+- **Histories per beamlet carry most of it.** The two numbers sit a factor 6 apart in
+  histories on a curve that rises steeply between 1e5 and 1e6. At 160k the water field
+  reads about −4.7 % (interpolated) against the arc's −5.0 %. At 1e6 the arc reads −8.6
+  %, the water field −11.6 %.
+- **Target depth carries the rest.** The water target lies 10-16 cm deep under a single
+  field; TG-119's lies 4 to 19 cm deep, depending on the field, reached from nine
+  directions. In the same water field at 1e6 the bias runs from −5.7 % at 2-8 cm to
+  −17.4 % at 18-24 cm. On TG-119 at 1e5 the anterior field alone gives −2.4 %, a lateral
+  field −3.9 %. A deeper voxel takes more of its dose as scatter from beamlets whose own
+  maximum lies at 1.5 cm, so more of it sits below 1e-3 of that maximum.
+- **Plan geometry does not matter at equal histories.** The 36-beam arc and the nine
+  fields agree within 0.2 % of Rx at every count, interpolating the nine-field curve
+  (arc −5.03 against −5.07 at 160k, −7.46 against −7.58 at 4e5).
+- **The grid enters through the hits per voxel.** Coarser voxels see more hits per
+  history, so the tail converges at fewer histories. 4 times the voxel volume on TG-119
+  shifts the curve by a factor 2 to 2.5 in histories (6 mm at 1e5 reads what 3 mm reads
+  at 2e5). The plateau barely moves (−8.0 against −9.3 %). In water, 8 times the volume
+  puts 1e5 at three quarters of its plateau, where 2.5 mm voxels are at a fifth.
+- **Beamlet size is the strongest geometric factor.** 1 cm beamlets lose 3.3 % at 1e6,
+  where 5 mm beamlets lose 11.6 %. At equal fluence (1 cm at 1e6 against 5 mm at 2.5e5,
+  interpolated −6.9 %) the loss is still about half. A wider beamlet keeps more of its
+  own scatter above 1e-3 of its maximum.
+- **Normalization and optimization do not explain it.** For a uniform plan, % of Rx and
+  the relative target mean are the same number. After optimization, the planner's target
+  mean is low by 0.8 to 0.85 times the uniform plan's bias (−2.68 against −3.40 at 1e5,
+  −6.23 against −7.58 at 4e5, −7.51 against −8.98 at 1.6e6). The optimizer moves some
+  weight toward beamlets that lose less, which recovers only 15 to 20 % of the bias.
+- **The earlier arc record is reproduced within the uncertainty of its setup.** Body:
+  −0.8 / −1.9 / −5.1 / −10.3 % at 20k / 40k / 80k / 160k here, against the record's −0.8
+  / −2.1 / −5.3 / −10.6 %. Target: about 1.3 times the record's at 80k and 160k. Its
+  script is not in the repository. It probably used pyradmc-study's MLC-fan beamlets
+  (`studies/tg119/fmo.py`) rather than open bixels; that difference is not resolved.
+
+**2. Realistic histories per beamlet.** Criterion: **the optimized plan's Monte Carlo
+sigma in the target reaches 1 %**, as the median per-voxel sigma over the local dose,
+measured from the two replicas. The cross-check is AGENTS.md section 1's 2 to 3 % per
+beamlet: the median, over columns, of each column's median sigma over its voxels above
+half its maximum. The criterion is the planner's: the target DVH of the optimized plan
+is the number they act on. The column criterion is the engine's accuracy target and is
+stricter at the plan level, since every target voxel collects several beamlets. Nine
+fields, 3 x 3 x 2.5 mm, 5 mm bixels:
+
+| histories / beamlet | 25k | 50k | 100k | 200k | 400k | 800k | 1.6M |
+|---|---|---|---|---|---|---|---|
+| column sigma above half max | 9.0 % | 6.5 % | 4.5 % | 3.3 % | 2.3 % | 1.6 % | 1.2 % |
+| plan sigma, target, uniform | 3.1 % | 2.2 % | 1.5 % | 1.3 % | 0.81 % | 0.62 % | 0.39 % |
+| plan sigma, target, optimized | 3.3 % | 2.5 % | 1.8 % | 1.5 % | 0.97 % | 0.76 % | 0.52 % |
+| plan sigma, NT 1-10 % band, optimized | 21 % | 14 % | 9.8 % | 7.0 % | 4.9 % | 3.5 % | 2.4 % |
+
+**Realistic is therefore 1e5 to 5e5 histories per 5 mm beamlet on a 3 mm grid**: 2 % in
+the target of the optimized plan at about 8e4 (1e5 is the lower end), 1 % at 4e5, and
+the columns' 3 % / 2 % at 2.3e5 / 5.5e5. The water record's 1e6 histories lies above
+that range by a factor 2; its column reaches 2 % at 8e5 on its smaller voxels. 4e5 is
+the reference point below. These counts scale about inversely with the voxel volume, and
+with the beamlet area at the same histories per unit area (a 1 cm beamlet needs about 4
+times the histories of a 5 mm one). The correlated Dij's plan-wide fluctuations are much
+larger than an independent Dij's at the same histories. The seed-to-seed spread of the
+uniform plan's target mean was 0.91 / 0.43 / 0.11 % at 25k / 200k / 1.6M (16 seeds),
+against 0.09 / 0.04 % for `correlated=False` at 25k / 200k (8 seeds); it falls as
+1/sqrt(N) in both. The per-voxel sigma is the same in both modes within 10 %.
+
+**3. The rules on the TG-119 plan.** Nine fields; mean of two replicas (their half
+difference is at most 0.1 % of Rx for target and core and 0.4 % for the body, often
+0.0). "Uniform" is truncated minus untruncated, same weights. "Optimized" is the plan
+optimized on the truncated matrix: what it shows (planned) minus what its weights
+deliver on the untruncated matrix. Target and core in % of Rx; body and bands relative:
+
+| histories / beamlet | rule | uniform: target mean / core mean / body / NT 1-10 % | optimized, planned − delivered: target mean / D98 / core mean / body / NT 1-10 % / NT 0.1-1 % |
+|---|---|---|---|
+| 100k | hard 1e-3 | −3.40 / −3.31 / −6.7 / −32.6 | −2.68 / −2.75 / −2.71 / −6.8 / −34.6 / −50.8 |
+| 100k | hard 3e-4 | −0.45 / −0.43 / −1.0 / −5.3 | −0.34 / −0.34 / −0.34 / −1.0 / −5.6 / −8.8 |
+| 100k | hard 1e-4 | −0.06 / −0.06 / −0.1 / −0.8 | −0.05 / −0.05 / −0.05 / −0.1 / −0.8 / −1.3 |
+| 200k | hard 1e-3 | −5.87 / −5.76 / −11.8 / −57.2 | −4.72 / −4.64 / −4.87 / −11.9 / −61.6 / −87.9 |
+| 200k | hard 3e-4 | −0.91 / −0.88 / −2.4 / −13.1 | −0.68 / −0.70 / −0.70 / −2.4 / −14.2 / −22.9 |
+| 200k | hard 1e-4 | −0.14 / −0.13 / −0.4 / −2.3 | −0.10 / −0.10 / −0.10 / −0.4 / −2.6 / −4.3 |
+| 400k | hard 1e-3 | −7.58 / −7.50 / −14.4 / −67.8 | −6.23 / −6.16 / −6.49 / −14.6 / −74.5 / −99.2 |
+| 400k | hard 3e-4 | −1.71 / −1.65 / −5.3 / −30.3 | −1.27 / −1.27 / −1.29 / −5.4 / −34.7 / −57.3 |
+| 400k | hard 1e-4 | −0.24 / −0.23 / −0.9 / −5.7 | −0.17 / −0.17 / −0.17 / −1.0 / −6.6 / −11.9 |
+| 800k | hard 1e-3 | −8.54 / −8.53 / −15.5 / −70.9 | −7.13 / −6.91 / −7.52 / −15.7 / −78.7 / −99.9 |
+| 800k | hard 3e-4 | −2.42 / −2.36 / −8.0 / −46.4 | −1.78 / −1.76 / −1.81 / −8.2 / −54.3 / −87.7 |
+| 800k | hard 1e-4 | −0.36 / −0.34 / −2.0 / −12.7 | −0.24 / −0.23 / −0.24 / −2.0 / −15.3 / −30.6 |
+| 1.6M | hard 1e-3 | −8.98 / −9.02 / −15.9 / −71.9 | −7.51 / −7.18 / −8.00 / −16.2 / −81.8 / −100.0 |
+| 1.6M | hard 3e-4 | −2.86 / −2.80 / −9.4 / −54.4 | −2.09 / −2.09 / −2.12 / −9.7 / −64.7 / −97.4 |
+| 1.6M | hard 1e-4 | −0.44 / −0.42 / −3.3 / −22.3 | −0.28 / −0.29 / −0.28 / −3.4 / −27.9 / −59.9 |
+
+The stochastic rule at 1e-3 and at 3e-4 is unbiased in every column at every count:
+every mean within 0.01 % of Rx (or relative) of zero. D2 reads up to +0.11 % (1.6M,
+uniform), the roulette's noise lifting a high percentile. Lower counts (25k / 50k)
+follow the same pattern at a sixth / two fifths of the 1e5 values. D2 tracks the mean
+within 0.9 % of Rx, core D10 within 1.3 %. At 1e-3 the D98 loses 10 to 20 % less than
+the mean in the uniform plans and the same in the optimized ones.
+
+What the planner gets, at the 4e5 reference: optimized on the hard 1e-3 matrix, the plan
+shows a 50 Gy target mean and delivers 53.1 Gy (D98 likewise +6.2 % of Rx), the core 6.5
+% of Rx (3.2 Gy) more than shown, the body 17 % more. The core's D10 reads 24.6 to 25.1
+Gy in the plan, within TG-119's 25 Gy goal, and is 28.3 to 28.4 Gy delivered. In the
+1-10 % band it delivers 3.9 times, and in the 0.1-1 % band more than 100 times, what the
+plan shows. Against the plan optimized on the untruncated matrix (both delivered):
+target +6.2 % of Rx, core mean +4.9 %, body +7.0 %, bands +7 to +9 %. The 1e-3 plan
+therefore delivers more than intended everywhere, by about the target's overdose. Hard
+1e-4: target +0.17, core +0.15, body +0.24 %. Stochastic 1e-3: target and D98 exact, but
+core +0.64 % of Rx, body +1.0 %, 1-10 % band +3.1 % (at 1.6M: +1.6 / +2.5 / +8.3 %). The
+optimizer finds the roulette's noise in the normal tissue and trades against it.
+Stochastic 3e-4: core +0.14 (0.06), body +0.02 (0.10), 1-10 % band +0.1 (0.4) %, the
+untruncated plan within its replica spread.
+
+**4. Does the photon bias saturate? Yes, late and high.** Hard 1e-3, uniform weights,
+target mean / body in % (one replica above 1.6M):
+
+| histories / beamlet | 25k | 100k | 400k | 1.6M | 3.2M | 6.4M | 10M | 30M |
+|---|---|---|---|---|---|---|---|---|
+| TG-119, nine fields, 3 mm | −0.56 / −1.0 | −3.40 / −6.7 | −7.58 / −14.4 | −8.98 / −15.9 | −9.24 / −16.1 | −9.34 / −16.2 | | |
+| water field, target 10-16 cm, 2.5 mm | −0.38 / −0.7 | −2.43 / −4.6 | −7.78 / −16.2 (3e5) | −11.62 / −22.1 (1e6) | −12.81 / −23.1 (3e6) | | −13.19 / −23.4 | −13.34 / −23.5 |
+
+The curve is sigmoid in log N. On TG-119 it reaches half its plateau near 1.5e5, 80 % at
+4e5 and 90 % at 8e5. At hard 1e-4 the target saturates at about −0.5 % (TG-119 −0.48 /
+−0.50 % at 3.2M / 6.4M; water −0.55 / −0.54 / −0.50 % at 3e6 / 1e7 / 3e7), but the body
+keeps falling (TG-119 −3.3 / −4.3 / −4.9 % at 1.6M / 3.2M / 6.4M; water −9.2 % at 3e7).
+Unlike VHEE (about 96 % of a column above 1e-3, saturated by 3e4), a 5 mm photon beamlet
+carries a broad scatter tail. At 1e-3 its converged tail is 9 to 13 % of the target dose
+and 16 to 23 % of the body's, and it is reached only near or above realistic statistics.
+The hard matrix *shrinks* as the statistics improve (18k → 8k entries per column from
+1e5 to 1.6M at 1e-3), because lone tail hits stop clearing the threshold.
+
+**5. What each rule stores, and the noise the stochastic rule adds.** Stored entries,
+millions (thousands per column), and bytes at the stored 24 B per entry. Stochastic
+counts are the expectation (exact over the draw). Nine fields, 2865 beamlets; the
+36-beam arc (11358 beamlets) at 4e5 and 1e6:
+
+| histories / beamlet | untruncated | hard 1e-3 | hard 3e-4 | hard 1e-4 | stochastic 1e-3 | stochastic 3e-4 | stochastic 1e-4 |
+|---|---|---|---|---|---|---|---|
+| 100k | 156M (54k) 3.7 GB | 53M (18k) 1.3 GB | 109M (38k) 2.6 GB | 137M (48k) 3.3 GB | 94M (33k) 2.3 GB | 131M (46k) 3.2 GB | 147M (51k) 3.5 GB |
+| 200k | 263M (92k) 6.3 GB | 39M (14k) 0.9 GB | 143M (50k) 3.4 GB | 208M (73k) 5.0 GB | 112M (39k) 2.7 GB | 194M (68k) 4.7 GB | 234M (82k) 5.6 GB |
+| 400k | 420M (147k) 10.1 GB | 29M (10k) 0.7 GB | 142M (50k) 3.4 GB | 285M (99k) 6.8 GB | 120M (42k) 2.9 GB | 253M (88k) 6.1 GB | 345M (120k) 8.3 GB |
+| 800k | 625M (218k) 15.0 GB | 25M (9k) 0.6 GB | 120M (42k) 2.9 GB | 335M (117k) 8.0 GB | 123M (43k) 2.9 GB | 288M (100k) 6.9 GB | 458M (160k) 11.0 GB |
+| 1.6M | 859M (300k) 20.6 GB | 23M (8k) 0.6 GB | 107M (37k) 2.6 GB | 336M (117k) 8.1 GB | 125M (44k) 3.0 GB | 307M (107k) 7.4 GB | 545M (190k) 13.1 GB |
+| arc, 400k | 1668M (147k) 40.0 GB | 117M (10k) 2.8 GB | 568M (50k) 13.6 GB | 1133M (100k) 27.2 GB | 478M (42k) 11.5 GB | 1004M (88k) 24.1 GB | 1366M (120k) 32.8 GB |
+| arc, 1e6 | 2771M (244k) 66.5 GB | 97M (9k) 2.3 GB | 458M (40k) 11.0 GB | 1349M (119k) 32.4 GB | 492M (43k) 11.8 GB | 1172M (103k) 28.1 GB | 1945M (171k) 46.7 GB |
+
+At realistic statistics the hard 1e-3 matrix is a third (1e5) to a fifteenth (4e5) of
+the untruncated one, and shrinks further. Hard 1e-4 costs 2.6 (1e5) to 10 (4e5) times
+hard 1e-3, 13 to 15 times above (VHEE: 2.1 to 3.3). Stochastic 3e-4 costs 0.86 to 0.96
+times hard 1e-4, stochastic 1e-3 1.8 to 5.4 times hard 1e-3. A 6 MV arc at 4e5 is 27 GB
+at hard 1e-4: `run_dij` needs about twice that in host memory, and `run_dij_device`
+holds it on a 48 GB card only.
+
+Roulette sigma against the plan's Monte Carlo sigma, median per voxel over the local
+dose, optimized plans. Stochastic 3e-4 was optimized at 4e5 only; its other rows are the
+uniform plan, whose roulette sigma is 0.75 to 0.9 times the optimized plan's for
+stochastic 1e-3:
+
+| histories / beamlet | rule | target | NT 10-50 % | NT 1-10 % | NT 0.1-1 % |
+|---|---|---|---|---|---|
+| 100k | MC | 1.78 % | 3.43 % | 9.8 % | 18.4 % |
+| 100k | stochastic 1e-3 | 0.14 % | 0.38 % | 4.0 % | 8.1 % |
+| 100k | stochastic 3e-4 (uniform) | 0.03 % | 0.07 % | 0.72 % | 1.3 % |
+| 200k | MC | 1.50 % | 2.35 % | 7.0 % | 13.1 % |
+| 200k | stochastic 1e-3 | 0.19 % | 0.54 % | 5.9 % | 12.0 % |
+| 200k | stochastic 3e-4 (uniform) | 0.04 % | 0.10 % | 1.2 % | 2.3 % |
+| 400k | MC | 0.97 % | 1.70 % | 5.0 % | 9.5 % |
+| 400k | stochastic 1e-3 | 0.24 % | 0.68 % | 7.3 % | 15.1 % |
+| 400k | stochastic 3e-4 | 0.05 % | 0.18 % | 2.2 % | 4.9 % |
+| 800k | MC | 0.76 % | 1.30 % | 3.5 % | 6.7 % |
+| 800k | stochastic 1e-3 | 0.27 % | 0.76 % | 8.1 % | 16.7 % |
+| 800k | stochastic 3e-4 (uniform) | 0.06 % | 0.21 % | 2.6 % | 5.1 % |
+| 1.6M | MC | 0.52 % | 0.88 % | 2.4 % | 4.8 % |
+| 1.6M | stochastic 1e-3 | 0.29 % | 0.80 % | 8.5 % | 17.5 % |
+| 1.6M | stochastic 3e-4 (uniform) | 0.07 % | 0.24 % | 3.0 % | 6.0 % |
+
+Stochastic 1e-3 stays below the Monte Carlo sigma in the target and the 10-50 % band
+throughout; in quadrature it raises the target's sigma by 0.3 % (100k) to 15 % (1.6M).
+In the 1-10 % band it reaches it between 2e5 and 3e5 and is 1.5 to 3.5 times it above.
+Stochastic 3e-4 stays below the Monte Carlo sigma in every region up to 8e5 (2.2 against
+5.0 % in the 1-10 % band at 4e5) and crosses it there near 1.6M. Its noise is roughly
+sqrt(t): 3e-4 has about half the 1e-3 sigma. On the arc the roulette averages over four
+times the beamlets: stochastic 1e-3 gives 3.2 / 5.6 % in the two low bands at 4e5 (nine
+fields: 6.4 / 11.4 %).
+
+**Recommendation, for the maintainer to decide: lower the photon default. Hard 1e-3 does
+not hold at realistic statistics.** At 2e5 to 5e5 histories per 5 mm beamlet, a plan
+optimized on the hard 1e-3 matrix shows the prescription and delivers 4.7 to 6.2 % more
+to the target and 4.9 to 6.5 % of Rx more to the core. TG-119's core goal is met on
+screen and missed by 3 Gy delivered. In the 1-10 % band it delivers 2.6 to 3.9 times
+what it shows. The size of the error depends on the histories chosen. Two candidates
+cost about the same memory, 9 to 10 times hard 1e-3 at 4e5 (6 to 7 GB for nine fields,
+24 to 27 GB for the 36-beam arc):
+
+1. **Stochastic at 3e-4 (recommended).** Unbiased at every count in every region. The
+   plan optimized on it delivers the untruncated plan within the replica spread (core
+   +0.14 % of Rx at 4e5). Its roulette sigma stays below the Monte Carlo sigma in every
+   region up to about 8e5 (half of it in the 1-10 % band at 4e5). It stores 0.86 to 0.96
+   times the entries of hard 1e-4. Its costs: it changes the default *mode* for photons;
+   its noise does not fall with the histories, so it exceeds the Monte Carlo sigma in
+   the low-dose bands above about 1e6; and host and device give the same Dij only
+   statistically (section 8). The VHEE record found stochastic 3e-4 below the Monte
+   Carlo sigma in the 1-10 % band too (1.2 to 1.5 % against 3 %), so one stochastic 3e-4
+   default could serve both modalities. That is a design decision of its own:
+   `resolve_truncation` resolves only the threshold today.
+2. **Hard 1e-4, as for charged beamlets.** Deterministic, no added noise, and one
+   threshold for every modality. Target and core stay within 0.10 to 0.24 % of Rx
+   (plateau about 0.5 %) and the body within 0.4 to 2 %. But the low-dose bands still
+   read low, and more so with more histories: in the optimized plan, planned against
+   delivered, the 1-10 % band is −2.6 / −6.6 / −15 % and the 0.1-1 % band −4 / −12 / −31
+   % at 2e5 / 4e5 / 8e5. That is the same statistics-dependent bias, moved into the
+   region where NTCP and integral-dose objectives operate (AGENTS.md 2.8). It is also
+   why the VHEE answer (hard 1e-4: target under 0.1 %, body 0.4 %) does not carry over
+   unchanged.
+
+Stochastic 1e-3 is the low-memory unbiased option: 2.9 GB at 4e5, 2.1 to 2.4 times less
+than either candidate. Its price is roulette noise above the Monte Carlo sigma in the
+1-10 % band from 2e5 to 3e5, and a noise-driven shift of the optimized plan (core +0.64
+% of Rx and body +1.0 % at 4e5; +1.6 % and +2.5 % at 1.6M). Keeping hard 1e-3 as the
+default is defensible only as a memory floor that a user chooses knowingly, at a bias of
+3 to 8 % of the target dose that moves with the histories. Any change of the default
+needs, per AGENTS.md 2.8 and section 8, a DVH-endpoint test and a repeat on
+heterogeneous geometry (below).
+
+**Not measured, open.**
+
+- A heterogeneous photon plan (lung). TG-119 is water with HU noise, and section 8 warns
+  that a homogeneous phantom has been measured about twice as forgiving. Measured on
+  2026-12-10, below.
+- MLC-collimated beamlets (leaf penumbra and transmission), other bixel sizes on TG-119
+  (1 cm only in water), and 10 to 18 MV.
+- Stochastic 3e-4 was optimized at 4e5 only; at the other counts its entries and noise
+  are from the uniform plan, analytically. Stochastic 1e-4 is analytic only.
+- The arc was not optimized: two dense restricted matrices of 165k x 11358 did not fit
+  beside the rest. The arc's Monte Carlo sigma (one replica) was not measured.
+- A forward run of the optimized plans. The plan sigma here is from replicas of the Dij,
+  which is what the planner's dose carries.
+- The optimizer's body term ran on the voxels above 20 % of Rx in the uniform plan. At
+  most 3 of about 300k voxels outside them reached 30 to 33 Gy in some plans; this
+  shapes the plan, not the truncated-against-untruncated comparison of the same weights.
+- Why the 2026-11-25 arc's target bias is about 0.77 times this rebuild's (its body
+  matches): its setup is not recorded.
+
+**Lung repeat, 2026-12-10.** The precondition the maintainer set for the decision: hard
+1e-4 within about 0.5 % of Rx in target and OAR on a heterogeneous plan. matRad's
+phantoms in pyRadPlan have no lung case (BOXPHANTOM, HEAD_AND_NECK, LIVER, PROSTATE,
+TG119), so the phantom is the perf tier's synthetic thorax
+(`tests/perf/test_ct_throughput.py::thorax_hu`; 128 x 64 x 80 voxels of 3 mm: adipose
+shell, water interior, two lungs at -750 HU, which the default calibration makes lung
+of density 0.25, spine and sternum at 700 HU). Added for the plan: a water-density
+spherical tumour of 2 cm radius in the right lung (the target, 1208 voxels), the
+ipsilateral lung minus the target as the OAR, and a spinal canal of 0.75 cm radius at
+the spine's centre, made water ("cord"). Seven coplanar fields at 0, 51, ..., 306
+degrees about the cranio-caudal axis, 6 MV, 5 mm open bixels (808 beamlets), two seed
+replicas at 2e5 and 4e5, otherwise as above. The optimized objective: target squared
+deviation from 50 Gy (1000), ipsilateral lung overdose above 20 Gy (300), cord above
+30 Gy (300), body above 30 Gy (100). Its untruncated optimum: target D98 47.7 Gy,
+ipsilateral lung mean 4.2 Gy, cord D2 about 1 Gy. Column sigma 3.1 / 2.2 %, the
+optimized plan's target sigma 1.3 / 0.9 % at 2e5 / 4e5. Mean of the two replicas;
+their half difference is at most 0.03 % of Rx for target and OARs:
+
+| histories | rule | uniform: target mean / D98 / lung mean / lung D10 / cord D2 / body / NT 1-10 % | optimized, planned − delivered: same columns |
+|---|---|---|---|
+| 2e5 | hard 1e-3 | −1.95 / −1.73 / −0.55 / −1.00 / −0.69 / −6.2 / −16.3 | −1.16 / −1.04 / −0.34 / −0.62 / −0.47 / −6.5 / −21.3 |
+| 2e5 | hard 3e-4 | −0.25 / −0.22 / −0.06 / −0.09 / −0.15 / −1.2 / −3.6 | −0.14 / −0.11 / −0.04 / −0.06 / −0.10 / −1.2 / −4.7 |
+| 2e5 | hard 1e-4 | −0.03 / −0.03 / −0.01 / −0.01 / −0.02 / −0.2 / −0.6 | −0.02 / −0.01 / −0.00 / −0.01 / −0.02 / −0.2 / −0.7 |
+| 4e5 | hard 1e-3 | −2.57 / −2.39 / −0.98 / −1.59 / −0.86 / −8.5 / −19.6 | −1.56 / −1.41 / −0.62 / −0.98 / −0.52 / −8.9 / −26.3 |
+| 4e5 | hard 3e-4 | −0.43 / −0.38 / −0.15 / −0.19 / −0.32 / −2.6 / −7.6 | −0.21 / −0.21 / −0.09 / −0.12 / −0.20 / −2.8 / −10.2 |
+| 4e5 | hard 1e-4 | −0.05 / −0.04 / −0.02 / −0.02 / −0.06 / −0.5 / −1.3 | −0.02 / −0.02 / −0.01 / −0.02 / −0.03 / −0.5 / −1.8 |
+
+The stochastic rule at 1e-3 was unbiased throughout (every mean within 0.01). The
+0.1-1 % band reads −3.6 / −9.7 % at 1e-4 and −83 / −94 % at 1e-3. Entries at 4e5:
+untruncated 88M, hard 1e-3 15M, hard 1e-4 69M (4.6 times), stochastic 1e-3 36M.
+
+**The precondition holds: hard 1e-4 moves target, ipsilateral lung and cord by at most
+0.06 % of Rx, uniform and optimized.** This lung plan is *more* forgiving than TG-119
+at the same counts (1e-3: −2.6 % against −7.6 % in the target at 4e5, uniform). The
+case differs in more than the density: its target is a 4 cm sphere, so few distant
+beamlets add scatter to it, and the beams cross 0.25 g/cm³ lung, where the scatter
+tail is longer but thinner per voxel. So it does not show that heterogeneity is
+harmless in general. It shows that this lung geometry does not break the 1e-4 bound
+TG-119 set. In relative terms the planner's ipsilateral-lung mean at 1e-3 was 7 to 8 %
+low (4.0 Gy shown, 4.3 Gy delivered at 4e5); at 1e-4, 0.2 %.
+
+**Decided 2026-12-10:** the maintainer made the hard rule at 1e-4 the photon default,
+the same rule and threshold as for charged primaries (`DIJ_TRUNCATION_RELATIVE` = 1e-4;
+`DIJ_TRUNCATION_RELATIVE_CHARGED` stays, also 1e-4, and `resolve_truncation` keeps
+resolving per call, so the modalities can differ again). Stochastic 3e-4, recommended
+above, was not chosen; the deterministic rule keeps the target and OARs within 0.24 %
+of Rx at realistic statistics and adds no noise. Its cost, recorded with the decision:
+about 9 times the entries of 1e-3 at 4e5 histories per beamlet, and low-dose bands
+that still read low and more so with more histories (1-10 % of Rx: 2.6 / 6.6 / 15 % at
+2e5 / 4e5 / 8e5 on TG-119). The effect on DVH endpoints is pinned in
+`tests/dij/test_dij_truncation_dvh.py`. On a 10 x 10 cm field of 1 cm beamlets in 1 cm
+voxels at 16000 histories (KERMA, the tail converged), 1e-3 removes 1.7 % of the
+target mean and 1.9 % of its D98 and 44 % of an out-of-field OAR's mean; 1e-4 removes
+0.08 %, 0.06 % and 2.8 %. Over 20 seeds the ranges were 1.65 to 2.09 % / 1.26 to 2.29 % /
+42 to 52 % against 0.06 to 0.10 % / 0.04 to 0.12 % / 2.2 to 3.8 %, so the bounds hold with
+margin. Tests that pinned 1e-3 for their own design (tail counts sized for it, the
+nine-beamlet DVH gate, the assembler's rule) now pass 1e-3 explicitly. In
+`examples/dij_truncation_demo.py` the 400-beamlet field keeps 0.9909 of its plan dose
+at 80k under the new default, against 0.937 at 1e-3.
+
+## Correlated sampling and region aggregates, 2026-12-10
+
+The question: the photon TG-119 study above found the uniform plan's target mean ten
+times noisier, seed to seed, from a correlated Dij than from `correlated=False` at the
+same histories, while the per-voxel sigma agreed. The documented quadrature shortfall
+(1.02 / 1.07 / 1.4 at 2 / 1 / 0.5 cm) is a per-voxel number:
+`examples/dij_plan_sigma_demo.py` sums per-voxel variances over the field core. How far
+off is a reported plan uncertainty for a region aggregate, and what does the correlation
+buy?
+
+**Findings**
+
+- **The per-voxel factor holds, but it does not carry over to aggregates.** The empirical
+  over quadrature variance, summed over voxels, is 1.02 / 1.09 / 1.60 in the target
+  (1.00 / 1.04 / 1.46 above half the maximum) at 2 / 1 / 0.5 cm. That reproduces the
+  record. A region aggregate of the same plans is off by far more. The target mean's
+  spread is 0.48 / 0.95 / 2.10 % correlated against 0.19 / 0.19 / 0.21 % independent:
+  6 / 24 / 102 times the variance. The body integral's is 13 / 48 / 227 times.
+- **A correlated aggregate carries the noise of one beamlet's histories.** Corresponding
+  histories of every beamlet replay one random sequence, so the columns' contributions
+  to a region fluctuate together. The independent noise of each voxel cancels in a sum
+  over voxels, but this shared part does not. At equal total histories the independent
+  spread does not depend on the pitch. The correlated spread scales as
+  `1/sqrt(n_per)` (2.0 and 2.2 from one pitch to the next, at four times `n_per`)
+  and with the histories (0.5 cm: 2.10 % at 8e6, 0.96 % at 3.2e7). The cross-column
+  factor `A = Var(sum_j r_j) / sum_j Var(r_j)` of the columns' target means `r_j` is
+  4.5 / 18 / 75 for 16 / 64 / 256 beamlets correlated, and 1.0 to 1.1 independent.
+- **What a user would report.** The library returns only per-voxel variances.
+  Propagated to an aggregate with independent voxels, they under-report a correlated
+  plan's target mean 5 / 10 / 22 times in sigma, its body integral 9 / 16 / 35 times,
+  and its D98 1.8 / 3.5 / 7.6 times. For an independent Dij the same propagation is
+  off about 2 times for means (histories span voxels; this is not correlated sampling)
+  and right within 20 % for D98 and D2. The bound with all voxels moving together still
+  covers a correlated plan's means (0.04 to 0.73 of it). It barely covers or misses
+  D98 at 5 mm: 0.95 for one field, 1.09 ± 0.12 for four.
+- **Fields computed with one seed are coupled too.** Separate `run_dij` calls with
+  one seed share their streams (the `DIJ_ROULETTE_SALT` note). Four fields with one
+  seed, 5 mm bixels: target mean 2.80 % correlated, 1.71 % correlated with a seed per
+  field, and 0.19 % independent with a seed per field. `correlated=False` with one
+  seed for every field is not independent either: 0.35 %, `A` = 4.1 for four fields.
+  Its columns of one index share a key in every field. The TG-119 "independent" 0.09 %
+  above used one seed for nine fields, so it overstates an independent Dij's spread.
+- **Normalizing does not remove it.** The noise is not a common scale. A replayed
+  history that interacts deep moves every column's depth dose the same way. At 5 mm
+  the spread of D98 / target mean is 1.48 % correlated against 0.35 %, and of the
+  downstream OAR mean over the target mean 2.32 % against 0.27 %.
+- **The benefit is in comparisons between beamlets, not in plan differences.** A
+  beamlet's target dose relative to the field's mean scatters 0.12 / 0.27 / 0.33 %
+  correlated against 0.36 / 0.92 / 1.77 % independent. Its OAR-to-target ratio,
+  relative to the field's, scatters 0.15 / 0.38 / 0.52 % against 0.51 / 1.35 / 2.74 %.
+  The difference of two beamlets' target doses has 0.05 to 0.10 of the independent
+  variance. This is what an optimizer trades, and why the noise/bias study's
+  renormalized error is lower. Rerun on today's code (`--full`, 32 realizations, six
+  levels), correlated over independent RMS error was 0.54 to 0.85 for the renormalized
+  OAR D2 and 0.70 to 0.97 for D98. A plan difference after a weight change is *not*
+  quieter. For a zero-sum wedge across the field, the target-mean change scatters
+  0.090 % correlated against 0.031 % at 5 mm. For a zero-sum random 10 % change it
+  is 0.034 % against 0.018 %. Four fields with one seed: wedge 0.171 % against 0.037 %,
+  random 0.007 % against 0.019 %. In the study, the predicted change of OAR D2 between
+  two optimized plans was 1.02 to 1.52 times worse correlated.
+
+**Setup.** 20 cm water cube, 0.4 cm voxels (the demo's), Warp on CUDA, analytic
+cross-sections, `truncation=0` (no truncation bias mixed in), 8 batches, 40 seeds per
+mode. Single field: parallel 6 MeV photons, 8 x 8 cm, `BeamletGridSource` at 2 / 1 / 0.5
+cm (16 / 64 / 256 beamlets), 8e6 histories per Dij at every pitch. The target is a
+4 cm cube at 6-10 cm depth on the axis, and the OAR is a 4 x 4 x 4 cm box at 12-16 cm,
+in field. Four fields: 6 MV (Ali-Rogers Varian), SAD 100 cm, gantry 0 / 90 / 180 / 270,
+with 5 mm and 1 cm bixels covering the 4 cm central target grown by 5 mm (576 / 144
+bixels). Each field is one `run_dij` call, 8e6 histories per plan. The OAR is a
+2 x 2 x 4 cm box out of field. Plans have uniform weights. Spreads are the SD over
+seeds in % of the metric's mean (± 11 % relative for 40 seeds). "Reported" is the
+`variance_csc() @ w**2` quadrature propagated to the metric: with independent voxels
+(`sqrt(sum q)/n` for a mean, Gaussian resampling for a DVH point), or with all voxels
+moving together (`sum sqrt(q)/n`, one common draw). A direct run of the open field at
+the same histories (40 seeds) behaves as the independent Dij: target mean 0.20 %,
+per-voxel ratio 1.01.
+
+Single field, 8e6 histories. Spread correlated / independent (% of the metric), then
+true over reported for the correlated Dij (independent voxels; all voxels together):
+
+| metric | 2 cm | 1 cm | 0.5 cm | corr. true / reported, 0.5 cm |
+|---|---|---|---|---|
+| voxel, target (variance ratio to quadrature) | 1.02 / 0.99 | 1.09 / 0.99 | 1.60 / 1.00 | — |
+| target mean | 0.48 / 0.19 | 0.95 / 0.19 | 2.10 / 0.21 | 21.8 ; 0.69 |
+| D98 (target) | 0.75 / 0.39 | 1.39 / 0.36 | 2.98 / 0.40 | 7.6 ; 0.95 |
+| D2 (target) | 0.94 / 0.36 | 1.34 / 0.32 | 2.02 / 0.38 | 5.6 ; 0.70 |
+| OAR mean | 0.45 / 0.23 | 0.83 / 0.26 | 1.37 / 0.19 | 13.2 ; 0.42 |
+| body integral | 0.19 / 0.052 | 0.36 / 0.052 | 0.78 / 0.052 | 35.3 ; 0.18 |
+
+Four fields, 6 MV: target mean / D98 / D2 / OAR mean / body integral, spread in %:
+
+| bixels | correlated, one seed | correlated, seed per field | independent, seed per field | per-voxel variance ratio, the same three |
+|---|---|---|---|---|
+| 5 mm | 2.80 / 4.23 / 2.86 / 3.66 / 1.04 | 1.71 / 2.11 / 2.28 / 2.87 / 0.57 | 0.19 / 0.45 / 0.33 / 0.97 / 0.057 | 1.47 / 1.30 / 1.00 |
+| 1 cm | 1.64 / 2.12 / 1.78 / 1.59 / 0.64 | 0.86 / 0.98 / 1.02 / 2.09 / 0.33 | 0.19 / 0.40 / 0.28 / 0.76 / 0.057 | 1.21 / 1.02 / 0.99 |
+
+**Pinned** on the reference engine (`tests/dij/test_dij_correlated.py`,
+`TestRegionAggregateVariance`), on a 4 x 4 lattice of 0.5 cm beamlets, 12 seeds. `A` is
+8.6 to 15.5 correlated (of 16), 0.17 to 3.0 independent. It is 5.9 to 17 times the
+per-voxel ratio on the same plans, over 1000 disjoint seed sets. Warp on CUDA gives the
+same medians over 200 sets.
+
+**Not measured.** TG-119 itself with 20 or more seeds per mode, and with a seed per
+field. Heterogeneous geometry. Electron and VHEE beamlets. Interaction with hard or
+stochastic truncation (both off here). Whether a seed per field should be the
+adapter's default (it removes the cross-field coupling and the cross-field share of
+the optimizer's benefit together).
+
+## Region tallies: an exact plan sigma for a region, 2026-12-10
+
+Maintainer decision (2026-12-10), following the record above: the engines tally, on
+request, every column's per-batch dose summed over named regions, and the result turns
+that into a plan's region mean or sum with a sigma from the batches. API:
+`run_dij(..., region_masks={name: boolean mask on the scoring grid})` on the reference
+engine and on Warp (`run_dij` and `run_dij_device`); `DijResult.region_tallies` holds a
+`RegionTally` per region, `batch_sums` of shape `(n_beamlets, n_batches)` in the Dij's
+units (MeV/g per history of the batch, summed over the region's voxels);
+`DijResult.region_dose(region, weights, statistic="mean" | "sum", unit=...)` returns
+`(estimate, sigma)`. The other proposals of that record (a seed per call, a forward-run
+plan sigma, a change of default) were not approved.
+
+**Why it is exact.** Batch `b` of every column draws the stream keys `r` in `[b *
+per_batch, (b + 1) * per_batch)` (correlated) or `j * n_per + r` (independent), so no key
+is in two batches (pinned on the reference engine, both modes). The batches are
+therefore independent realizations of the whole matrix, and the spread of `sum_j w_j
+batch_sums[j, b]` over `b` carries the cross-column and the voxel covariance. The sigma
+has `n_batches - 1` degrees of freedom. It is for linear aggregates only (a mean, a sum,
+an integral over voxels); a DVH point is not linear in the columns.
+
+**Semantics: untruncated, by choice.** Truncation is decided on the finished column (its
+maximum, its mean), so a per-batch truncated tally is not defined. The tally is taken
+from the batch dose before it: on the reference engine from the scorer's batch dose, on
+Warp from each batch's quanta map before the fold consumes it, with the fold's own
+arithmetic. Its batch mean is the region sum of the untruncated matrix (pinned at
+rel 1e-12 against a `truncation=0` run of the same seed, hard and stochastic). The
+stored matrix's region sum differs from it by the truncation: -0.009 % for the target
+mean in `examples/dij_region_sigma_demo.py` at the shipped hard 1e-4. The sigma does not
+contain that bias, nor the stochastic mode's roulette noise.
+
+**Measured.**
+
+- *The sigma is honest.* Over 1000 disjoint 12-seed sets on the reference engine (4 x 4
+  beamlets of 0.5 cm, a weighted plan's target mean, 4 batches): seed variance over the
+  mean helper variance 1.02 (correlated) and 1.03 (independent) on average; 200 sets on
+  CUDA, 1.06 and 1.07. The helper's variance is 11 to 15 times a sigma that drops the
+  cross-column covariance for correlated columns, 0.4 to 1.8 times for independent ones.
+- *Plan scale* (the demo: 256 beamlets of 5 mm, 8e6 histories per Dij, 16 seeds), sigma
+  of the target mean in % of it, truth / `region_dose` / quadrature with independent
+  voxels: independent Dij 0.17 / 0.20 / 0.10, correlated 1.50 / 1.64 / 0.10.
+- *Ref against Warp*: per-batch plan means over three depth slabs, Hotelling with
+  unequal covariances, false alarms 4 of 300 seeds on CUDA and 2 of 150 on the cpu at
+  alpha 0.01.
+- *Cost, default path (no masks).* Nothing is allocated or launched; the region kernels
+  are a module of their own (`pyradmc/backends/warp/region_tally.py`), `kernels` and
+  `Tables` are unchanged. On the perf-tier workload (64^3 water, 100 beamlets of 2 cm,
+  4e5 histories each, 8 batches, groups of 50; RTX A6000, no other compute process),
+  four interleaved rounds of one process per version, three runs each: base (bb2b99f)
+  0.648 / 0.694 / 0.685 / 0.681 s, this branch 0.633 / 0.679 / 0.717 / 0.675 s; paired
+  ratios 0.98 / 0.98 / 1.05 / 0.99, median 0.985. No slowdown is resolved; the round to
+  round drift is 5 %. The Dij perf tier, base saved then the branch compared: CUDA mean
+  650 ms against 690 ms, cpu 1712 ms against 1677 ms (one process each).
+- *Cost with masks*, same workload, median of the four process medians over the base's
+  0.683 s: one region (the whole grid, 262k voxels) 0.691 s, +1.2 %; two (plus a
+  6 cm target) 0.697 s, +2.0 %; three (plus a 4 cm OAR) 0.697 s, +2.1 %; five (plus
+  two slabs, 349k voxels in all) 0.705 s, +3.2 %. Per batch and region the tally is one
+  indexed pass over `group * region voxels` quanta and two launches, so its share falls
+  with the histories per batch. A first version with fixed 1024-voxel chunks ran small
+  regions latency-bound (three regions +9 %); the chunk is now about a 256th of the
+  region, 32 to 1024 voxels.
+- *Memory.* Host: `n_regions * n_beamlets * n_batches` float64. TG-119 with nine fields
+  of 5 mm bixels (2865 beamlets), five regions, 8 batches: 0.92 MB. Device, per shard:
+  the voxel lists (int32, 1.9 MB for TG-119's 468613-voxel body), a tally of
+  `n_regions * group * n_batches` float64 (0.33 MB at a group of 1024) and a partial-sum
+  scratch of `group * max chunks` float64 (3.8 MB). That is under 0.1 % of the group's
+  dense maps (24 bytes a voxel and column, 12.6 GB at 1024 columns of 512616 voxels).
+  The device-resident Dij's memory plan does not book these few MB.
+
+**Open.** DVH points have no exact route: a jackknife over per-batch plan doses would
+need batch-resolved columns (proposal 2 of the record above, not approved). Mass-weighted
+integrals (energy) would need a mass-weighted tally. The cpu cost was not measured under
+controlled conditions (AGENTS.md section 8).
+
+## Analytic data for the low-Z media, 2026-12-03
+
+Maintainer decision: the analytic source covers air and the ICRP tissues as well as
+water, from 25 keV to 1 GeV, so the air gap and the fast-tier tests no longer need a
+library or a stand-in. The electron side was already material-general. The photon side
+needed a per-material photoelectric anchor and a pair channel that extends past 20 MeV.
+
+**Pair: the complete-screening limit times an interpolated ratio, not a wider
+polynomial.** Each candidate was tested against every XCOM grid point from 1.03 MeV to
+1 GeV for all five media. A polynomial in `ln E` cannot follow both the threshold rise
+and the approach to the limit. The ratio to `(7/9)/X0` (Tsai's `X0` from the
+composition; water's 36.08 g/cm² is the PDG value), with the threshold shape
+`(1 - 2m/E)^3` factored out, varies slowly. Linear interpolation of that ratio leaves up
+to 0.9 % of the total with 11 anchors and 0.4 % with 20. PCHIP through 12 anchors leaves
+0.15 % on the pair channel and 0.12 % on the total, so that is what ships. It runs only
+on the host, since kernels see flattened tables, so scipy's interpolator is fine.
+
+**Photoelectric: a two-anchor power law per material** (50 and 150 keV, exponent 3.15 to
+3.30). A three-anchor log-quadratic did no better above 150 keV. Below 150 keV the error
+is the Klein-Nishina neglect of binding, 9 to 13 % on the incoherent channel at 30 keV,
+not the photoelectric form.
+
+**Water recalibrated (option a).** The water pair fit used to absorb coherent scattering
+because it was fitted to totals that included it, while the other media's pair is
+XCOM's own column. Keeping water bit-identical would have left one backend with two
+decompositions, which AGENTS.md section 8 forbids. The cost, measured in water on the
+GPU: 18 MeV photons move by up to −0.66 % of the maximum dose (4.1 σ); 2 and 6 MeV
+photons and 12 MeV electrons stay within their noise (0.2 %, 0.36 %, 0.15 %). Tungsten
+stays tabulated only: its K edge at 69.5 keV is above PCUT, where no smooth law follows.
+
+**A Fano gate failed after the change, and it was not the change (2026-12-04).** With
+the low-Z media in place, `test_fano_magnetic[0.5-2cm-air]` failed at the fixed seed:
+the field moved the ratio by -1.53 % against the 1 % gate, where it had been -0.75 %.
+Loading only the water row reproduced the old number to the digit, which first pointed
+at Warp's shared inverse-range grid (sized to the largest range among the materials). A
+seed study then ruled out a bias. Five seeds each: baseline -0.88 % (sd 0.36 %), branch
+-0.94 % (sd 0.50 %), difference 0.06 ± 0.27 %. Any change to the tables perturbs every
+trajectory, so the earlier pair of numbers were two realizations of the same physics.
+The gate is marginal on develop already (2 of 5 seeds cross it), and the test's per-run
+sigma is two to three times smaller than the seed-to-seed scatter. Neither a per-material
+range grid nor a precision change to the substep loss was made, because nothing showed
+a bias they would remove. The open items are in AGENTS.md section 8.
+
+## Air outside the grid, 2026-12-02
+
+Maintainer decision: the air between a VHEE nozzle and the patient is world data, an
+`AirGap` box, not voxels, and is crossed by one of two models selected per process
+(AGENTS.md 2.10). Option A transports through the air with the full physics. Option B
+crosses in one analytic step. The intended defaults are B for a Dij and A for a forward
+run. B landed first: Fermi-Eyges per plane (the Eyges moments of a homogeneous slab),
+the CSDA inverse for the energy, sampled at the grid surface. It lives where both
+engines used to fly vacuum, so an engine without an air gap, or one pinned to
+`"vacuum"`, is bit-identical to before. The other two options were rejected. A
+source-side correction cannot see where the grid is, nor the scattering power of the
+source's air. A two-stage phase space breaks per-beamlet tagging and correlated sampling.
+
+The `air_gap` row is the first process whose `"auto"` does not key on energy. It keys on
+the world (`world_absent="vacuum"`) and the entry point (`auto_dij`). Both rules live in
+`PHYSICS_MODELS` with the others.
+
+**The default path, as AGENTS.md section 8 asks (2026-12-02).** The analytic arm is
+compiled into its own electron kernel through `wp.static`, and its data rides on
+`ElectronModelTables`. The default kernel's generated CUDA is identical to the
+baseline's (e0dd2f4) once variables are renumbered, apart from one compile-time `false`
+constant that guards nothing. The photon kernel is identical. The only other change is
+one `int32` field on `Tables` (`air_gap_model`): the same kind of field as the three
+model codes there, which were measured as costing nothing. The interleaved CUDA timing
+on the development laptop could not resolve anything. Over 8 rounds of best-of-5, the
+median branch/baseline ratios were 1.021, 1.014 and 1.013 (12 MeV electrons, 6 and
+18 MeV photons), with per-round standard deviations of 0.31, 0.05 and 0.20 from the
+machine's power-state drift (section 8). Timed on stable hardware on 2026-12-04: the
+`Tables` field cost 1.5 to 2 % and was moved to the host ("Performance at VHEE
+energies, and the default path on CUDA", above).
+
+**Option A, the transported air, 2026-12-04.** `air_gap="transport"` makes the box
+minus the grid one more region of both step loops, with the voxels' physics in a
+homogeneous medium and no voxels. `"auto"` now resolves to it for `run`, and stays
+`"analytic"` for `run_dij`. Navigation is two boxes: from a point in the air the
+region ends where a straight path enters the grid or leaves the box
+(`air_region_distance`), and that surface takes the voxel face's place in the
+electron substep cap, the second-chord rule and the crossing nudge along the face
+normal, so the boundary handling is the voxels' own. Photons are tracked analogically
+in the air (its own total cross-section against the region's surface), by Woodcock in
+the grid; a Woodcock flight leaving the grid restarts from its surface, which the
+memoryless free path makes exact. Energy left in the air goes to the escaped ledger,
+so the books close as before. The exterior-air long steps were not reused: they exist
+to lift the gyration cap inside voxels under a field, and the air outside the grid is
+field-free, as the vacuum there always was. One parameter is new,
+`AIR_SUBSTEP_MAX_CM` (5 cm; the maintainer confirmed the value on 2026-12-04 and asked
+for it to be configurable, so it is the default of `AirGap.max_substep`): without it a 15 MeV electron crossed 100 cm of air in one
+hinge, whose lateral second moment is right but whose shape is not (interquartile
+variance 0.47 of Fermi-Eyges); with it the spread is Gaussian to the measurement's
+resolution (table in its docstring). Measured checks: the per-plane lateral variance
+of a 15 MeV pencil after 50 cm of air is the Fermi-Eyges value at the unrestricted
+scattering power, the mean energy the CSDA one; a water "air" box around a small
+water grid returns what water voxels return, reference against Warp agrees on CPU and
+CUDA, and the default kernels' generated CUDA is unchanged apart from dead
+compile-time constants. At 2 million histories the water box resolves a step-size
+effect: at the shipped substep fraction a 10 MeV electron field gets +0.4 to +0.7 % in
+the deeper layers of the small grid against water voxels (chi-squared 155 on 64
+voxels), because substeps in the box are not cut at the 1 cm faces. That is the size
+of the voxels' own dependence on voxel size (0.5 cm voxels move the last layer by
+-0.7 %), and at substep fraction 0.05 the layers agree within 0.13 % (chi-squared 76
+on 64), which the validation tier gates. A 100 MeV spot after 50 cm of air
+(`examples/air_gap_demo.py`) shows what the forward run and the Dij differ by: 2 %
+more skin dose on the axis and 5 to 10 % less 0.5 cm off it under transport (the
+Goudsmit-Saunderson core and tail against the analytic Gaussian, and air-made delta
+rays), depth doses within 1 %. Comparing A with B exposed an error in B: the analytic
+crossing sampled each projected plane with the whole polar mean square `T L`, a spot
+√2 too wide; it now takes half, as the Fermi-Eyges projected moments say
+(`fix(physics)` before the model). With that, A and B agree at the grid face within
+the hard-collision share of the scattering power B leaves out (4 % of the variance in
+air at 15 MeV).
+
 ## Energy domain and append-only grids, 2026-11-12
 
 Groundwork for energies above 20 MeV, without a scope change: AGENTS.md sections 1 and 6
@@ -1435,6 +3716,52 @@ The fix was a maintainer decision. It moves water's radiative stopping by about 
 the total stopping power at 20 MeV and under 0.05 % below 8 MeV, and under 0.05 % in the
 CSDA range from 6 to 20 MeV. That is too small to resolve in a transport-level dose
 comparison, so none was run.
+
+## Compiled tables widened at launch, 2026-12-04
+
+Maintainer decision: no 300 MeV default table. A run above a compiled table's top runs
+on **the same table, compiled wider**, which the engine obtains at launch. This
+supersedes "no automatically cached compiled table" in the 2026-11-12 record above.
+
+- **The file says how it was built.** The manifest carries a recipe: strategy, PCUT,
+  ECUT, `delta_cut`, the reference node count and grid rule, `e_max`, the materials, the
+  SHA-256 of the two EPICS files, the dtype, the format version and the compiling
+  build. It is an optional key, so the format stays version 2: old files load, and
+  older builds read new ones. A table without a recipe is not widened; its domain error
+  names the `--e-max` to recompile with.
+- **The ladder is 100, 300 and 1000 MeV.** The run's ceiling is rounded up to the next
+  rung, so nearby energies share one cache entry (every ceiling from 100 to 300 MeV,
+  so the upper VHEE range with its positron margin, shares one table). The ladder stops at 1 GeV because the radiative stopping
+  of the default strategy is anchored on ESTAR, which ends there; EPDL and EEDL would
+  reach 100 GeV. A wider table costs compile time and a few MB, nothing per run: the
+  kernel tables span the run's own energies. A single 1 GeV rung was the alternative.
+  It is simpler, but every first VHEE run would then compile 1013 photon and 1259
+  electron nodes above the 2048-node reference span, against 348 and 433 at 100 MeV and
+  665 and 827 at 300 MeV.
+- **The cache is content-addressed and write-once.** The key is the digest of the full
+  widened recipe; the compiling build is part of it, so a release never reuses another
+  release's entry. Entries are written to a temporary file and hard-linked into place,
+  so an existing entry is never rewritten. `PYRADMC_TABLE_CACHE_DIR` relocates the
+  cache, which defaults to `~/.cache/pyradmc/tables`.
+- **The widened table must be the user's table, checked.** It must repeat every node
+  and value of the original, bit for bit; otherwise the compiler has changed since the
+  original was built and the run is refused. Only libraries matching this release's
+  pinned digests are compiled from, and a run never downloads.
+- **Lookups below the original top are bit-identical.** The lookup's inverse spacing is
+  now taken over the 30 MeV reference span when a recipe is present. Before, the spacing
+  over the full span differed in the last bits between a 30 MeV and a wider table, and
+  moved the reference transport by up to 2e-13 relative (measured on a 6 MeV electron
+  pencil in the fast tier). A 30 MeV table's spacing is unchanged, and so is that of a
+  file without a recipe. One edge remains: the restricted-range and bremsstrahlung-step
+  grids (64 MeV reference) each have an interval straddling 30 MeV, which reads the
+  narrow table's clamped value above its top. Queries above 29.96 MeV (range) or 29.8
+  MeV (bremsstrahlung step, used only under an explicit `"bethe-heitler"` at or below
+  the threshold) differ by about 1e-9 relative between the two tables. Matching them
+  would move the 30 MeV table's own numbers, so that was not done.
+- **The engine hands the run to a sibling.** The sibling is the same engine built over
+  the widened source, so every table, grid and majorant is derived from the widened
+  table by the ordinary construction path. The engine keeps it per rung, records the
+  widening in `RunProvenance.cross_section_extension`, and logs it at INFO.
 
 ## Stochastic Dij truncation, 2026-11-25
 
@@ -1494,3 +3821,2981 @@ instantiation would round the stored threshold; Warp types bare literals as floa
 the rule writes them as `Float64(...)`. Porting the device hash to the host to make the
 two bit-identical was considered and not done: it would create a cross-target stream
 contract that AGENTS.md section 2.3 rules out.
+
+## Device-resident Dij memory, 2026-12-04
+
+**The defect.** `run_dij_device` keeps every beamlet group's compacted block on the
+device and concatenates them there; the automatic group size budgets the dense group
+maps and the queues, not that output. Reproduced on the RTX A6000 with the 200 MeV
+water plan of the Dij-size record above (400 spots, 2.07e6 voxels, 1e5 histories per
+spot, `truncation=0`, a 6.02 GB matrix), Warp mempool high-water marks:
+
+| run | group | after the group loop | whole call |
+|---|---|---|---|
+| before, explicit group | 50 | 12.38 GB | 15.91 GB |
+| before, 16 GB free (emulated) | auto: 120 | 16.04 GB | 16.09 GB |
+| after, explicit group | 50 | 12.38 GB | 12.38 GB |
+| after, auto | auto: 400 | 31.24 GB | 31.24 GB |
+| after, 16 GB free (emulated) | auto: 120, then 107, 106 | 15.35 GB | 15.35 GB |
+| after, 10 GB free (emulated) | auto: 75 | raised after 75 of 400 beamlets | 7.40 GB |
+
+The concatenation was the peak: after the loop 9.89 GB stayed resident (3.87 GB of
+tables, queues and geometry and the 6.02 GB of blocks), and the old code allocated all
+three output arrays before releasing any block, a second full copy. On a card with 16 GB
+free (emulated by capping the reported free memory; the GPU was shared, so no real
+out-of-memory was provoked) the auto group of 120 already exceeded it in the loop: dense
+maps of 5.97 GB beside the growing blocks, failing at the last group's compaction after
+the whole transport.
+
+**The fix.** Two parts, both scheduling only. The concatenation now builds one array at a
+time and releases each block's array once copied, so it needs the matrix plus a third
+(32 bytes an entry) instead of twice it. And the device path books its output after every
+group (`_DeviceOutputPlan`): against 90 % of the memory free once the transport state is
+allocated, plus the dense maps (released before the concatenation), it needs
+`dense + 24 * nnz` in the loop and `32 * nnz` to concatenate, with `nnz` projected from
+the mean entries per column so far. If the dense maps no longer fit beside the projection
+an auto-sized group shrinks for the groups still to come (a reallocation of the dense maps,
+milliseconds); if the matrix cannot fit, or the group is explicit, a `MemoryError` is
+raised before the next group's transport, naming the projected size, the memory and the
+remedies (`run_dij`, a coarser `scoring_grid`, fewer beamlets per call, or an explicit
+group that fits). A block is also checked exactly before it is allocated, so a run whose
+later columns are fuller than the projection still raises clearly. The emulated 10 GB card
+raised after 13.6 s instead of failing after the full transport (about 53 s):
+
+> run_dij_device cannot keep this Dij on cuda:0: after 75 of 400 beamlets it is projected
+> at 5.95 GB (247874342 entries of 24 bytes), and holding and concatenating it on the
+> device needs 7.93 GB; it may use 7.08 GB (90% of the 3.72 GB free once the transport
+> state was allocated, plus the 3.73 GB of dense group maps it can release). Stopped
+> before transporting the remaining 325 beamlets. Use run_dij, which assembles the matrix
+> in host memory, a coarser scoring_grid, or fewer beamlets per call (about 356 fit).
+
+(Quoted with the final wording; the run itself printed the same numbers.) The largest
+matrix the route now holds is about three quarters of that budget, roughly two thirds of
+the memory free beside the transport state, against about half before: estimated, not
+measured, about 31 GB instead of 19 GB on the A6000 at 200 MeV.
+
+**Not done.** Reserving an output share in the auto group size: the output is unknown
+before the transport, so any reserve would narrow every group, costing launch width on
+the matrices that fit. It is not needed for the first group: with one lane a group's
+block is at most its own dense maps (24 bytes per kept entry against 24 bytes per voxel),
+and the auto size leaves about as much free as it gives the maps, so the projection is
+there before the second group. A host round trip in the concatenation would bring the
+peak to the matrix itself, but it is exactly the copy this route exists to avoid.
+
+**Bit identity.** Every completed run above hashed (SHA-256 of `indptr`, `indices`,
+`dose`, `sigma`) identically to the unfixed group-50 run. `tests/dij/test_dij_device_memory.py`
+pins the shrunk run against other groupings and chunk sizes, hard and stochastic, on CPU
+and CUDA (two batch lanes included), and the early raise; the plan's arithmetic is pinned
+in `tests/unit/test_dij_device_output_plan.py`. `run_dij` is unchanged.
+
+## Clinical-screening GS nodes, 2026-12-10 (awaiting the maintainer's decision)
+
+**Follow-up:** the maintainer approved bounded A+B after reviewing this study.
+The measurement below describes the pre-adoption state; the implementation
+and validation outcome are recorded under "Clinical-screening GS integration,
+2026-12-10" below.
+
+**Measurement only. Shipped physics, defaults, tolerances and GS cache version 2
+are unchanged.** This study starts at `c2d83d1` on `vhee-clinical-gs`.
+Experimental constructors and raw results are in the ignored
+`local_clinical_gs/` directory of its worktree. Every process pins `PYTHONPATH`
+to that worktree; each arm has its own GS cache. The reference transport loop,
+production sampler and Warp kernels are untouched.
+
+**Variants.** S is shipped. A uses the existing planar construction, including its
+widest-bin law, for previously legacy composition nodes with `Lambda < 300`
+and `theta2 <= 0.03` (the input strength `2 Lambda G1`). B keeps the legacy bin means exactly and fits the existing
+truncated-Rutherford widest-bin law to that construction's own normalized bin
+mean and lower edge, capped at 180 degrees. A+B applies A and then B to the
+remaining legacy nodes. Already-planar VHEE nodes are unchanged in every arm.
+A includes the tail law on the nodes it replaces: separating that law from the
+planar construction would reproduce the previously measured defect.
+A cache audit over 5184 shared nodes verifies B's body bins are bit-identical
+to S and A's rows outside its criterion are unchanged.
+Beyond A's angular boundary, composition remains the legacy Monte Carlo build
+below Lambda 300 and the legacy Legendre series above it.
+
+**Planar validity.** This is a conservative construction criterion, not an energy
+switch. The leading raw first-moment curvature error is `theta2 / 4`, at most
+0.75% at the chosen boundary. Against the converged spherical GS series with
+60-digit closed-form Legendre moments, at theta2 0.03 the largest normalized
+median / p90 / p99 errors are 0.377 / 0.119 / 0.474%; at 0.1 they are
+0.999 / 0.191 / 1.628%. The comparison scans water and cortical bone at
+0.2, 0.5, 1, 2, 6, 20 and 30 MeV and theta2 0.003, 0.01, 0.03, 0.1, 0.3 and 1.
+These bounds describe the continuous construction, before 512-bin discretization.
+The boundary was selected before the main dose measurements. All composition
+strengths below 300 qualify above approximately 2.55 MeV in water, 2.55 in lung,
+3.12 in cortical bone and 2.35 in adipose; at 1 MeV only Lambda below
+75.9 / 76.1 / 55.2 / 86.2 qualifies, respectively. Actual interpolation keys
+straddle these energy equivalents.
+
+**Table accuracy.** The scan covers all 3248 keys with
+`ix = -72..-44`, `iy = -111..0`, `eta = exp(ix/4)`,
+`theta2 = exp(iy/4)`: the bracketing screening columns for 1–30 MeV in water,
+lung, cortical bone and adipose, and strengths up to theta2 1. Of these, 1236 have
+Lambda at least 1. Their percentile oracle is explicit spherical composition
+below Lambda 300 (four fixed seeds, 12500 histories each), and a converged
+closed-form spherical series above it. A separate 120-case material/energy
+scan uses 1, 2, 6, 12, 20 and 30 MeV and Lambda 1, 10, 100, 299 and 520.
+The raw legacy first moment on the actually shipped legacy nodes is
+0.6733–1.1741 of exact. A's raw planar moment on selected nodes is
+1.000008–1.004435 of exact; normalization removes that mean error.
+Before normalization, the legacy P2/P10 deficit ratios span
+0.7171-1.2029 / 0.8719-1.2169; on the nodes A replaces, planar ratios span
+1.000007-1.003926 / 1.000007-1.001828. B inherits the legacy raw construction.
+The normalized higher moments below include the sampled widest-bin law.
+All four arms' numerically integrated sampler first moments on the Lambda-at-least-1 scan agree with
+the exact anchor within 6.1e-8 relative (numerical tail quadrature).
+
+Across each arm's entire Lambda-at-least-1 scan, the raw deficit-ratio ranges
+(including the nodes deliberately left legacy) are:
+
+| Arm | Raw P1 ratio | Raw P2 ratio | Raw P10 ratio |
+|---|---|---|---|
+| S / B | 0.67329-1.17405 | 0.71711-1.20294 | 0.87193-1.21687 |
+| A / A+B | 0.94067-1.12963 | 0.96812-1.07357 | 0.98217-1.01504 |
+
+S/B's low P1/P2/P10 key is (-69,-33); their high P1/P2 key is (-60,-27)
+and high P10 key is (-70,-53). A/A+B's low P1/P2/P10 keys are
+(-46,-9) / (-44,-7) / (-51,-13), and their high keys are
+(-52,-14) / (-52,-14) / (-51,-14). These A/A+B extremes remain legacy.
+
+Worst-node errors below are percentages; percentile errors carry the explicit
+oracle's seed SEM where applicable. These are maxima selected from a scan,
+not unbiased estimates of a typical error.
+
+| Arm | Median error | p90 error | p99 error | Worst error in 1−P2 | Worst error in 1−P10 |
+|---|---:|---:|---:|---:|---:|
+| S | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +8.90 | +34.46 |
+| A | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | +5.60 | +8.72 |
+| B | +47.48 ± 0.63 | +46.56 ± 1.18 | +45.62 ± 2.45 | +7.03 | +28.60 |
+| A+B | −12.46 ± 0.40 | −12.51 ± 0.74 | −18.57 ± 3.71 | −4.81 | −8.59 |
+
+The S/B percentile worst keys are (-69,-33), (-67,-45), (-68,-29):
+eta 3.224e-8 / 5.316e-8 / 4.140e-8, Lambda 124.66 / 3.884 / 268.03.
+A/A+B's median and p90 worst key is (-52,-14), eta 2.260e-6,
+theta2 0.030197, Lambda 278.33, just beyond the conservative planar boundary;
+their p99 worst key is (-46,-14), Lambda 70.97. These remain legacy composition
+nodes. B cannot repair their normalized core: it preserves every body bin.
+The higher-moment worst keys for S are (-46,-31) / (-58,-42); for A,
+(-70,-30) for both; for B, (-56,-32) / (-67,-45); and for A+B,
+(-49,-14) / (-52,-14). The first-moment anchor alone never certified the shape.
+
+**Rare-scatter qualification.** In the remaining 2012 keys with Lambda below 1,
+relative percentile errors are undefined at the ballistic atom. S and B have
+472 zero-mean rows, whose largest omitted first moment is 4.87e-10 absolute.
+A and A+B remove those zero rows, with first-moment error at most 2.16e-12
+absolute, but do not make the fixed-bin representation exact: at key (-44,-111)
+their relative error in 1−P10 is +62.6%, an absolute 9.40e-12.
+When the widest bin's lower edge is zero, the existing fitted law returns
+`t = 0`; A+B is therefore not a uniform-percent-accuracy angular sampler at
+arbitrarily small Lambda. The node scan does not cover theta2 above 1; the dose
+runs and validation gates use their complete reachable grids.
+
+**Step-length invariance.** Constant energy, water and bone at 6 and 20 MeV,
+total Lambda 1000, divided into 1, 4, 10 or 100 steps; actual four-node
+bilinear rows and the production sampling formula, spherical rotations.
+Eight independent samples of 12500 histories per arm; the truth independently
+composes 1000 single scatters per history. For 100 steps the median / p90 / p99
+relative errors are:
+
+| Medium, energy | S | A | B | A+B |
+|---|---|---|---|---|
+| water, 6 MeV | +8.0 / +40.1 / −21.1% | −0.7 / +0.0 / −0.9% | −0.1 / +3.3 / +6.6% | same as A |
+| water, 20 MeV | +8.9 / +76.6 / −4.3% | −0.7 / −0.0 / −1.1% | −1.3 / −0.3 / +0.6% | same as A |
+| bone, 6 MeV | −1.3 / +41.5 / −19.8% | −0.7 / +0.1 / −0.9% | −8.4 / −2.9 / +8.9% | same as A |
+| bone, 20 MeV | +13.3 / +66.9 / −8.2% | −0.7 / −0.0 / −1.1% | +3.1 / +4.5 / +5.0% | same as A |
+
+Across the displayed step comparisons, one-standard-error uncertainties in
+the median / p90 / p99 errors range over 0.69–0.86 / 0.72–1.72 /
+2.25–4.56 percentage points, including both sampled arms.
+
+For the single long step, a deterministic comparison with the converged spherical
+CDF gives a p99 error of −5.21 to −5.51% in all four cases; adding a
+widest-bin tail does not move this body-bin quantile. The empirical p99
+averaged over the eight small batches instead read about +7%: an atom-boundary
+effect, not the distribution's exact quantile. A separate 100-seed scan at
+20 MeV water confirms that finite-batch quantile bias. The many-step
+quantiles above have continuous distributions after azimuthal composition.
+This test isolates angular composition, not the spatial hinge or interface
+handling. Exact Legendre moment propagation separately checks the composed law.
+Across all four cases and all 1/4/10/100-step choices, the largest absolute
+P2/P10 deficit errors are S 7.10/27.29%, A 4.34/1.40%, B 6.13/18.21%,
+and A+B 0.87/0.53%. For the single long step, B and A+B improve P2 to
+0.052-0.348% and P10 to -0.018 to +0.056%; their unchanged body-bin p99
+above shows why a few accurate moments are not a complete shape certificate.
+
+**Dose setup and statistics.** EPICS tabulated data compiled through 30 MeV,
+full auto physics, default ECUT/PCUT, no field or exterior air. Voxels are 2.5 mm
+in a 12×12×20 cm phantom. Electron beams are parallel, uniform 4×4 cm fields,
+at 6, 12 and 20 MeV. The slab replaces water by cortical bone at z=1–1.5 cm and
+lung at z=2–4 cm (density 0.26); the remainder is water. The photon case is the
+Ali–Rogers Varian 6 MV spectrum, 4×4 cm at the surface, point source 100 cm
+upstream, in water. Electron output remains uncertified research output.
+
+Each arm uses 16 fixed seeds `20261210 + 104729*k`, k=0..15, paired within a
+backend and across variants/fractions. CUDA uses 2e6 electron or 1e7 photon
+histories per seed; reference uses 1000 per seed. Every run scores ten batches.
+Uncertainties here come from the independent seed replicates, preserving all
+spatial and paired-arm covariance; voxel sigmas are never summed in quadrature.
+Zero displayed uncertainty, particularly in the sparse reference photon arm,
+can mean no changed history was observed; it is not evidence of exact agreement.
+Nonlinear endpoint errors use 4000 paired seed-bootstrap replicates, fixed
+bootstrap seed 20261211. There is no cross-target equality assertion, seed
+selection, statistical retry or tolerance change in this study.
+
+PDD averages the central 2×2 cm. R50 is a descending linear crossing; Rp is
+the steepest-gradient tangent's intersection with the mean distal background
+in the last 2 cm. The surface score is the first 2.5 mm layer, not a z=0 skin
+dose. Penumbra is the mean left/right 80–20% width, averaged over 5 mm of
+depth at 1.5 / 3 / 5 cm for 6 / 12 / 20 MeV electrons, and 5 cm for photons;
+the lateral profile averages the central 2 cm in y. Sub-voxel changes are
+changes of these interpolation estimators, not claims of sub-voxel spatial
+accuracy. The 0.02 arm is a finer-step comparison; this study does not establish
+that it is converged.
+
+![Paired clinical GS dose changes](assets/clinical_gs_20261210.png)
+
+**CUDA PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.047 ± 0.011 | -0.098 ± 0.006 | -0.088 ± 0.006 |
+| water, 6 MeV e | 0.02 | -0.112 ± 0.006 | -0.605 ± 0.009 | -0.641 ± 0.009 |
+| water, 12 MeV e | 0.20 | +0.049 ± 0.025 | +0.245 ± 0.004 | +0.250 ± 0.004 |
+| water, 12 MeV e | 0.02 | +0.127 ± 0.029 | +0.456 ± 0.011 | +0.556 ± 0.027 |
+| water, 20 MeV e | 0.20 | -0.053 ± 0.022 | +0.398 ± 0.012 | +0.413 ± 0.017 |
+| water, 20 MeV e | 0.02 | +0.113 ± 0.035 | +0.743 ± 0.014 | +0.796 ± 0.026 |
+| slab, 6 MeV e | 0.20 | -0.038 ± 0.008 | -0.109 ± 0.005 | -0.099 ± 0.007 |
+| slab, 6 MeV e | 0.02 | -0.112 ± 0.005 | -0.661 ± 0.008 | -0.705 ± 0.010 |
+| slab, 12 MeV e | 0.20 | +0.059 ± 0.023 | -0.420 ± 0.008 | -0.407 ± 0.009 |
+| slab, 12 MeV e | 0.02 | +0.093 ± 0.026 | -0.697 ± 0.011 | -0.734 ± 0.012 |
+| slab, 20 MeV e | 0.20 | +0.075 ± 0.033 | +0.359 ± 0.005 | +0.383 ± 0.011 |
+| slab, 20 MeV e | 0.02 | +0.103 ± 0.022 | +0.646 ± 0.009 | +0.681 ± 0.015 |
+| water, 6 MV photons | 0.20 | -0.043 ± 0.011 | -0.017 ± 0.008 | +0.050 ± 0.008 |
+| water, 6 MV photons | 0.02 | -0.050 ± 0.015 | -0.034 ± 0.013 | -0.076 ± 0.018 |
+
+**REF PDD changes.**
+CUDA: largest absolute change above 10% of the shipped maximum, selected after measurement.
+Reference: change at that CUDA-selected depth, avoiding a second noisy maximum.
+Signed % of each backend's shipped D_max ± paired seed SEM.
+
+| Geometry / beam | Fraction | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | 0.20 | -0.160 ± 0.523 | -0.132 ± 0.185 | -0.202 ± 0.244 |
+| water, 6 MeV e | 0.02 | +0.391 ± 0.458 | -0.725 ± 0.493 | -0.315 ± 0.599 |
+| water, 12 MeV e | 0.20 | +1.424 ± 1.124 | +0.246 ± 0.226 | +0.520 ± 0.220 |
+| water, 12 MeV e | 0.02 | -1.711 ± 2.027 | -0.612 ± 0.585 | -1.282 ± 1.989 |
+| water, 20 MeV e | 0.20 | -1.036 ± 1.149 | +0.301 ± 0.494 | -1.353 ± 1.301 |
+| water, 20 MeV e | 0.02 | -2.565 ± 1.330 | +0.775 ± 0.575 | +1.137 ± 1.206 |
+| slab, 6 MeV e | 0.20 | +0.080 ± 0.360 | -0.331 ± 0.192 | -0.341 ± 0.216 |
+| slab, 6 MeV e | 0.02 | +0.002 ± 0.545 | -0.768 ± 0.605 | -0.544 ± 0.825 |
+| slab, 12 MeV e | 0.20 | -0.908 ± 1.029 | -0.189 ± 0.414 | +0.188 ± 0.541 |
+| slab, 12 MeV e | 0.02 | +0.447 ± 1.215 | -0.576 ± 0.438 | -0.411 ± 0.517 |
+| slab, 20 MeV e | 0.20 | -0.745 ± 1.006 | +0.538 ± 0.402 | +0.405 ± 0.537 |
+| slab, 20 MeV e | 0.02 | +2.724 ± 1.893 | +0.124 ± 0.597 | +0.766 ± 0.880 |
+| water, 6 MV photons | 0.20 | +0.002 ± 0.007 | +0.000 ± 0.000 | -1.093 ± 0.823 |
+| water, 6 MV photons | 0.02 | -0.296 ± 0.928 | +2.745 ± 2.830 | +0.029 ± 1.382 |
+
+**CUDA endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.004 ± 0.001 | -0.001 ± 0.003 | +0.012 ± 0.002 | -0.003 ± 0.004 |
+| 6 MeV e | 0.20 | B | +0.002 ± 0.000 | +0.002 ± 0.000 | -0.098 ± 0.005 | -0.001 ± 0.002 |
+| 6 MeV e | 0.20 | A+B | +0.005 ± 0.001 | -0.000 ± 0.003 | -0.088 ± 0.006 | -0.002 ± 0.005 |
+| 6 MeV e | 0.02 | A | +0.008 ± 0.002 | -0.008 ± 0.003 | +0.034 ± 0.002 | -0.010 ± 0.007 |
+| 6 MeV e | 0.02 | B | +0.034 ± 0.001 | +0.010 ± 0.001 | +0.068 ± 0.007 | -0.019 ± 0.004 |
+| 6 MeV e | 0.02 | A+B | +0.038 ± 0.002 | -0.001 ± 0.003 | +0.093 ± 0.008 | -0.026 ± 0.005 |
+| 12 MeV e | 0.20 | A | +0.012 ± 0.006 | +0.005 ± 0.015 | +0.003 ± 0.001 | -0.010 ± 0.007 |
+| 12 MeV e | 0.20 | B | +0.022 ± 0.003 | -0.005 ± 0.004 | +0.245 ± 0.004 | -0.001 ± 0.003 |
+| 12 MeV e | 0.20 | A+B | +0.029 ± 0.006 | +0.006 ± 0.015 | +0.250 ± 0.004 | -0.007 ± 0.006 |
+| 12 MeV e | 0.02 | A | +0.026 ± 0.005 | +0.023 ± 0.014 | +0.018 ± 0.001 | -0.048 ± 0.007 |
+| 12 MeV e | 0.02 | B | +0.104 ± 0.002 | +0.046 ± 0.003 | +0.286 ± 0.003 | -0.052 ± 0.004 |
+| 12 MeV e | 0.02 | A+B | +0.130 ± 0.005 | +0.069 ± 0.013 | +0.308 ± 0.004 | -0.097 ± 0.008 |
+| 20 MeV e | 0.20 | A | -0.002 ± 0.012 | -0.107 ± 0.039 | +0.002 ± 0.001 | -0.002 ± 0.008 |
+| 20 MeV e | 0.20 | B | +0.115 ± 0.005 | +0.003 ± 0.013 | +0.111 ± 0.002 | -0.027 ± 0.002 |
+| 20 MeV e | 0.20 | A+B | +0.109 ± 0.013 | -0.091 ± 0.040 | +0.112 ± 0.003 | -0.026 ± 0.010 |
+| 20 MeV e | 0.02 | A | +0.054 ± 0.014 | +0.002 ± 0.053 | +0.002 ± 0.001 | +0.008 ± 0.010 |
+| 20 MeV e | 0.02 | B | +0.313 ± 0.007 | +0.131 ± 0.014 | +0.115 ± 0.003 | -0.084 ± 0.006 |
+| 20 MeV e | 0.02 | A+B | +0.356 ± 0.014 | +0.120 ± 0.057 | +0.119 ± 0.003 | -0.082 ± 0.011 |
+| 6 MV photons | 0.20 | A | — | — | -0.001 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.20 | B | — | — | +0.012 ± 0.003 | +0.000 ± 0.001 |
+| 6 MV photons | 0.20 | A+B | — | — | +0.011 ± 0.004 | -0.002 ± 0.002 |
+| 6 MV photons | 0.02 | A | — | — | -0.016 ± 0.005 | +0.001 ± 0.002 |
+| 6 MV photons | 0.02 | B | — | — | -0.007 ± 0.011 | -0.002 ± 0.001 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.016 ± 0.013 | +0.000 ± 0.002 |
+
+**REF endpoint changes in water.** R50, Rp and 80–20% penumbra in mm;
+surface-layer dose in % of shipped D_max. Errors are paired-bootstrap SEMs.
+
+| Beam | Fraction | Variant | ΔR50 | ΔRp | Δsurface | Δpenumbra |
+|---|---:|---|---:|---:|---:|---:|
+| 6 MeV e | 0.20 | A | +0.003 ± 0.061 | +0.020 ± 0.144 | -0.173 ± 0.164 | +0.008 ± 0.276 |
+| 6 MeV e | 0.20 | B | +0.058 ± 0.015 | -0.065 ± 0.038 | -0.132 ± 0.176 | +0.016 ± 0.136 |
+| 6 MeV e | 0.20 | A+B | +0.039 ± 0.064 | +0.025 ± 0.140 | -0.202 ± 0.235 | -0.059 ± 0.302 |
+| 6 MeV e | 0.02 | A | +0.083 ± 0.066 | -0.026 ± 0.133 | +0.007 ± 0.184 | -0.201 ± 0.539 |
+| 6 MeV e | 0.02 | B | -0.015 ± 0.040 | -0.061 ± 0.035 | +0.062 ± 0.268 | +0.061 ± 0.410 |
+| 6 MeV e | 0.02 | A+B | +0.103 ± 0.080 | -0.084 ± 0.133 | -0.083 ± 0.273 | -0.392 ± 0.545 |
+| 12 MeV e | 0.20 | A | +0.282 ± 0.244 | -0.296 ± 0.484 | +0.201 ± 0.141 | +0.023 ± 0.357 |
+| 12 MeV e | 0.20 | B | -0.011 ± 0.059 | -0.224 ± 0.188 | +0.246 ± 0.219 | +0.150 ± 0.226 |
+| 12 MeV e | 0.20 | A+B | +0.316 ± 0.268 | -0.323 ± 0.490 | +0.520 ± 0.216 | +0.072 ± 0.368 |
+| 12 MeV e | 0.02 | A | -0.064 ± 0.263 | -0.307 ± 0.682 | -0.019 ± 0.164 | +0.321 ± 0.514 |
+| 12 MeV e | 0.02 | B | -0.117 ± 0.161 | -1.006 ± 0.764 | +0.390 ± 0.186 | +0.271 ± 0.244 |
+| 12 MeV e | 0.02 | A+B | -0.094 ± 0.278 | -0.404 ± 0.636 | +0.326 ± 0.221 | +0.149 ± 0.521 |
+| 20 MeV e | 0.20 | A | -0.860 ± 0.691 | -1.395 ± 2.065 | -0.036 ± 0.239 | -0.940 ± 0.664 |
+| 20 MeV e | 0.20 | B | -0.031 ± 0.210 | -0.304 ± 0.981 | -0.100 ± 0.154 | +0.100 ± 0.400 |
+| 20 MeV e | 0.20 | A+B | -0.995 ± 0.692 | -0.962 ± 2.209 | +0.028 ± 0.187 | -1.096 ± 0.748 |
+| 20 MeV e | 0.02 | A | -0.700 ± 0.990 | +3.299 ± 3.106 | -0.030 ± 0.192 | +0.428 ± 0.645 |
+| 20 MeV e | 0.02 | B | +0.021 ± 0.397 | +4.538 ± 2.634 | +0.313 ± 0.166 | -0.351 ± 0.533 |
+| 20 MeV e | 0.02 | A+B | -0.756 ± 0.969 | +1.275 ± 3.593 | +0.333 ± 0.237 | +0.154 ± 0.794 |
+| 6 MV photons | 0.20 | A | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.20 | B | — | — | +0.000 ± 0.000 | +0.000 ± 0.000 |
+| 6 MV photons | 0.20 | A+B | — | — | -0.000 ± 0.000 | -0.487 ± 0.767 |
+| 6 MV photons | 0.02 | A | — | — | -0.033 ± 0.027 | -0.117 ± 1.611 |
+| 6 MV photons | 0.02 | B | — | — | +0.000 ± 0.000 | -0.022 ± 0.677 |
+| 6 MV photons | 0.02 | A+B | — | — | -0.033 ± 0.027 | -0.119 ± 1.608 |
+
+**CUDA step-fraction dependence.** 0.20 minus 0.02, % of each variant's
+0.02 D_max; maximum selected as above.
+
+| Geometry / beam | Shipped | A | B | A+B |
+|---|---:|---:|---:|---:|
+| water, 6 MeV e | -1.201 ± 0.031 | -1.206 ± 0.027 | -1.418 ± 0.031 | -1.421 ± 0.027 |
+| water, 12 MeV e | -0.481 ± 0.026 | -0.523 ± 0.021 | -0.757 ± 0.034 | -0.837 ± 0.036 |
+| water, 20 MeV e | +0.392 ± 0.041 | +0.308 ± 0.046 | -0.359 ± 0.029 | -0.403 ± 0.030 |
+| slab, 6 MeV e | -1.184 ± 0.042 | -1.227 ± 0.034 | -1.396 ± 0.044 | -1.444 ± 0.036 |
+| slab, 12 MeV e | -0.561 ± 0.020 | -0.545 ± 0.017 | -0.619 ± 0.023 | -0.662 ± 0.032 |
+| slab, 20 MeV e | +0.329 ± 0.040 | +0.310 ± 0.043 | -0.302 ± 0.025 | -0.395 ± 0.028 |
+| water, 6 MV photons | +0.227 ± 0.087 | +0.234 ± 0.081 | +0.219 ± 0.084 | +0.221 ± 0.078 |
+
+**Slab interface regions, CUDA.** Changes in % of shipped D_max ± paired seed SEM.
+Water before bone is z=0.75–1 cm; bone 1–1.5 cm; lung entrance 2–2.25 cm;
+lung exit 3.75–4 cm; water after lung 4–4.25 cm. All use the central 2×2 cm.
+
+| Energy | Fraction | Variant | Water before bone | Bone | Lung entrance | Lung exit | Water after lung |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 6 | 0.20 | A | -0.038 ± 0.008 | -0.014 ± 0.005 | +0.025 ± 0.023 | -0.012 ± 0.013 | -0.007 ± 0.005 |
+| 6 | 0.20 | B | +0.009 ± 0.007 | +0.025 ± 0.002 | +0.009 ± 0.003 | +0.006 ± 0.002 | +0.003 ± 0.001 |
+| 6 | 0.20 | A+B | -0.021 ± 0.010 | +0.021 ± 0.006 | +0.033 ± 0.023 | -0.011 ± 0.013 | -0.006 ± 0.005 |
+| 6 | 0.02 | A | -0.112 ± 0.005 | -0.025 ± 0.007 | +0.058 ± 0.023 | -0.003 ± 0.018 | -0.013 ± 0.005 |
+| 6 | 0.02 | B | -0.565 ± 0.015 | +0.041 ± 0.006 | +0.182 ± 0.007 | +0.039 ± 0.004 | +0.013 ± 0.001 |
+| 6 | 0.02 | A+B | -0.660 ± 0.017 | +0.030 ± 0.010 | +0.216 ± 0.019 | +0.032 ± 0.017 | -0.001 ± 0.005 |
+| 12 | 0.20 | A | +0.012 ± 0.004 | +0.009 ± 0.003 | +0.016 ± 0.016 | +0.019 ± 0.015 | +0.020 ± 0.016 |
+| 12 | 0.20 | B | -0.420 ± 0.008 | -0.183 ± 0.005 | +0.202 ± 0.007 | +0.039 ± 0.009 | -0.013 ± 0.008 |
+| 12 | 0.20 | A+B | -0.407 ± 0.009 | -0.179 ± 0.006 | +0.226 ± 0.018 | +0.038 ± 0.018 | -0.014 ± 0.015 |
+| 12 | 0.02 | A | +0.029 ± 0.005 | -0.002 ± 0.005 | -0.038 ± 0.023 | +0.067 ± 0.024 | +0.078 ± 0.026 |
+| 12 | 0.02 | B | +0.034 ± 0.010 | -0.533 ± 0.007 | +0.015 ± 0.014 | +0.523 ± 0.013 | +0.406 ± 0.007 |
+| 12 | 0.02 | A+B | +0.069 ± 0.010 | -0.553 ± 0.008 | -0.045 ± 0.021 | +0.585 ± 0.026 | +0.470 ± 0.028 |
+| 20 | 0.20 | A | +0.006 ± 0.002 | +0.001 ± 0.003 | -0.002 ± 0.011 | +0.000 ± 0.013 | +0.026 ± 0.009 |
+| 20 | 0.20 | B | +0.092 ± 0.004 | -0.164 ± 0.004 | -0.094 ± 0.008 | +0.346 ± 0.007 | +0.359 ± 0.005 |
+| 20 | 0.20 | A+B | +0.097 ± 0.004 | -0.160 ± 0.005 | -0.093 ± 0.011 | +0.345 ± 0.015 | +0.383 ± 0.011 |
+| 20 | 0.02 | A | +0.003 ± 0.003 | +0.002 ± 0.002 | +0.001 ± 0.013 | -0.009 ± 0.016 | +0.006 ± 0.011 |
+| 20 | 0.02 | B | +0.129 ± 0.004 | -0.013 ± 0.004 | -0.372 ± 0.010 | +0.544 ± 0.008 | +0.630 ± 0.008 |
+| 20 | 0.02 | A+B | +0.135 ± 0.005 | -0.010 ± 0.004 | -0.373 ± 0.016 | +0.549 ± 0.016 | +0.637 ± 0.011 |
+
+**Validation gates.** A+B, the recommended candidate, ran the unchanged
+modules below through the private constructor. All 46 tests passed, with no
+skips, changed tolerances or statistical retries. These are the existing
+gates, not an external certification of electron dose.
+
+| Module under tests/validation | Result |
+|---|---:|
+| test_gs_eta_ladder.py | 3 passed |
+| test_gs_thorax_cross_backend.py | 3 passed |
+| test_fano_magnetic.py | 16 passed |
+| test_fano_vhee.py | 14 passed |
+| test_fano_exterior_air.py | 6 passed |
+| test_air_gap_transport_converged.py | 4 passed |
+
+The eta ladder is unchanged by construction: it tests the single-scattering
+screening law, which none of these variants changes. The thorax module
+compares reference and CUDA at zero field and 1.5 T, including exterior air.
+The air-gap single-scattering gate passes; its pass does not establish that
+the previously recorded approximately -1.2% core offset has disappeared.
+The study did not repeat the full gate modules on A or B alone, since neither
+is the recommendation.
+
+**Fano seed diagnostic.** The known marginal magnetic case was measured
+separately at ten predeclared seeds `20260711 + 104729*k`, k=0..9:
+0.5 MeV electrons, 2 cm gap at density 0.001, zero field versus 1.5 T.
+Each arm uses the existing 60-million-history, ten-batch setup, including
+the existing 0.05 MeV ECUT test instrument. This is a fixed scan, not retries
+of a failed test or a modification of the clinical cutoff.
+
+| Tables | Mean field-induced gap/wall change, % +/- seed SEM | Runs crossing the unchanged 1% field gate |
+|---|---:|---:|
+| S | -0.813 +/- 0.079 | 3 / 10 |
+| A+B | -0.826 +/- 0.048 | 1 / 10 |
+
+The paired A+B-minus-S change is -0.013 +/- 0.075 percentage points:
+no resolved change in this residual. At the prescribed test seed both pass;
+the measured ranges over the scan are -1.210 to -0.511% for S and
+-1.093 to -0.644% for A+B. In particular A+B crosses the gate at seed
+20993814 (-1.093%); this observation is retained, not retried or discarded.
+
+The empirical seed standard deviation divided by the RMS reported
+single-run sigma is 1.57 / 1.21 for S (zero field / field), and
+1.36 / 1.62 for A+B. This confirms why the voxel-quadrature sigma must not
+be trusted for a regional z-score. The uncertainties in this paragraph use
+the actual seed spread and pairing. Ten seeds do not calibrate a
+false-alarm probability, establish an improvement from 3/10 to 1/10, or
+authorize `calibrated_retry`. No test or tolerance was changed.
+
+**Cost.** The cold-build window is the actual all-material window returned
+by `gs_window_from_tables` for the EPICS tables compiled through 30 MeV
+(ECUT 0.2 MeV, PCUT 0.05 MeV): log eta -17.85438 to -5.70432,
+theta2 up to 25037.78. The bracketing grid is 51 x 153 x 513 entries.
+Three fresh processes per arm, 16 workers, rotated order; the reference dose
+jobs had finished, while the separate GPU Fano diagnostic was running.
+These are observed wall times on this machine, not a universal build budget.
+
+| Arm | Median build seconds | Median paired ratio to S [range of three rounds] | Cache file bytes |
+|---|---:|---|---:|
+| S | 62.12 | 1 | 32,024,908 |
+| A | 49.67 | 0.798 [0.756, 0.968] | 32,024,908 |
+| B | 64.97 | 1.010 [0.990, 1.133] | 32,024,908 |
+| A+B | 54.67 | 0.833 [0.799, 0.915] | 32,024,908 |
+
+The values occupy 32,023,512 bytes; each cache file is 32,024,908 bytes,
+identical in size across arms. Each disposable cold-build cache was removed.
+An earlier smaller diagnostic-window campaign is retained in the scratch
+results but is not used for this full-window comparison.
+
+CUDA timing uses the tabulated slab phantom above, 12 MeV electrons
+(20 million histories) and the 6 MV spectrum (40 million), at the default
+fraction. Eight rotated rounds, a fresh process for each variant in every
+round, two warmups and nine timed runs per case. The shipped median times
+were 0.992 s for 20 million electrons and 0.357 s for 40 million photons. GPU compute occupancy was
+checked before starting: no other compute job found, 3% display utilization,
+P8. Ratios compare process medians within each round; intervals are the
+95% bootstrap intervals over the eight paired rounds.
+
+| Arm | Electron time ratio [95% interval] | Photon time ratio [95% interval] |
+|---|---|---|
+| A | 0.998 [0.992, 1.012] | 1.007 [0.995, 1.019] |
+| B | 1.001 [0.991, 1.016] | 1.004 [0.975, 1.016] |
+| A+B | 1.004 [0.999, 1.013] | 1.009 [0.992, 1.014] |
+
+No CUDA cost is resolved at this approximately 1–2% precision. This is not a
+claim of identical time: table changes alter trajectories and activate the
+existing tail branch. No kernel layout, field, branch or source was added.
+
+**Interpretation and recommendation.** Recommend A+B with the measured
+`theta2 <= 0.03`, `Lambda < 300` boundary for a subsequent maintainer-approved
+change. A fixes the noisy normalization of the selected composition nodes;
+B removes the fixed widest-bin value on the remaining nodes. B alone leaves
+the defective core untouched. A alone leaves that tail defect on the legacy
+series and the composition nodes beyond its boundary. A+B improves the
+measured angular law without introducing a new runtime sampler.
+
+The deterministic 20 MeV water, Lambda 100 check illustrates the distinction:
+the sampled/exact `1-P10` ratio is 1.24614 shipped (fails the existing 2% bound),
+1.00202 for A and A+B (passes), and 1.19457 for B (still fails).
+This is an experimental red/green check, not a changed shipped test.
+
+The trade-off is a real dose change, chiefly from B: at the default fraction,
+A+B moves the selected electron PDD values by up to 0.413 +/- 0.017% of D_max
+in water and -0.407 +/- 0.009% across the slab. At fraction 0.02 the largest
+water change is +0.796 +/- 0.026%. The 6 MV changes are +0.050 +/- 0.008%
+and -0.076 +/- 0.018%, respectively. These are resolved with the empirical
+paired seed errors. The figure and tables retain the signs and depth dependence;
+the change is not a single correction factor.
+
+The exploratory centered, paired-bootstrap simultaneous PDD bands resolve
+all B and A+B electron comparisons. For A they do not resolve the default
+12/20 MeV water or slab maxima; A's other electron comparisons are resolved.
+They resolve A and A+B in the photon case, but not B, at either fraction.
+These bands preserve depth covariance but are based on only 16 seeds; they
+are descriptive evidence, not a new calibrated acceptance test. The reference
+measurements are too sparse to independently resolve most sub-percent changes;
+the unchanged thorax cross-backend gates provide the stronger port check.
+
+Do not reduce the step fraction on this evidence. A+B improves angular
+composition but does not uniformly improve dose step dependence: the largest
+0.20-minus-0.02 difference in 6 MeV water grows from -1.201 +/- 0.031%
+to -1.421 +/- 0.027%, and in 12 MeV water from -0.481 +/- 0.026%
+to -0.837 +/- 0.036%. In 20 MeV water its sign changes, with a similar
+maximum magnitude. Spatial stepping, energy loss and interfaces remain in
+that comparison. Fraction 0.02 was not independently demonstrated converged.
+
+The construction boundary also leaves a visible residual: a legacy node just
+outside it still has about a 12.5% core error. Moving the boundary merely to
+remove that discontinuity is not justified by this study; a converged
+large-angle construction remains unmeasured. The widest-bin fit does not
+remove the other 511 atoms or fix every rare-scattering relative moment.
+No external electron benchmark was run, so improved angular agreement does
+not certify a clinical dose as closer to measurement. Electron beams remain
+uncertified.
+
+**Limits and reproduction.** The node comparison is restricted to the stated
+1-30 MeV screening rectangle and theta2 at most 1; boundary comparisons
+extend to 0.2 MeV. Dose runs and gates use the full reachable table windows.
+No replacement for large-angle legacy construction was measured. No dose
+comparison below fraction 0.02, voxel-size convergence, clinical plan/DVH,
+broad-field or electron external benchmark was performed. The dose maxima
+reported here exclude depths below 10% of D_max; they do not bound every
+low-dose voxel or every field size.
+
+The independent seed replicates measure uncertainty for these setups.
+Sixteen dose seeds and ten Fano diagnostic seeds are not a calibration of
+rare test failures, and are not grounds for adding retries. The reference
+dose runs deliberately report their much larger errors rather than claiming
+sub-percent cross-backend equivalence.
+
+The ignored `local_clinical_gs/README.md` records commands and artifact names:
+`variants.py`, boundary/grid/raw-moment/step studies, the 1792 dose files,
+`dose_summary.json`, gate logs, the paired Fano scan and interleaved timing
+records. The working base is `c2d83d1`; seeds, materials, geometry, histories,
+cutoffs and construction formulas are given above. Disposable grids were
+deleted; experimental scripts and compact numerical results remain local.
+Only this record, its figure and the open AGENTS decision link are committed.
+No shipped Python file, physics default, table, tolerance or cache version
+changed. The full fast tier and full validation suite were not run; the
+specified six validation modules were run for A+B.
+
+## Clinical-screening GS integration, 2026-12-10
+
+**Status at this measurement: integration blocked by two validation failures.**
+The fixed-seed 1.5 T build-up gate passed on the unchanged integration base
+but failed with A+B. The original results below are retained. The separately
+authorized [2026-12-11 calibration](#magnetic-build-up-gate-calibration-2026-12-11)
+resolves this blocker without changing its physical 2 mm limit.
+No merge or push has been made.
+
+The maintainer approved the measured bounded A+B variant after reviewing the
+clinical-screening study above. It is now the shared table construction:
+original VHEE planar nodes are retained, and clinical composition nodes qualify
+when Lambda < 300 and theta2 <= 0.03. Remaining legacy nodes retain their
+normalized body bins and fit the existing widest-bin law using their own
+raw lower edge and mean. Their backscatter cap is expressed in the exact
+transport anchor's units. A zero lower edge retains the atom; a single-bin
+table has no positive lower edge and is handled explicitly.
+
+The construction identity is version 3 and includes the clinical angular
+boundary. Version-2 caches are never reused; old cache files are left in place.
+No physics option, runtime branch, table field, row-format change, cutoff or
+step-fraction change was introduced. The reference loop, Warp loops and sampler
+arithmetic are unchanged. The sampler docstring now describes fitted tails on
+legacy nodes as well as planar nodes.
+
+**The implementation reproduces the experiment.** Independent fresh processes
+built the actual 30 MeV all-material window using the study's private A+B
+constructor and the production constructor. All 51 x 153 x 513 values were
+bit-identical (7803 nodes; maximum absolute difference zero). The float64
+value-array SHA-256 was
+74f35631f22a87d84718773334ad5ad6a5f823c990b1dfd54499b28ffce5b6f3.
+This is a same-target construction check, not a CPU/CUDA dose equality claim.
+
+**Regression tests start red.** Nine new tests failed on the shipped construction
+and passed after the change: the 20 MeV/Lambda-100 angular moment defect, both
+construction boundaries, preservation of remaining legacy body bins with a
+positive tail fit, step composition at 6/20 MeV in water/bone, and rejection of
+version-2 cache files. The deterministic step test integrates the actual
+bilinearly blended row and propagates its Legendre moments over 1/4/10/100
+steps, against independent closed-form spherical moments. Its predeclared
+P2/P10 deficit bound is 1%, based on the study's 0.87/0.53% maxima.
+The continuous construction at theta2 0.03 is also checked against the
+converged spherical CDF at 0.2/1/6/20 MeV in water and bone, with the study's
+0.5% quantile bound. A separately failing single-bin test motivated its guard.
+
+The previous blanket clinical bit-identity test is superseded by the explicitly
+approved construction boundary; unchanged legacy body bins remain pinned.
+The floor-row tests now require the planar construction's finite unit-mean row,
+which carries its tiny mean in the widest bin. The old empty-Monte-Carlo-build
+guard remains separately tested by injecting an empty legacy sample.
+
+**A failed mean test exposed an invalid statistical approximation.** With the
+continuous tail, a finite sample often misses the rare events that carry the
+mean and also determine its estimated variance. A fixed scan of 100 seeds
+(SEED + 104729*k, starting at 20260711) measured the existing four-SEM
+first-moment check as follows:
+
+| theta2 | Draws | Rejections / 100 |
+|---|---:|---:|
+| 1e-6 | 50000 | 23 |
+| 1e-6 | 100000 | 24 |
+| 1e-4 | 50000 | 6 |
+| 1e-4 | 100000 | 4 |
+| 0.01 | 50000 / 100000 | 0 / 0 |
+| 0.1 | 50000 / 100000 | 0 / 0 |
+
+The RMS reported sigma tracked the across-seed spread to roughly 5-15%, but
+the self-normalized statistic was not normally distributed. Its failure at
+the suite's fixed seed was therefore not evidence of a wrong first moment.
+No retry, new seed, increased history count or loosened tolerance was used.
+
+The repaired tests integrate the actual public GS sampler: each body atom and
+128-point Gaussian quadrature in the widest bin's logarithmic coordinate.
+The anchor test retains the existing 1e-3 deterministic allowance and removes
+the unreliable four-SEM contribution. The GS/Gaussian comparison retains
+50000 Gaussian draws, the original seed and four-SEM bound, now against the
+Gaussian's analytic mean sqrt(theta2)*Dawson(sqrt(theta2)/2). Its difference
+from the GS anchor is bounded separately by theta2**2/24; the two models agree
+only to leading order, not exactly. The Gaussian sigma was checked over
+100 fixed seeds at each of four step strengths: no four-SEM rejections,
+empirical sigma/RMS reported sigma 0.923. This makes the first-moment check
+stronger and faster while existing distribution and device/host tests still
+test sampling.
+
+The new validation test repeats the study's 12 MeV water/bone/lung geometry
+with sixteen fixed paired seeds, 2e6 histories per seed and ten scored batches.
+Its historical construction is a test instrument with separate disk and
+in-memory caches, never a public option. It checks the observed pre-bone
+dose change against a -0.55 to -0.25% D_max band, encompassing the measured
+-0.407 +/- 0.009%; reverting to the old construction gives zero and fails.
+Uncertainty is the paired seed SEM, preserving spatial covariance.
+
+**Production replay and fast gates.** All 224 CUDA profiles from the study
+(seven fields, both step fractions, sixteen seeds) were replayed with the
+production constructor and matched the stored A+B PDD and lateral profiles
+exactly on the same target. Six reference profiles also matched exactly:
+the first fixed seed in 6 MeV water, 12 MeV slabs and 6 MV water, at both step
+fractions. The reference replay used the study's 1000 histories per run;
+it is an implementation-identity check, not new high-precision dosimetry.
+Full three-dimensional dose arrays were not stored by the original study
+and were not compared in this replay.
+
+The full fast tier passed: 3832 passed, one expected thin-target
+bremsstrahlung skip, 183 deselected, in 2460.75 s. The final analytic-Gaussian
+mean test refinement was checked separately (22 passed, one validation test
+deselected); it preserves the original seed, draw count and four-SEM bound.
+Ruff and formatting passed; mypy checked all 93 source files.
+
+**Full validation is not green.** The complete validation tier finished with
+144 passed and two failed (3871 deselected), in 4275.81 s. All requested
+clinical GS, Fano and air-gap modules passed, as did the VHEE step-invariance
+and backend checks, the model matrix, range and penumbra checks, and all
+analytic/tabulated EGSnrc PDD gates. The new clinical dose regression measured
+-0.4066 +/- 0.0094% of D_max in the pre-bone layer.
+
+Both failures are in
+test_ere_field_strength::test_build_up_depth_shrinks_as_in_raaijmakers_2008,
+for the current and default exterior-air paths. A+B places the smoothed
+1.5 T build-up maximum at 14.25 mm, against 12 mm in the paper. Its 2.25 mm
+difference exceeds the unchanged strict 2 mm limit. The exit ERE excess and
+lateral-shift gates pass.
+
+The two unchanged tests were then run against the clean study worktree at
+4d8a541, whose executable source is identical to c2d83d1, with a separate
+version-2 cache and the same seeds and counts: both passed in 63.28 s.
+The diagnostic reproduces a 13.25 mm baseline peak at the prescribed seed.
+Thus A+B introduces a fixed-seed gate failure; it is not a pre-existing
+failing gate. The original failures are retained, not retried into passes.
+
+**Predeclared diagnostic of the magnetic build-up gate.** After the failure,
+100 paired seeds, 20260711 + 104729*k for k=0..99, were run at 1.5 T.
+Each used the existing 4e7 histories, ten batches, geometry, spectrum, central
+1 cm scoring region and five-bin smoothing. This scans the absolute-depth
+criterion with exterior_air=None; it does not scan the zero-field ordering
+criterion or the default exterior-air path. The source and cache version
+were asserted in separate baseline and candidate processes.
+
+| Quantity | Baseline | A+B |
+|---|---:|---:|
+| Prescribed-seed peak, mm | 13.25 | 14.25 |
+| Single-run peak standard deviation, mm | 3.699 | 3.547 |
+| Peak 5th / median / 95th percentiles, mm | 8.75 / 13.25 / 20.75 | 8.75 / 13.25 / 20.275 |
+| Absolute 2 mm gate violations / 100 | 51 | 54 |
+| Peak of the mean profile, mm | 12.25 | 12.25 |
+| Bootstrap 95% interval for that mean-profile peak, mm | 11.25-13.25 | 10.75-13.25 |
+
+The violation counts are measured crossings of the literature threshold,
+not calibrated false-alarm probabilities under an independently known null.
+The single-run peak is a noisy argmax of a flat, smoothed profile; its spread
+exceeds the physical gate width. The paired mean change in that single-run
+peak is -0.290 +/- 0.221 mm (SEM), with a whole-seed bootstrap interval
+[-0.730, +0.140] mm. The prescribed-seed +1 mm jump therefore does not
+establish a systematic shift toward a deeper maximum.
+
+For the predeclared 1-2 cm depth region, the paired dose change is
++0.0015 +/- 0.0145% of the baseline D_max, unresolved; the bootstrap
+95% interval is [-0.0265, +0.0297]%. Over all depths below 4 cm, the
+largest observed mean difference is +0.2695% at 3.225 cm. A centered
+whole-seed bootstrap gives an approximate simultaneous 95% radius of
+0.2393% over that profile. This is evidence for a small depth-dose change,
+not for a resolved deterioration of the build-up position. All bootstrap
+summaries use 5000 resamples with fixed RNG seed 20261210, preserving the
+paired spatial covariance. No test statistic or tolerance was changed,
+and the diagnostic averages do not replace the original failing runs.
+
+**Recommendation after integration testing.** Keep bounded A+B as the
+implementation candidate, but hold the merge. Its angular improvements and
+clinical dose measurements remain reproduced, and the specified GS/Fano/
+air-gap gates pass. The newly exposed magnetic gate needs a separately
+agreed, statistically calibrated peak-position measurement or a better
+specified benchmark before this branch can be called green. Do not choose
+a passing seed, add uncalibrated retries, increase the test's histories to
+make it pass, or widen the 2 mm physical bound. The diagnostic scan is
+evidence for investigating the oracle, not permission to waive it.
+
+The candidate changes no transport loop, sampling arithmetic, cutoff, step
+fraction or test tolerance. No external electron benchmark, nonuniform-field
+dose study or clinical plan/DVH study was added. CUDA cost is still the
+earlier interleaved study's measurement (unresolved at roughly 1-2%);
+the diagnostic timings are not a new performance comparison. The same-target
+constructor and profile replays establish reproduction of the measured
+candidate. No push or merge has been made.
+
+## Magnetic build-up gate calibration, 2026-12-11
+
+The maintainer authorized calibration of the two build-up failures that held
+the clinical GS candidate. The revised gate passes at the prescribed seed on
+both exterior-air paths, for A+B and for unchanged baseline physics, without
+using its retry. The physical bounds remain 12 +/- 2 mm. No transport,
+scattering-table construction, cutoff, step fraction or production default
+changed in this calibration.
+
+The replacement measures the slope at the two depth bounds instead of using
+a noisy absolute argmax. On the locally unimodal curve of this water
+benchmark, rising dose at 10 mm and falling dose at 14 mm bracket the maximum.
+The original five-bin smoothed-argmax ordering, field-on peak shallower than
+field-free peak, is retained. The measurement uses the central 6 x 6 cm
+region, with a 2 cm margin to the beam edge, and 40 million histories per
+field and attempt, as before. Uncertainty is reported but is not added to
+either physical bound.
+
+**What was rejected.** The previous central-1-cm argmax had a 3.70/3.55 mm
+single-run spread and crossed the absolute gate in 51/54 of 100 baseline/A+B
+runs. A cubic peak fit on a fixed 5-20 mm window looked stable on development
+data, but an independent 100-seed check exposed a serious power defect: it
+accepted all 100 profiles with their known peak shifted to 16 mm. The fit
+pulled the answer back toward its fixed window. That candidate was rejected,
+not committed or retried. Translation-following fits were also examined;
+the derivative bracket avoids relying on their noisy nonlinear root.
+
+The local derivatives are Gaussian-weighted cubic regressions with bandwidth
+2 mm. A larger 2.5 mm bandwidth was rejected by independently known
+asymmetric rise/fall profiles: it could hide a peak just outside the bound.
+Tests use D(z) = (1-exp(-z/a))*exp(-z/b), whose exact maximum is
+a*log(1+b/a), with rise lengths 2-5 mm and peaks at 9.5, 12 and 14.5 mm.
+Other unit oracles check exact cubic derivatives, perfectly correlated depth
+noise, paired peak-bootstrap covariance and disjoint retry streams.
+These are test statistics in tests/buildup.py, not a new physics model or a
+general-purpose multi-peak detector.
+
+**Setups and independent measurements.** The original phantom and source are
+retained: 20 x 20 x 8 cm water over 6 cm of air, 2.5 mm lateral and 0.5 mm depth
+voxels, a 10 x 10 cm Ali-Rogers Varian 6 MV field from the existing 1000 cm
+focal distance, EPICS compiled to 8 MeV, at zero and 1.5 T.
+Each 40-million-history field is split into ten independent 4-million-history
+batches, without pooling it with the exit-dose/lateral-shift fixtures.
+
+Ten development replicates used seeds
+20260711 + 104729*(1000 + 10*k + j). The rejected fixed-window candidate had
+a fresh 100-replicate cohort starting at 2000. The final wider-region check
+used another 100 replicates starting at 3000, with 1, 4 and 6 cm profiles
+scored from the same histories. Each cohort uses j=0..9; its k spans all
+declared replicates. The default exterior-air path repeated the final
+magnetic fields at the same seeds; its identical field-free control was
+reused. Every declared replicate is included.
+
+Derivatives are linear functions of each batch profile, so their sample
+covariance divided by ten includes correlations between depths. Relative
+peak ordering uses 2048 paired whole-batch bootstrap draws. The measured
+uncertainty check, before any use of Student p-values, is:
+
+| Current-path quantity | Across-seed SD | RMS reported sigma | Ratio |
+|---|---:|---:|---:|
+| Slope at 10 mm, % D_max/mm | 0.08474 | 0.08557 | 0.990 |
+| Slope at 14 mm, % D_max/mm | 0.09168 | 0.08820 | 1.039 |
+| Field-free minus field-on peak, mm | 1.609 | 1.585 | 1.015 |
+
+The default path gives slope ratios 0.990/1.038. Student intervals about the
+empirical slope means cover 98/95 of 100 runs; this is a diagnostic about
+measured means, not exact coverage against independently known physics.
+Three of the original 100 final groups fail the joint gate on each path;
+none fails the ordering component alone.
+
+**The wider region changes dose level slightly, without a resolved change
+in the tested peak slopes.** A final audit compared the original central
+1 cm with the chosen 6 cm, using the same paired 100 replicates. Over
+1-2 cm depth, the raw mean-dose difference, on a common 6 cm D_max scale,
+is -0.4519 +/- 0.0789% at zero field and -0.3707 +/- 0.0764% at 1.5 T.
+Those dose-level differences are resolved; widening the region is not
+dose-invariant. At 1.5 T the 6 cm minus 1 cm boundary slopes differ by
+-0.0117 +/- 0.0476 and +0.0183 +/- 0.0498% D_max/mm (paired SEM);
+neither slope difference is resolved. Their mean-profile smoothed peaks
+are 11.75/12.25 mm for 1/6 cm.
+
+The development 4 cm region is closer to 6 cm. Their raw mean-dose
+difference is -0.1271 +/- 0.0146% at zero field and
+-0.1105 +/- 0.0165% at 1.5 T. After normalizing each region by its own
+ensemble maximum, the 1-2 cm shape difference is -0.0141 +/- 0.0265%
+at zero field and +0.0038 +/- 0.0331% at 1.5 T, both unresolved.
+These dose uncertainties use 5000 whole-seed bootstrap draws that
+recompute the maxima; fixing the estimated normalizers would understate
+the shape uncertainty. At 1.5 T the 4/6 cm mean-profile smoothed peaks
+are both 12.25 mm; at zero field they are 14.75/15.25 mm.
+This supports the wider peak measurement in this specific broad water
+field, not interchangeable absolute doses or transfer to arbitrary fields,
+interfaces or nonuniform magnets. The audit changed no gate or stream.
+
+**Retry calibration and its cost in power.** The attempt seeds remain
+SEED + 104729*k. Within an attempt the ten batch seeds are
+attempt_seed + 100*104729*j, so two adjacent attempts share no batch stream.
+The 1000 measured independent batches were regrouped in this layout before
+assessing it; both paths then have 2/100 joint rejections. This uses all the
+batches, not a selection of passing seeds.
+
+Ten thousand whole-batch resamples preserve depth, field and path
+correlations. They give a joint rejection rate of 2.35% for the measured
+unchanged profile, and 7.33% for the fixed development waveform translated
+to peak at 12 mm. The registered per-attempt rate is conservatively rounded
+to 0.08. Two attempts were declared before the prescribed-seed gate was run,
+using the existing calibrated_retry mechanism: only a failure triggers the
+second attempt, and every retry is reported. The estimated effective rate
+for that calibration is 0.08 squared, or 0.64%; it is not a confidence bound
+on an unknown true rate.
+
+Power was measured by translating the fixed development waveform to nominal
+peak positions and adding measured whole-batch residuals. The target refers
+to translating its original five-bin-smoothed maximum at 11.25 mm; after
+interpolation onto the 0.5 mm grid, the sampled noiseless argmax is 0.25 mm
+shallower than every listed target (for example 11.75 mm for target 12 mm,
+12.75 mm for target 13 mm). Thus the injection labels specify translations,
+not sub-voxel peak measurements. Current/default results are nearly identical;
+representative current-path rates are:
+
+| Nominal injected peak, mm | Offset from 12 mm | One-attempt rejection | Two-attempt rejection |
+|---|---:|---:|---:|
+| 7 | -5 | 99.65% | 99.30% |
+| 8 | -4 | 97.52% | 95.10% |
+| 9 | -3 | 80.74% | 65.19% |
+| 9.5 | -2.5 | 59.04% | 34.86% |
+| 12 | 0 | 7.29% | 0.53% |
+| 13 | +1, still inside tolerance | 30.58% | 9.35% |
+| 14.5 | +2.5 | 95.35% | 90.92% |
+| 15 | +3 | 99.81% | 99.62% |
+| 16 | +4 | 100% | 100% |
+| 17 | +5 | 100% | 100% |
+
+These numbers are conditional on the specified waveforms and geometry.
+They do not give a uniform false-alarm guarantee throughout the allowed
+interval: the 13 mm row makes that limitation explicit. The test has high
+power for nominal 4-5 mm shifts, but it does not demonstrate reliable 2 mm
+resolution. Negative shifts just beyond the physical bound are particularly
+hard to detect, and retries further reduce that power. A changed mean curve,
+geometry, spectrum, scoring region or history count needs recalibration;
+a reproducible bias must not be hidden with more retries.
+
+![Measured region agreement and the calibrated rejection curve](assets/ere_buildup_calibration_20261211.png)
+
+**Prescribed-seed results and gates.** The existing exit-excess and lateral
+shift tests keep their original fixtures, seeds and thresholds. The new
+build-up measurement uses separate independent batches, retaining the original
+base seed and the same histories per field and attempt. Ten separately seeded
+runs change the stream partition: this is a new prescribed realization,
+not a reevaluation of the old failed dose array. The stream layout and retry
+plan were frozen before these results were seen. All six tests in
+test_ere_field_strength.py pass on A+B in 86.08 s, with no retry. Both
+build-up tests also pass on baseline c2d83d1 executable source (the clean
+study worktree at 4d8a541), with no retry, in 55.89 s.
+
+Slopes below are normalized by the magnetic profile's own D_max; uncertainties
+are one standard error from the independent batches.
+
+| Construction / path | Slope at 10 mm, % D_max/mm | Slope at 14 mm, % D_max/mm |
+|---|---:|---:|
+| A+B / current | +0.3315 +/- 0.0868 | -0.3517 +/- 0.0577 |
+| A+B / default | +0.3321 +/- 0.0868 | -0.3522 +/- 0.0578 |
+| Baseline / current | +0.3064 +/- 0.0885 | -0.3359 +/- 0.0592 |
+| Baseline / default | +0.3063 +/- 0.0885 | -0.3359 +/- 0.0593 |
+
+The A+B ordering check is 14.25 -> 11.75 mm, with paired bootstrap SD of
+the difference 0.647 mm; baseline gives 14.25 -> 12.75 mm, SD 0.685 mm.
+These raw peaks are ordering diagnostics, not the absolute-bound statistic.
+The old 14.25 mm prescribed-seed failures remain in the previous record;
+they have not been erased or rerun into passes.
+
+The complete fast tier passed: 3853 passed, 1 expected thin-target
+bremsstrahlung skip, 184 deselected, in 2821.96 s. This includes the
+21 new deterministic calibration-oracle tests. Ruff and formatting passed;
+mypy checked all 93 source files, and the strict documentation build passed.
+
+No production Python file changed in this calibration. The previous full
+validation run's other 144 passes are retained; the entire validation tier
+was not repeated after this test-only change. The affected six-test module
+was rerun in full. An ordinary attempt now adds two separately measured
+fields per path alongside the four exit-test fields; a retry adds two more.
+Thus first-attempt module histories increase by 50%, while each build-up
+measurement still uses the original 40 million per field. The extra histories
+are not pooled to reduce that measurement's noise. The quoted wall times
+are observations, not an interleaved timing study.
+
+**Recommendation.** The calibrated gate resolves the specific blocker on
+the bounded A+B implementation. Keep the 2 mm bounds and the recorded
+power limitations together, and remeasure rather than assuming this
+calibration transfers to a changed mean profile. The branch is ready for
+the maintainer's integration review with its required checks passing; no
+push or merge is made here. Electron beams remain externally uncertified, and no new
+clinical-plan, nonuniform-field or external electron benchmark was run.
+
+The ignored local_gs_calibration directory retains the development and
+independent batch profiles, rejected-candidate results, frozen plans,
+resampling summaries, gate logs and figure script. Transient GS caches are
+removed after the checks; no calibration artifact is used by runtime code.
+
+**Maintainer decision, 2026-12-12.** The maintainer accepted bounded A+B
+and the calibrated magnetic build-up gate with the recorded dose changes,
+conditional false-alarm rate and weaker detection near the depth bounds.
+The existing validation evidence is accepted for integration review; this
+does not claim that the full validation tier was rerun after calibration
+or certify electron beams. The standing no-merge/no-push instruction remains
+in effect; acceptance is recorded on the task branch.
+
+## Series-node tail check, 2026-12-14
+
+**Question.** The 2026-12-10 dose change comes mostly from the widest-bin
+tail fit (B), not from the planar clinical nodes (A). At clinical energies a
+millimetre substep keys a converged-series node (Lambda >= 300, reached at
+theta2 of 8.6e-4 at 20 MeV and 7.3e-3 at 6 MeV in water), where only B
+changed the rows. The earlier step-invariance check composed steps of
+Lambda 10, which is A's domain. With B, the 0.20-minus-0.02 dose difference
+also grew (6 MeV water -1.20 to -1.42%, 12 MeV -0.48 to -0.84%). Was B
+angularly right where it acts?
+
+**Method.** Deterministic, no transport. The actual bilinearly blended
+production rows, integrated over every bin and over the fitted tail, were
+compared with exact composition in Legendre space:
+1 - <P_l> = 1 - exp(-Lambda_total G_l), with G_l the closed-form
+screened-Rutherford moments. Water and cortical bone at 1-30 MeV; Lambda_total
+3e3, 3e4 and 3e5 split into 1-100 equal steps of Lambda >= 300; l = 2, 3, 5,
+10, 20, 50. "Atom" is the same rows with the tail parameter set to zero:
+on legacy nodes the body bins are bit-identical, so this is the version-2
+law. Single wide-angle steps (theta2 1-50) at 0.3, 1 and 6 MeV were checked
+the same way.
+
+**Result.** On series nodes the fitted tail composes correctly and the atom
+does not. Relative error of the composed 1 - <P_l>:
+
+| Case (water) | Atom, l = 2 / 3 / 5 | Fitted tail, l = 2 / 3 / 5 |
+|---|---|---|
+| 12 MeV, Lambda 3e4 in 30 steps | +2.73 / +2.35 / +0.10% | +0.17 / +0.03 / +0.02% |
+| 20 MeV, Lambda 3e4 in 30 steps | +4.08 / +5.18 / +3.28% | +0.33 / +0.13 / +0.06% |
+| 30 MeV, Lambda 3e4 in 30 steps | +4.78 / +7.00 / +7.11% | +0.47 / +0.26 / +0.15% |
+
+Over every composition with all four bracketing nodes legacy and three or
+more steps, the atom reaches +8.1% and the fitted tail about 2%. That 2%
+occurs only where the blend includes Monte Carlo composition nodes just past
+the theta2 0.03 boundary (2 MeV bone, Lambda 231-297); the atom shows the
+same error there. It is the known remainder of the composition defect, not
+the tail fit. At theta2 >= 1 the fitted t is 0.002-0.05 and the two laws agree
+within 0.05%. Neither law has more than 0.17% error there.
+
+**Interpretation.** The atom added wide-angle scattering that grew with the
+number of steps, so it was larger at fraction 0.02 than at 0.20. This matches
+A+B moving dose about twice as much at 0.02 as at 0.20. The widened
+0.20-minus-0.02 difference is therefore not a scattering-table error. The
+working hypothesis is a spatial substep error (hinge, energy loss or interface
+handling) of the opposite sign, previously partly cancelled by the atom; this
+check does not establish its cause. It belongs to the substep-fraction study.
+Whether the dose moved toward measurement still needs an external electron
+benchmark.
+
+**Pinned.** tests/unit/test_gs_clinical_table.py::
+test_series_node_steps_compose_to_the_spherical_law: 12 and 20 MeV, water and
+bone, Lambda 3e4 in 3/10/30 steps, every bracketing node asserted to be a
+series node, 1% bound (the existing composition test's bound). It fails in all
+four cases with the atom and passes with the fitted tail.
+
+## Forward elastic tail in the tabulated scattering power, 2026-12-15
+
+**Finding.** A VHEE water benchmark against TOPAS (OpenTOPAS 4.3, Geant4
+`g4em-standard_opt4`, 0.05 mm cuts) found pyradmc pencil beams too narrow:
+the 50 % encircled-energy radius was 0.84-0.90 of TOPAS and the 90 % radius
+0.89-0.94, at every depth from 5 to 70 cm and at 100, 150 and 200 MeV. The
+integrated depth dose agreed within 1 % to 35 cm.
+
+**Cause.** `eedl.element_scattering_power` built the nuclear scattering power
+from EEDL's large-angle elastic reaction (MF=23/26, MT=525), which stops at
+1 - mu = 1e-6. The forward part beyond the cutoff was dropped. Its docstring
+named that approximation and bounded it at about 11 % at 20 MeV. Its share
+grows as the screening angle narrows with energy: 24 % of the screened-
+Rutherford transport moment of water at 100 MeV, 29 % at 200 MeV. The
+compiled water table was 0.74 of the analytic Class-II value at 100 MeV and
+0.70 at 200 MeV.
+
+**Test.** Primary electrons only, zero-width pencil, water slabs of 1, 5, 10
+and 20 cm, 100 and 200 MeV. TOPAS: phase space of primary e- on each exit
+face, 1e5 histories. pyradmc: reference backend, 2e4 histories, secondaries
+discarded. Median exit angle and median exit radius, ratio to TOPAS
+(bootstrap SE about 0.006):
+
+| | theta50 | r50 |
+|---|---|---|
+| version-2 table | 0.83-0.88 | 0.85-0.87 |
+| with the forward tail | 0.97-0.99 | 0.97-1.00 |
+| Moliere (Bethe), 1 cm | 0.97-0.98 | - |
+
+The r50 at 200 MeV and 1 cm (about 50 um) is 1.21 with the tail; a
+displacement detail at very short paths, without dose consequence.
+
+**Fix.** The forward tail is EEDL's small-angle cross section
+(sigma_526 - sigma_525, on the dense cross-section grid) times the <1-mu> of
+the screened-Rutherford shape on [0, 1e-6] with the element's Moliere
+screening parameter. The shape is screened Rutherford; the normalization is
+EEDL's. Checked against EEDL itself: the screened-Rutherford integral
+continuous with the tabulated P(mu) at the cutoff reproduces sigma_526 -
+sigma_525 within 1-3 % for H and O at 10-44 MeV, and the screening parameter
+that would make it exact is Moliere's within 1-4 %. Table format version 3.
+
+**Effect on the table (water, tabulated / analytic Class-II).** Unchanged
+below 2 MeV (tail < 0.3 %); 1.14 at 6 MeV (was 1.12), 0.94 at 10 (0.91), 0.96
+at 20 (0.87), 0.96 at 100 (0.74), 0.97 at 200 MeV (0.70). The flat 0.95-0.97
+above 15 MeV is the Mott factor the analytic anchor omits.
+
+**Effect on dose (Warp CUDA, 2e5 histories, 0.5 x 0.5 x 0.1 cm voxels).**
+r50 / TOPAS at 5-70 cm: 0.95-1.00 (mostly 0.98-0.99); r90: 0.97-1.01. The
+deep depth-dose excess shrank: 100 MeV at 40 cm +1.9 % -> -0.1 %, 200 MeV at
+70 cm +2.3 % -> +1.6 %. Clinical electron beams scatter more by the table
+change: +4 % at 10 MeV, +10 % at 20 MeV.
+
+**Not changed, open.** EEDL tabulates angular distributions at 0.256 MeV and
+then 10 MeV; <1-mu> between is log-log interpolated. The table is 1.26 of the
+analytic value at 3 MeV and 1.14 at 6 MeV. Whether that excess is the
+interpolation or physics is not established. (Resolved 2026-12-17: the
+interpolation; see "EEDL's angular gap in the tabulated scattering power".)
+
+**Pinned.** tests/unit/test_eedl.py: the tail against a quadrature of the
+screened-Rutherford shape at 1-1000 MeV, and a missing MT=526 raises.
+tests/validation/test_eedl_water_scattering.py::
+test_eedl_water_scattering_power_keeps_the_forward_tail_at_vhee: water at
+20-250 MeV within [0.90, 1.02] of the analytic value (band predeclared; 0.70-
+0.87 without the tail).
+
+## Voxel-lattice artefacts under coarse transport voxels, 2026-12-15
+
+**Question.** A VHEE water benchmark against TOPAS (zero-width electron pencil
+at 100, 150 and 200 MeV, Warp CUDA, EPICS tables, dose in 1 mm depth bins of a
+cylinder about the axis, `deposit_resolution_cm=0.05`) agreed within 1 % to
+35 cm on 0.5 x 0.5 x 0.1 cm transport voxels with the axis on a voxel centre.
+On 1 cm cubic voxels with the axis on a voxel *edge* it showed a sawtooth at the
+voxel period and a first centimetre about 4 % low. Two independent mechanisms
+were found; both are in the reference loop and the Warp kernel alike.
+
+**1. The sawtooth: equal deposit pieces anchored at both ends (fixed).** The
+primary's continuous deposit alone (100 MeV, 1 cm voxels, axis on a centre,
+analytic data, 20k primaries) read 1.635 MeV/cm in the 1 mm bins touching each
+face and 1.73 mid-voxel, against a flat 1.699 on 1 mm voxels. It fell about in
+proportion to the resolution (face bins -3.8 % at 0.05 cm, -0.8 % at 0.01 cm)
+and stayed when the bins were offset 0.5 mm from the faces. Cause: a half-step was cut into
+`ceil(length / resolution)` equal pieces, slightly shorter than the resolution
+and anchored at both ends, and half-steps start and end on faces; the midpoint
+rule's error then has a fixed phase at every face instead of averaging out. The
+documentation (CHANGELOG, `common_bin_divisor`, getting-started) already
+described the intended layout, a fixed spacing from the step start, which the
+code did not implement. With pieces of exactly the resolution from the start and
+the remainder last (`substep_piece_bounds`), the same deposit is 1.700 +- 0.003
+in every bin, aligned or offset. Paired against a finer filing of the same
+histories (peak-to-trough of the profile folded on the voxel period):
+
+| Case | Resolution | Equal pieces | Fixed spacing |
+|---|---|---|---|
+| 200 MeV, 1 cm voxels, 1 mm bins, EPICS | 0.05 (vs 0.01) | 4.6 % (face bins 0.968) | 0.11 % |
+| 15 MeV, same | 0.05 (vs 0.01) | 3.3 % | 1.6 % (bin after a face 0.987) |
+| 6 / 15 MeV, 0.25 cm voxels, 0.025 cm bins | 0.025 (vs 0.0025) | 6.3 / 8.3 % | 3.8 / 2.3 % |
+| same | 0.0125 (suggested) | 2.4 / 3.9 % | 1.6 / 1.4 % |
+| same | 0.005 | 0.8 / 1.4 % | 0.6 / 0.5 % |
+
+What remains at clinical energies is the inclined step: a piece from a face
+crosses `resolution * cos(theta)` of depth and is again not commensurate with
+the bins. It falls with the resolution. The voxel totals, the books, the random
+stream and the default path (`None`, one midpoint deposit) are unchanged.
+Pinned in tests/physics/test_substep_deposit_spread.py (spacing of the first
+half-step's deposits; the layout tiles a half-step without straddling a
+commensurate bin edge).
+
+**2. The entrance deficit: a pending discrete event is dropped when the
+hinge's second chord meets a face (fixed by option (a), maintainer decision
+2026-12-15; see "Discrete events across a cut substep").** The measurements
+below are of the resampled flight. In an
+interaction-limited substep the flight `s_int` sets the substep length `s`, the
+hinge sits at `u s`, and the event fires at the end of the second chord. If that
+chord meets a face it is cut there, `event_pending` is cleared, and the next
+substep samples a fresh flight. The cut position depends on the sampled flight
+through the hinge position, so the walked path is not a stopping time of the
+event process, and the number of events per walked length falls below the cross
+section. Oracle (Wald's identity): over a particle's substeps, the expected
+number of Moller events is the sum of `rho sigma_i L_i`, with `sigma_i` the
+cross-section the flight was sampled from and `L_i` the walked length. Measured
+on the reference loop (analytic data, primaries' Moller events over the first
+3 cm, 12k primaries per row, 1 sigma 0.8 %):
+
+| Start | 15 MeV, 1 cm | 15 MeV, 2.5 mm | 20 MeV, 3 mm | 100 MeV, 1 cm | 100 MeV, 2.5 mm | 200 MeV, 1 cm |
+|---|---|---|---|---|---|---|
+| random lateral position | 1.004 | 0.988 | 1.004 | 0.993 | 0.994 | 1.001 |
+| on a voxel edge | 0.892 | 0.972 | | 0.894 | | 0.903 |
+
+On 0.5 x 0.1 cm voxels the ratio was 0.991 (100 MeV, axis on a centre), on
+1 mm voxels 1.003 (15 MeV, random start). So for a particle that starts anywhere the scheme is unbiased within
+the 1 % this resolves. It is biased for a particle moving along a face, whose
+hinge turns it back across that face on most substeps. A zero-width pencil on a
+voxel edge is that case at the entrance: at 100 MeV its Moller events in the
+first millimetre ran at 0.14 /cm against 0.43, recovering to 0.42 by 9 mm as the
+primary drifts off the face. Above 50 MeV the Bethe-Heitler photons are a
+discrete channel of the same flight and were short by the same 29 % in the
+first centimetre. The continuous loss is unaffected. The energy the missing
+secondaries would have carried stays with the primary and is deposited deeper.
+Energy deposited per 1 cm slab (reference loop, EPICS, 40k primaries per arm,
+1 sigma about 0.2 to 0.3 %), axis on an edge over axis on a centre:
+
+| Case | cm 1 | cm 2 | cm 3 to 6 |
+|---|---|---|---|
+| 200 MeV, 1 cm voxels | 0.961 | 0.986 | 0.991 to 0.994 |
+| 200 MeV, 1 cm voxels, fraction 0.05 | 0.961 | 0.986 | 0.991 to 0.994 |
+| 200 MeV, 1 cm voxels, fraction 0.02 | 0.961 | 0.988 | 0.988 to 0.993 |
+| 200 MeV, 2.5 mm voxels | 0.989 | 0.999 | within 0.5 % |
+| 200 MeV, 0.5 x 0.5 x 0.1 cm voxels | 0.996 | 0.999 | within 0.6 % |
+| 15 MeV, 1 cm voxels | 0.961 | 0.991 | |
+| 15 MeV, 1 cm voxels, fraction 0.05 | 0.985 | 1.001 | |
+| 15 MeV, 2.5 mm voxels | 0.991 | 1.001 | within 1.1 % to 8 cm |
+
+With the axis on a centre, 1 cm voxels agree with 0.5 x 0.1 cm voxels within
+0.6 % per centimetre over 10 cm at 200 MeV. The bias scales with the substep: at 200 MeV
+the substep stays face-limited at fractions 0.05 and 0.02, so nothing changes; at 15 MeV
+fraction 0.05 shortens it below the voxel and the deficit falls to 1.5 %. Warp
+CUDA shows the same (100 MeV, analytic data, 1 cm voxels, 100k histories per
+arm): edge over centre 0.959, 0.986, 0.994, 0.994, 0.997 per centimetre. The
+benchmark's coarse run read 0.961 to 0.963 of TOPAS in the first centimetre at
+all three energies and 0.989 to 0.995 beyond.
+
+**Options.**
+
+- (a) Carry the unspent number of mean free paths across substeps: sample it
+  once per event, decrement it by `rho sigma_i L_i` with the walked length of
+  every substep, cut or not, and fire when it is used up. Wald's identity then
+  holds by construction, whatever cuts the path. Cost: the random stream changes
+  (one uniform per event instead of per substep), so every electron result on
+  both backends moves by a realization; the change touches the boundary
+  handling of AGENTS.md section 8 ("A hinge chord stops at a voxel face") and
+  needs its Fano and VHEE gates and the air-gap checks on both loops, plus the
+  CUDA default-path timing check. Whether it moves any of those gates' known
+  residuals was not examined.
+- (b) Keep the scheme and name it: unbiased within 1 % (measured above) unless a
+  particle travels along a face. A zero-width pencil (a kernel) should then not
+  be placed on a voxel face; on a centre it is unaffected. A spot with a
+  physical width puts no particle exactly on a face.
+
+The maintainer chose (a).
+
+**3. The "+3 % at 3 to 5 mm" in the fine-voxel comparison** was the comparison
+plot dividing 1 mm bins by a 5 mm block mean of TOPAS in the build-up gradient.
+Bin by bin, the fine-voxel run agrees with TOPAS within 0.9 % (mostly 0.3 %)
+over the first 12 mm at 100, 150 and 200 MeV, and within 0.6 % per centimetre
+to 10 cm.
+
+## Discrete events across a cut substep, 2026-12-15
+
+**Decision (maintainer, 2026-12-15): option (a) of the section above.** The
+flight to the next discrete event is carried across substeps as a number of mean
+free paths. This is the same scheme in the reference loop and the Warp kernel.
+
+- The number `n` is drawn once per event (`sample_mean_free_paths`, `-ln(1 - u)`),
+  when the first substep with a discrete channel needs it. A particle that never has
+  one (thin-target electron below `2 ECUT`) draws nothing, as before.
+- Each substep's flight is `n / (rho sigma)` with that substep's `sigma`: Moller or
+  Bhabha, plus Bethe-Heitler where it is a discrete channel, plus annihilation in
+  flight. These are the substep-start values the event's channel is then chosen
+  from.
+- After the substep `n` is reduced by `rho sigma` times the path walked. That path is
+  both chords as walked, cut at a face or not: on the field chord-1 cut, on a cut
+  second chord, on exterior-air and air-gap steps alike. The nudge across a face is
+  not counted; the next substep charges it as `carry`. `n` is clamped at zero.
+- A fired event resets `n`, and the next event draws afresh.
+
+Over a stretch of walked path the expected number of events is then
+`sum rho sigma_i L_i` whatever ends the substeps, which is Wald's identity with
+the walked path as the clock. Resampling per substep is exact only when the end
+of each stretch does not depend on the flight. The face cut does depend on it,
+through the hinge position.
+
+The stream changes: one uniform per event instead of one per substep. Every
+electron and positron result on both backends therefore moves by a realization.
+The CUDA default path's cost is unchanged.
+
+**Tests (red, then green).** `tests/integration/test_discrete_event_flight.py`
+checks a 200 MeV pencil in 1 cm water voxels. A start on a voxel edge is the case
+the bias lives in; a start on a voxel centre is the control. Over the first
+centimetre it compares events per primary with `rho sigma(E0) * 1 cm`, at
+`|z| < 3.5`. On the reference loop, 3000 primaries: Moller (Bethe-Heitler photons
+by roulette weight) for an electron, Bhabha for a positron. On Warp CPU,
+50k histories per arm: the edge/centre ratio of the energy deposited in the
+first centimetre, for an electron and a positron. Against the old code:
+
+| Check | Old scheme | New scheme |
+|---|---|---|
+| ref, edge, Moller per primary (expected 0.4259) | 0.2970 (z = -12.6) | passes |
+| ref, edge, Bhabha per primary (expected 0.4208) | 0.2937 (z = -12.5) | passes |
+| ref, centre, each channel | passes | passes |
+| Warp CPU, electron, first-cm edge/centre | 0.9615 (z = -23.2) | passes |
+| Warp CPU, positron, same | 0.9630 (z = -33.8) | passes |
+
+`tests/physics/test_path_sampling.py` pins `sample_mean_free_paths` as the unit
+free path. It draws the same uniform as `sample_path_length`, scaled by `mu`.
+
+**Wald's identity after the change.** Same setup as the table above: reference
+loop, analytic data, primaries' Moller events over 3 cm, 12k primaries,
+1 sigma 0.8 %. Expected over observed:
+
+| Start | 15 MeV, 1 cm | 15 MeV, 2.5 mm | 100 MeV, 1 cm | 200 MeV, 1 cm |
+|---|---|---|---|---|
+| on a voxel edge, before | 0.892 | 0.972 | 0.894 | 0.903 |
+| on a voxel edge, after | 0.996 | 0.993 | 0.993 | 1.009 |
+| random lateral position, after | 0.992 | 1.006 | 0.999 | 1.003 |
+
+**Energy deposited per 1 cm slab, axis on an edge over axis on a centre** (EPICS,
+1 cm voxels):
+
+| Case | cm 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 200 MeV, ref, before | 0.961 | 0.986 | 0.994 | 0.992 | 0.993 | 0.991 | 0.992 | 0.996 | 0.994 | 0.994 |
+| 200 MeV, ref, after | 1.000 | 0.999 | 1.002 | 1.000 | 1.005 | 0.999 | 1.001 | 0.998 | 1.000 | 1.003 |
+| 200 MeV, Warp CUDA, before | 0.960 | 0.988 | 0.991 | 0.993 | 0.994 | 0.994 | 0.996 | 0.995 | 0.995 | 0.996 |
+| 200 MeV, Warp CUDA, after | 1.001 | 1.001 | 1.002 | 1.001 | 1.002 | 1.000 | 1.000 | 1.002 | 1.002 | 1.000 |
+| 15 MeV, ref, before | 0.961 | 0.991 | 1.008 | 1.005 | 0.994 | 0.988 | 0.979 | 0.992 | 1.087 | |
+| 15 MeV, ref, after | 1.008 | 1.011 | 1.015 | 1.003 | 0.987 | 0.971 | 0.929 | 0.906 | 1.080 | |
+| 15 MeV, Warp CUDA, before | 0.962 | 1.003 | 1.007 | 1.004 | 0.997 | 0.982 | 0.974 | 0.994 | 1.072 | |
+| 15 MeV, Warp CUDA, after | 1.008 | 1.013 | 1.014 | 1.005 | 0.986 | 0.965 | 0.932 | 0.922 | 1.091 | |
+
+The reference rows use 40k primaries per arm, 1 sigma about 0.2 % (more in the
+15 MeV falloff). The Warp rows use 200k histories per arm, 1 sigma about 0.05 %.
+At 200 MeV the lattice dependence is gone within the 0.2 % the reference resolves,
+and within about 0.2 % on Warp.
+
+**Open: the cut chord at clinical energies.** At 15 MeV the first centimetre is
+fixed, but the edge pencil now reads 0.93 / 0.92 of the centre in the falloff at
+7 / 8 cm. Before the change that loss was masked by the dropped events' extra
+energy. It is not the flight: with the change the edge pencil's primary has 0.431
+Moller deltas in the first centimetre against 0.428 on a centre. What still
+differs is set for the planned substep while a face cuts the walked chord. The
+primary emits 37 % more thin-target photons per centimetre in the first
+centimetre on the edge (0.120 against 0.088; 0.094 against 0.088 in the
+second). It also deposits 0.8 to 1.4 % more continuous energy per centimetre
+over the first 3 cm. Both point at the hinge deflection and the thin-target
+emission probability: each is set for the full substep and applied however short
+the walked chord is. That is consistent with what is measured; it is not
+established. Forcing Bethe-Heitler at 15 MeV (reference, 20k primaries) leaves the
+falloff at 0.945 +- 0.014 and 0.907 +- 0.035 at 7 and 8 cm, so the emission
+alone does not explain it. Only a particle travelling along a face is affected,
+which is the case a zero-width pencil on a voxel edge creates. Not fixed here: it
+is a change to the hinge, not to the flight.
+
+**Timing (CUDA default path, RTX A6000).** Four interleaved processes per
+version, five warm repeats each, 64^3 grid at 0.25 cm, analytic data. Median of
+the per-process medians, new over old:
+
+| Workload | New / old |
+|---|---|
+| 12 MeV electrons, thin target, 8M histories | 1.001 |
+| 6 MeV photons, 40M histories | 1.003 |
+| 200 MeV electrons, Bethe-Heitler, 1M histories | 0.996 |
+
+**Gates.** The validation tier passed whole on the EPICS tables: 147 tests,
+1 h 08 min, no retries. That covers the three Fano gates in a field and without
+one, the VHEE Fano gates and the electron-transport validation. The fast tier
+gave 3868 passed, 1 skipped and 6 failed. The air-gap and exterior-air checks on
+both loops passed except the two Warp-against-reference cases below. None of the
+six failures is a bias of the change:
+
+- `test_gs_disk_cache` was an instrument defect that the new stream exposed. Its
+  uncached arm built rows without the widest-bin tail, and the sampler reads that
+  tail when it draws the first bin. Fixed in the test by building with
+  `gs_node_row`; it passes.
+- `test_gs_step_schedule::test_schedules_agree_at_the_shipped_default_fraction`
+  read 0.964 against its band of 0.97 to 1.03. The band is statistical, not the
+  physics statement its docstring claims. The 150-history GS/Gaussian
+  substep-count ratio over 12 seeds `SEED + 104729 k` fell outside it at 3 of 12
+  seeds with the old code (0.953 to 1.000; 0.9998 at the shipped seed) and at 5 of
+  12 with the new (0.943 to 1.015). At 1500 histories it is 0.982 (old) and 0.978
+  (new). Re-powered since; see "Fast-tier statistics after the carried flight".
+- `test_air_gap_transport::TestWarp::test_matches_the_reference[bath-photons]`
+  (CPU and CUDA, one realization: chi2 128.9 on 63 voxels, p = 5.2e-3). Its
+  per-voxel batched chi-squared fails far above alpha at seeds `SEED + 104729 k`:
+  6 of 16 with the old code and 4 of 16 with the new. Pooled over 16 further
+  seeds, with the seed spread as sigma, Warp and the reference agree (sum of z^2 =
+  60.2 on 64 voxels, total 1.018 +- 0.019). Per seed the reference's grid total
+  swings by 7 % (1 sigma) as a whole. The voxels are strongly correlated, and that breaks the
+  statistic's null, as the bath-electrons case already showed. Left failing: the
+  fix is a block comparison with a measured rate (AGENTS.md section 2.4: such a
+  statistic is fixed, not retried). Since redesigned; see "Fast-tier statistics
+  after the carried flight".
+- `test_exterior_air_transport::test_warp_matches_the_reference_through_the_path[1.5T]`
+  (CPU and CUDA, p = 3.8e-3 and 1.5e-3). The other 11 of 12 scanned seeds pass on
+  the new code (lowest p 0.041; old code 12 of 12). That is consistent with the
+  documented 3 % null rate at 1.5 T. It has no recorded power, so a calibrated
+  retry cannot be added as section 2.4 requires. Left failing for a decision;
+  the 120-seed scan since is in "Fast-tier statistics after the carried flight".
+
+## Fast-tier statistics after the carried flight, 2026-12-15
+
+The maintainer approved three designs (2026-12-15) for the tests the carried
+flight's new stream failed. Seeds are `SEED + 104729 k`. Only the bath photons'
+history count changed (below).
+
+- **`test_gs_step_schedule`, shipped fraction** (commit `591a7c4`). The 3 % band
+  stays the hypothesis. The GS/Gaussian substep-count ratio now carries a sigma
+  from 30 paired batches of the same 150 histories (delta method). The test fails
+  only if the ratio lies outside the band by more than `t(0.99, 29) = 2.46` sigma.
+  - Over 120 seeds the ratio is 0.983, with spread 0.021 against a median sigma
+    of 0.022.
+  - False alarms: 0 of 120; the bare band failed 34 of 120.
+  - With the ratio rescaled onto either band edge, 1 of 120 fail, the nominal
+    rate.
+  - Power: 31 % against a GS schedule 5 % short (ratio 0.934), 78 % at 0.90.
+    That is poor, and it is reported, not bought with histories.
+- **Bath photons, Warp against the reference** (commit `6268ae8`). The per-voxel
+  chi-squared becomes the bath-electrons design: eight blocks, the
+  unequal-covariance Hotelling T^2 and 64 batches per side. That is 12 800
+  reference and 128 000 Warp histories, against the per-voxel case's 1 600 and
+  16 000; the maintainer accepted the increase (2026-12-15). The reference arm
+  takes about 6 s and each Warp device under 1 s.
+  - 200 seeds: 1 false alarm (0.5 %, KS p 0.62), so there is no retry.
+  - Power, as a bias injected into the Warp blocks: 64 % at +10 % everywhere,
+    98 % at +15 %. One block needs +30 % to reach 69 %.
+  - A reference block has 6 % sigma at these histories, which limits the power.
+- **Exterior air, 1.5 T: stopped, then option 2 adopted** (maintainer decision
+  2026-12-15; the six x-layer Hotelling T^2, recalibrated on the committed test:
+  0 of 120 false alarms at 1.5 T, 2 of 120 at 0.35 T, power 120 of 120 against
+  the four-fold map at each field).
+  The scan that stopped it: The block chi-squared was scanned
+  over 120 joint seeds on CUDA at the current code.
+  - 1.5 T fails 7 of 120: 5.8 %, 95 % interval 2.4 to 11.6 %, binomial p 2e-4
+    against 1 %. Pooled with the 3 of 100 recorded before, 4.5 %.
+  - 0.35 T fails 0 of 120.
+  - Power against a Warp exterior map with its safety inflated four times is
+    120 of 120 at both fields. At 1.5 times it is 2 to 3 %, which is no power.
+  - That is a null failing about five times nominal, which section 2.4 says is
+    fixed, not retried. The test stays as it is and fails at the shipped seed
+    (p = 1.5e-3); the maintainer decides.
+  - The options, measured on the same 120 seeds:
+    1. A calibrated retry at the measured rate. Five attempts reach 1e-6, at
+       a power of 1.0 per attempt against the four-fold map.
+    2. A Hotelling T^2 on region sums of the 24 replicates, which is a
+       redesign. Six x-layers give 0 of 120 (1.5 T) and 2 of 120 (0.35 T),
+       with power 1.0 against the four-fold map at both fields. Octants or
+       z-layers keep the null but lose that power at 1.5 T (2 to 6 %).
+
+## Cut-chord residual at clinical energies, 2026-12-15
+
+**Question.** With the flight carried, a pencil along a voxel face still differs
+from one on a voxel centre in the falloff (section above). The task was to
+measure its scope and mechanism; nothing is fixed here.
+
+**Setup.**
+- Physics and data: default physics, water, EPICS tables, cubic transport voxels.
+- Positions: the beam on the corner of four voxel columns ("edge"), or on a voxel
+  centre.
+- Scoring: energy per 5 mm depth bin in one cylinder about the beam axis,
+  `deposit_resolution_cm=0.05`.
+- Warp CUDA, 10M histories per arm, independent seeds per arm. Ratios are edge
+  over centre, with 1 sigma in units of the last digit.
+
+| 15 MeV | 1 to 3 cm | 5.0 to 5.5 | 6.0 to 6.5 | 7.0 to 7.5 cm |
+|---|---|---|---|---|
+| 1 cm, pencil | 1.011 to 1.014 | 0.970(4) | 0.941(6) | 0.911(11) |
+| 1 cm, spot sigma 1 mm | 1.003 to 1.005 | 0.990(4) | 0.978(4) | 0.967(14) |
+| 1 cm, spot 2 mm | 1.002 to 1.003 | 0.995(4) | 0.988(5) | 0.982(11) |
+| 1 cm, spot 3 mm | 1.000 to 1.001 | 0.998(4) | 0.996(7) | 0.991(13) |
+| 1 cm, pencil on a face only | up to 1.009 | | | 0.946(10) |
+| 5 mm, pencil | 1.007 | 0.983(5) | 0.967(5) | 0.950(13) |
+| 5 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.990 / 0.998 / 0.999 |
+| 2.5 mm, pencil | 1.003 to 1.004 | 0.991(5) | 0.982(7) | 0.972(14) |
+| 2.5 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.999 / 0.997 / 0.999 |
+| 2 mm, pencil | 1.003 | 0.993(3) | 0.987(6) | 0.978(14) |
+| 2 mm, spot 1 / 2 / 3 mm | within 0.001 | | | 0.997 / 0.998 / 0.999 |
+
+Beyond the practical range the pencil's bremsstrahlung tail reads high on the
+edge: 1.05 to 1.09 (1 cm), 1.03 to 1.05 (5 mm), 1.01 to 1.03 (2 to 2.5 mm).
+
+| Pencil, other energies | Before the peak (max) | Falloff (min) |
+|---|---|---|
+| 6 MeV, 1 cm | 1.063(2) at 0.5 to 1 cm | 0.853(11) at 2.5 to 3 cm |
+| 6 MeV, 2.5 mm | 1.026(2) | 0.930(8) |
+| 6 MeV, 2 mm | 1.022(2) | 0.942(14) |
+| 6 MeV, 2.5 / 2 mm, spot 1 or 2 mm | within 0.001 | 0.997 to 0.999 |
+| 20 MeV, 1 cm | 1.007 | 0.933(16) at 9.5 to 10 cm |
+| 20 MeV, 2.5 / 2 mm | 1.002 | 0.980(8) / 0.983(16) |
+| 50 MeV, 1 cm / 2.5 mm | 1.002 / 1.001 | 0.992 / 0.996 |
+
+**Reference spot check.** The reference loop (scratch copy, base behaviour) was
+run with 40k histories per arm. At 15 MeV and 1 cm it gives 0.923(9), 0.922(14)
+and 0.912(21) at 6.0 to 7.5 cm, against Warp's 0.941, 0.925 and 0.911. At 6 MeV
+and 2.5 mm it gives 0.960(7) and 0.921(15), against 0.956 and 0.930. Both loops
+show it.
+
+**Mechanism.** Counters on the reference loop record the primary's substeps whose
+second chord a face cuts:
+
+| | 15 MeV, 1 cm, edge | centre | 6 MeV, 2.5 mm, edge | centre |
+|---|---|---|---|---|
+| substeps with a cut second chord | 16.0 % | 12.4 % | 23.6 % | 20.8 % |
+| planned path not walked, per cut | 17.5 % | 9.0 % | 15.3 % | 10.7 % |
+| thin-target photons per primary | 0.496 | 0.463 | 0.134 | 0.133 |
+
+A cut substep keeps the full substep's hinge deflection and emission probability
+on a shorter walked path, and an edge pencil cuts more often and loses more path
+per cut. Three scratch variants of the reference loop (never committed) separate
+the parts, each with 40k histories per arm:
+
+- `nocut2`: the second chord is not cut at a face. This is exact in homogeneous
+  water only.
+- `deflwalk`: on a cut, the hinge angle is scaled by
+  `sqrt(walked / planned path)`, keeping the azimuth, and the second chord is
+  recomputed and recut once. This is a diagnostic approximation, a Gaussian
+  scaling applied to the GS angle.
+- `emitwalk`: the thin-target photon is kept with probability
+  `walked / planned path`, thinning the emission to the walked path.
+
+The table gives edge/centre energy over the region:
+
+| Variant | 15 MeV, 1 cm: 1 to 3 cm | 15 MeV, 1 cm: falloff 5.5 to 7.5 cm | 6 MeV, 2.5 mm: 0 to 1.5 cm | 6 MeV, 2.5 mm: falloff 2 to 3.5 cm |
+|---|---|---|---|---|
+| base | 1.017(3) | 0.935(7) | 1.015(3) | 0.952(8) |
+| nocut2 | 1.003(2) | 1.000(7) | 0.995(2) | 1.007(7) |
+| deflwalk | 1.000(2) | 0.983(7) | 0.998(2) | 1.002(8) |
+| emitwalk | 1.016(2) | 0.956(7) | 1.017(2) | 0.955(8) |
+
+The cut chord is the whole effect: `nocut2` removes it. The deflection set for
+the planned path is most of it. At 15 MeV and 1 cm it is about 75 % of the
+falloff deficit and all of the build-up excess; at 6 MeV and 2.5 mm it is all of
+both. The emission is about a third of the 15 MeV, 1 cm falloff deficit (0.021 of
+0.065; the two shares add to 1.07 of it, within their sigma) and nothing at 6 MeV. It is also the high
+bremsstrahlung tail; forcing Bethe-Heitler on Warp removes the tail (0.99 to
+1.00) and leaves the falloff at 0.933(12) (1 cm) and 0.980(15) (2.5 mm).
+
+**Scope for a Dij.** Take a pyRadPlan-style electron Dij: bixel grid aligned with
+the dose grid, 2 to 3 mm voxels, zero-width beamlets. A beamlet on a voxel corner
+reads 2 to 3 % low in the distal falloff at 15 to 20 MeV and 6 to 7 % low at
+6 MeV, with up to +2.6 % before the peak at 6 MeV. On a voxel centre it is
+unaffected, and on a face only it is about half. Every beamlet on the lattice has
+the same sign, so a plan made of them carries the falloff deficit; it does not
+average out. Whether pyRadPlan's beamlet axes fall on voxel faces depends on the
+isocentre, which was not examined. A beamlet with a lateral sigma of 1 mm is
+within 0.3 % at 2 to 2.5 mm voxels at 6 and 15 MeV. At 50 MeV and above it is
+under 1 % even for a pencil on 1 cm voxels.
+
+**Fix options (none implemented; each needs the Fano gates of section 8, the
+VHEE gates and the air-gap checks on both loops, plus the CUDA timing).**
+
+1. Deflect for the walked path on a cut second chord, as `deflwalk` does,
+   but done properly. Under GS that means a second angle draw at the walked path's
+   `<theta^2>`, then recomputing and recutting the chord. A second cut needs a
+   rule (the PENELOPE-style iteration converges in practice). Cost: one more
+   distance-to-face and one more angle sample on the 12 to 24 % of substeps that
+   are cut. Expected effect: the deflection share, about 75 % at 15 MeV and
+   1 cm, and all of it at 6 MeV and 2.5 mm.
+2. Thin the thin-target emission to the walked path, as `emitwalk` does. Cost:
+   one uniform per emitting cut substep; it moves the emission from the hinge to
+   the chord end only when kept. Expected effect: the emission share, about a
+   third of the deficit at 15 MeV and 1 cm, plus the bremsstrahlung tail.
+3. Limit the substep near a face (a skin or safety rule as in
+   PRESTA-II/EGSnrc), so that the hinge cannot reach the face. This is the
+   standard cure, and it would also make options 1 and 2 moot. Cost: more
+   substeps for every particle near a face; it changes the step schedule, so it
+   needs the substep-fraction measurements of section 8 again.
+4. Do not cut at a face between voxels of equal material and density
+   (`nocut2`'s premise). It is exact there and removes the whole effect in
+   water. It does nothing in a CT-derived grid, where neighbours differ, so it is
+   not a general fix.
+
+A no-code mitigation for users: give electron beamlets a physical spot width
+(sigma of 1 mm or more), or keep beamlet axes off voxel faces.
+
+## Thin-target emission over the walked path, 2026-12-16
+
+**Decision (maintainer, 2026-12-16): option 2 of the section above.** The
+thin-target photon is emitted with a probability linear in the path the substep
+walks, not the one it planned. Option 1 is not taken. Option 3 and any change to
+the default step fraction wait on the maintainer's own TOPAS check and absolute
+runtimes; the deflection share of the cut-chord residual stays open.
+
+**Scheme.** Both loops, statement for statement.
+
+- The emission uniform `u` is drawn where it always was, after the continuous loss,
+  so the random stream does not move. Only the comparison moves: emit if
+  `u < walked_emission_probability(p, W, P)`, which is `p W / P` with `p` the
+  probability for the planned path `P = s_in + carry` and `W` the path walked
+  (`pyradmc.physics.brems`, compiled for Warp). A substep that walked its plan
+  passes `W = P` and gets `p` itself, so every uncut substep makes the same decision
+  to the bit as before.
+- Hinge, second chord cut or not. A substep walks at most its plan plus a nudge (a
+  face-limited second chord stretched onto its face), so a uniform with
+  `u >= p (P + nudge) / P` cannot emit and costs nothing more. For the few that can,
+  the second chord is probed as it will be walked without a photon: its direction
+  (under a field, bent at the energy it has without one), its face, and the cut rule,
+  computed exactly as the chord itself computes them. Then `W = s1 + carry + s2` if
+  the face cuts it, else `P`. An emitted photon is sampled (1/k on [PCUT, E]), born
+  at the hinge along the post-hinge direction, and capped at `E - d2` with `d2` the
+  planned second-chord loss, as before; the walked loss is never larger, so the
+  energy stays exact. No photon is sampled unless it is emitted, so there is no
+  held-out energy to return: a substep that does not emit keeps its kinetic energy
+  and deposits nothing for the photon.
+- The second chord itself is then laid out once, after the emission, at the energy
+  left, exactly as before. Non-emitting and emitting substeps are therefore walked as
+  before; only the decision differs. (A first version laid the chord out before the
+  decision and again after an emission under a field, in a loop; it gave the same
+  histories and cost 6.2 to 6.8 % on the CUDA default path.)
+- First chord cut under a field (`exterior <= 0`): the branch used to end the substep
+  with no decision, so these substeps never emitted. It now decides on
+  `W = s1 + carry` with the same uniform. The photon is born where the walk ended, on
+  the face, along the direction there (there is no hinge to put it at), capped only at
+  the energy left, since no loss is owed.
+- Range-out: `P` is already the shortened path. Air gap and exterior air take the same
+  rule; a long exterior-air step is never cut, so it has `W = P`.
+- Positrons take the same path. Bethe-Heitler is untouched: its photon is a discrete
+  event and already rides on the carried flight.
+
+**Exactness.** Without a field `W` depends on the hinge position, angle and azimuth
+and on the geometry, all independent of `u`, so the probability of an emission given
+the walked path is `p W / P` = rate times walked path, term by term: Wald's identity
+with the walked path as the clock. Under a field the electron that emits walks
+`W(k)`, while the decision used `W(0)`, the path walked up to the emission. The
+expected count then differs from rate times walked path by `rate * q * E[W(k) - W(0)]`,
+which is second order in the per-substep emission probability `q`: the order of the
+"at most one photon per substep" Bernoulli approximation already named in
+`pyradmc.physics.brems`. It was not measured apart; the field case below is within
+its sigma.
+
+**Test.** `tests/integration/test_thin_target_emission.py`; the reference cases run
+in the fast tier, the Warp check below in the validation tier. The oracle is
+Wald's identity: thin-target photons born in the first centimetre per 200 MeV
+primary, against the rate at 200 MeV times 1 cm. The path equals the depth to 1e-4,
+and the rate falls by about 0.35 % over the centimetre (0.13 sigma). 6000 primaries,
+fixed seed, |z| < 3.5.
+
+| Case | Before (ratio, z) | After (z) |
+|---|---|---|
+| electron, voxel edge | 1.351, +11.6 | passes |
+| positron, voxel edge | 1.350, +11.6 | passes |
+| electron, edge, 1.5 T across the beam | 1.210, +7.3 | passes |
+| electron and positron, voxel centre | passes | passes |
+
+At 30 000 primaries the fixed loop gives 0.986 to 1.001, all within 1.2 sigma. The
+field case cuts the first chord about once per primary, but those chords are microns
+long there and carry 0.2 % of the emission. It runs the branch without resolving it.
+In realistic field cases (15 and 6 MeV, 2.5 mm voxels, 1.5 T, scratch counters) the
+first-chord cuts carry 0.8 to 1.1 % of the emission probability, all of which the old
+branch dropped.
+
+The kernel cannot show its photons, so its check is the energy that leaves a water
+box under 1 cm voxels in which a 20 MeV pencil on a voxel edge stops. What escapes is
+mostly thin-target photons. Welch's z on independent runs, |z| < 3.5:
+
+| | Escaped, MeV per primary |
+|---|---|
+| Warp CPU, old kernel (1M histories) | 1.9605(46) |
+| Warp CPU, fixed kernel (1M) | 1.8365(45) |
+| Reference, fixed (200k) | 1.8371(47) |
+
+At the test's history count the old kernel against the fixed reference gives
+z = +6.5, and the fixed kernel z = +1.4. The check takes about 50 s of Warp CPU, so
+the maintainer moved it to the validation tier (2026-12-16).
+
+**Before and after.** Reference loop, default physics (thin-target), EPICS tables, a
+zero-width pencil, energy per 5 mm depth bin over the whole lateral extent, 40k
+histories per arm, the same seeds before and after. The truth is a run with one
+6.67 cm voxel, so that no face is met (Warp, f = 0.02).
+
+| 15 MeV, 1 cm | 1 to 3 cm | Falloff 5.5 to 7.5 | 7.0 to 7.5 | Tail 8.5 to 10 |
+|---|---|---|---|---|
+| centre, before | 1.001(2) | 0.986(5) | 0.970(16) | 1.033(39) |
+| centre, after | 1.001(2) | 0.989(5) | 0.972(16) | 1.022(39) |
+| edge, before | 1.018(2) | 0.922(4) | 0.885(14) | 1.143(43) |
+| edge, after | 1.018(2) | 0.944(4) | 0.911(14) | 1.006(38) |
+
+| 6 MeV, 2.5 mm | 0 to 1.5 cm | Falloff 2 to 3.5 | 2.5 to 3.0 | Tail 3.5 to 5 |
+|---|---|---|---|---|
+| centre, before | 1.010(2) | 0.968(5) | 0.960(11) | 1.047(71) |
+| centre, after | 1.010(2) | 0.970(5) | 0.964(11) | 1.001(68) |
+| edge, before | 1.026(2) | 0.922(5) | 0.884(11) | 1.188(77) |
+| edge, after | 1.026(2) | 0.928(6) | 0.892(11) | 1.084(71) |
+
+Bremsstrahlung photons per primary, all generations, as weight sums (Poisson sigma
+about 1 % at 15 MeV and 2 % at 6 MeV per entry):
+
+| | Centre, before / after | Edge, before / after | Edge over centre, before / after |
+|---|---|---|---|
+| 15 MeV, 1 cm | 0.641 / 0.632 | 0.681 / 0.626 | 1.061 / 0.991 |
+| 6 MeV, 2.5 mm | 0.190 / 0.185 | 0.193 / 0.178 | 1.015 / 0.961 |
+
+The 6 MeV edge-over-centre ratio after the fix is 2 sigma low. A separate run of
+24 000 primaries per arm (analytic data, primary photons only, no roulette) gives
+1.010(21). Same-seed differences are precise because uncut substeps do not move. The
+edge pencil lost 8 % of its photons at both energies, and the centre 1.5 % (15 MeV)
+and 3 % (6 MeV). The high bremsstrahlung tail of the edge pencil is gone at 15 MeV
+(1.143 to 1.006). At 6 MeV it falls from 1.188 to 1.084, within the tail's 7 %
+sigma. The falloff gains 2.2 points at 15 MeV on the edge (0.922 to 0.944), which
+is the emission share measured before, and under 1 point at 6 MeV. What is left is
+the deflection share.
+
+**Correction to "Cut-chord residual at clinical energies".** Its spot results are
+edge over centre. Against the lattice-free run both arms are low, and so is a pencil
+on a voxel centre. On Warp at the default f = 0.2, on 2 to 2.5 mm voxels, a centre
+pencil and spots with sigma 1 to 2 mm (edge or centre alike) read:
+
+- 6 MeV: about 0.97 to 0.98 at 2.0 to 2.5 cm, and 0.92 to 0.93 at 2.5 to 3.0 cm.
+- 15 MeV: about 0.955 and 0.93 at 7 to 8 cm.
+
+At 6 MeV on 2.5 mm, against the one-voxel run at f = 0.02 (last two falloff bins):
+
+| f | Centre pencil | Edge pencil |
+|---|---|---|
+| 0.2 | 0.976 / 0.954 | 0.934 / 0.887 |
+| 0.05 | 0.995 / 0.988 | 0.966 / 0.941 |
+| 0.02 | 0.998 / 0.997 | 0.985 / 0.974 |
+
+"A beamlet with a lateral sigma of 1 mm is within 0.3 %" therefore holds for the
+edge/centre ratio only, not for the dose. That is the deflection share, and it is
+open.
+
+**Gates** (at the committed code):
+- Validation tier with the EPICS libraries: 147 passed. That includes the Fano gates
+  (16 magnetic: field, field-free and converged; 14 VHEE; 6 exterior air), 10
+  realistic exterior-air checks and the 4 converged air-gap checks, on both loops.
+- Fast tier: 3879 passed, 1 skipped, 1 failed. The failure is
+  `tests/dij/test_dij_warp.py::TestTruncationAgainstDVH`, on CUDA only: D98 moves by
+  5.14e-3 under truncation at 1e-3, against a 5e-3 bound. Its secondary electrons
+  take the new decision, so the realization changed. The shift is not deterministic
+  across seeds, although the docstring says it is. Over 32 seeds (`SEED + 104729 k`,
+  CUDA) the code before the fix gives at most 3.9e-3, at the shipped seed, and none
+  over the bound. The fixed code gives 5.14e-3 at the shipped seed, the rest at most
+  2.9e-3, so 1 of 32 over. The maintainer chose the next seed by the declared rule
+  (`k = 1`, 2026-12-16); the bound is unchanged, the docstring now states the
+  measured spread, and the test passes on CPU and CUDA.
+- CUDA default path, the fixed code over the code before it (interleaved, 3 rounds of
+  3, no other process on the GPU):
+  - 12 MeV electrons: 1.015 to 1.048;
+  - 6 MeV photons: 1.015 to 1.034;
+  - 200 MeV electrons (Bethe-Heitler): 0.988 to 1.000.
+
+## EEDL's angular gap in the tabulated scattering power, 2026-12-17
+
+**Finding.** A clinical electron check against TOPAS (OpenTOPAS 4.3, Geant4
+`g4em-standard_opt4`, 0.05 mm cuts; zero-width pencil in a 40 x 40 cm water box,
+energy within r < 19.5 cm per 1 mm of depth, which is the central-axis depth dose
+of an infinitely broad field) found the 6 MeV R50 1.2 mm short and the first
+centimetre's dose 5 % high, on a single 13.3 cm voxel where no voxel face is met.
+With the tabulated scattering power swapped for the analytic one, the same reference
+run read R50 0.2 mm short and the first centimetre 1 % high. At 15 MeV the tables
+agreed within 0.2 mm. The R50 gate against EGS4 ran only on the analytic set.
+
+**Cause.** EEDL tabulates the elastic angular distribution (MF=26/MT=525) at sparse
+energies, with nothing between 0.256 and 10 MeV; the cross sections are dense.
+`element_scattering_power` interpolated <1-mu> log-log across the gap. Over it the
+screening parameter falls by three orders of magnitude and the large-angle part's
+mean changes regime (the screening angle passes the 1 - mu = 1e-6 cutoff), so <1-mu>
+is no power law of the energy. Water read 1.10 at 1 MeV, 1.27 at 2, 1.26 at 3, 1.14
+at 6 and 1.04 at 8 MeV of the analytic Class-II value. EEDL's own nuclear transport
+moment at the nodes, against `nuclear_scattering_power` for the element alone:
+
+| | 0.064 MeV | 0.128 | 0.256 | 10 | 21.25 | 66.25 |
+|---|---|---|---|---|---|---|
+| O | 0.967 | 0.951 | 0.951 | 0.939 | 0.946 | 0.955 |
+| H | 0.990 | 1.060 | 1.133 | 0.935 | 0.942 | 0.950 |
+
+Oxygen carries 97 % of water's nuclear moment. The 1-6 MeV excess was the
+interpolation, not EEDL. The same rule also made a smaller bump between the 10 and
+21.25 MeV nodes: 0.969 at 15 MeV against 0.943 and 0.946 at the nodes.
+
+**Fix.** At each angular node, the ratio of EEDL's moment (large angle plus forward
+tail) to the screened-Rutherford nuclear moment with the element's Moliere screening
+(`goudsmit_saunderson.nuclear_scattering_power`, factored out of
+`transport_moment_scattering_power`); between the nodes the ratio is interpolated
+log-log and multiplied by the analytic value on the dense grid. At a node the result
+is EEDL's moment. Stated approximation: between the nodes the energy dependence is
+screened Rutherford's; across the gap the oxygen ratio changes by 1.3 %. Table format
+version 4.
+
+**Effect on the table (water, tabulated / analytic Class-II).** 0.96 at 0.1-0.5 MeV,
+0.95 at 1-3, 0.94-0.95 at 4-15, 0.95-0.96 at 20-200 MeV. VHEE values moved by -0.4
+to -0.7 % (20-200 MeV), 15 MeV by -2.4 %, 0.2-0.3 MeV by under 0.6 %.
+
+**Effect on dose.** R50 of a broad beam against EGS4 (Rogers & Bielajew 1986, Table
+III; reference loop, 16 000 histories, the R50 gate's estimator):
+
+| MeV | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| EPICS, before | 0.947 | 0.955 | passes | passes |
+| EPICS, after | 1.020(7) | 1.013(7) | 1.018(4) | 1.022(5) |
+| analytic (recorded, Warp 4e5) | 1.024 | 1.009 | - | 1.005 |
+
+Pencil against TOPAS, Warp CUDA, 3e7 histories, R50 shift in mm (big voxel at
+f = 0.2 / 0.02; 2.5 mm voxels, beam averaged over one cell, f = 0.2 / 0.02):
+
+| | 6 MeV big | 6 MeV 2.5 mm | 15 MeV big | 15 MeV 2.5 mm |
+|---|---|---|---|---|
+| before | -1.20 / -1.23 | -1.50 / -1.25 | -0.22 / -0.14 | -0.50 / -0.22 |
+| after | +0.17 / +0.17 | -0.08 / +0.15 | +0.76 / +0.85 | +0.39 / +0.75 |
+| analytic power, big voxel | -0.11 | - | +0.24 | - |
+
+The first centimetre at 6 MeV went from 1.050 to 1.003 of TOPAS. At 15 MeV the old
+agreement was partly the gap excess, which 15 MeV tracks reach in their last
+centimetres; the tables now read 0.8 mm (1.3 %) long against TOPAS, and the
+analytic power, about 5 % stronger, 0.24 mm. TOPAS sits between the two. Whether
+EEDL's 0.94-0.95 of screened Rutherford (its Mott and screening corrections) or a
+value nearer 1 is right is not established here; the R50 gate against EGS4 passes
+either way.
+
+**Pinned.** `tests/unit/test_eedl.py::
+test_element_scattering_power_follows_screened_rutherford_between_angular_nodes`
+(the rule, on synthetic text). `tests/validation/test_eedl_water_scattering.py::
+test_eedl_water_scattering_power_tracks_screened_rutherford_across_the_angular_gap`:
+water at 0.5-8 MeV within [0.90, 1.02] of the analytic value (band predeclared before
+the fix ran; 1.10 at 1 MeV failed it). `tests/validation/test_ranges_and_pdd.py::
+test_epics_electron_r50_matches_egs4_broad_beam`: the R50 gate through the compiled
+tables at 3, 5, 8 and 10 MeV, same 4 % tolerance as the analytic gate; before the fix
+3 and 5 MeV failed (-5.3 %, -4.5 %).
+
+## Spin factor in the tabulated GS shape, 2026-12-18
+
+**Finding.** EEDL's elastic angular distribution (MF=26/MT=525) is screened
+Rutherford with Moliere's eta times the McKinley-Feshbach spin factor
+`R = 1 - beta^2 s^2 + pi alpha Z beta s (1 - s)`, `s = sin(theta/2)`. At its 10 and
+21.25 MeV nodes, normalized at 0.5 degrees, EEDL over screened Rutherford against `R`:
+
+| O, 10 MeV | 2 deg | 10 | 20 | 45 | 90 | 150 |
+|---|---|---|---|---|---|---|
+| EEDL / SR | 1.002 | 1.014 | 0.997 | 0.900 | 0.543 | 0.073 |
+| `R` | 1.002 | 1.006 | 0.995 | 0.896 | 0.538 | 0.072 |
+
+For H, C and O the factor holds within 0.8 % to 90 degrees and 3.8 % at 150, and the
+moment on the tabulated range within 0.16 %. It does not hold at Ca (EEDL 3-5 % above
+at 45-90 degrees) nor at W. Spin removes large angles only, and lowers the nuclear
+transport moment to 0.93-0.95 of screened Rutherford's, which is what the compiled
+scattering power carries.
+
+The GS tables kept the spin-free screened-Rutherford shape and were scaled to that
+lower moment. That shrinks the whole distribution, core included. Thin foils show it
+(Ross et al. 2008, Med. Phys. 35, 4121; foil-only theta_1/e, reference loop, against
+the measurement): the tabulated arm was 2.6 to 3.0 % narrower than the analytic arm,
+whose screened-Rutherford shape goes with its own moment.
+
+**Change.** On the tabulated source the single-scattering law behind the GS tables is
+screened Rutherford times the spin factor, and the moment stays the compiled
+scattering power: `Lambda = <theta^2> / (2 G_1(law))`, so the first moment is exact as
+before and the law sets only the shape. `CrossSectionSource.elastic_spin_factor`
+returns the law (`None` on the interface, so the analytic set is untouched).
+
+- *Compound law.* Nuclei scatter with `R` at strength `n Z^2`; atomic electrons stay
+  spin-free at `n Z`, as the soft electron moment in the compiled power is. The
+  mixture is exactly one factor with `a = f beta^2`, `b = pi alpha f Zbar beta`,
+  `f = sum n Z^2 / sum n Z (Z + 1)`, `Zbar = sum n Z^3 / sum n Z^2`. `beta` at a grid
+  node is the material's energy at that node's eta (Moliere's map, inverted).
+- *Moments.* `G_1` and the normalization in closed form, `G_l` to order 1024 by
+  quadrature in `ln(1 - mu + 2 eta)`; both pinned against independent quadrature
+  (`tests/unit/test_gs_spin_factor.py`).
+- *Nodes.* The three existing constructions take the law. The Legendre series uses its
+  moments; legacy composition draws single scatters by thinning with `R / R_max`;
+  the planar (Hankel) construction adds the transform of `R - 1` on the disk in closed
+  form (Bessel integrals, relative error below eta) and, past 180 degrees, `R` held at
+  `1 - a`. Without that continuation the jump of the density at the disk's edge rang
+  through the transform and the planar first moment was 1.5e-4 off at Lambda 5000;
+  with it, the spin-law planar nodes are as accurate as the spin-free ones (planar
+  boundary quantiles within the existing 0.5 %, bin means within 1e-3 of the converged
+  series).
+- *Per-material grids.* `beta` and `Zbar` make the shape depend on the material, not
+  on eta alone. One canonical (water) law for every material was measured: theta_1/e
+  of a single step off by 0.40 % for cortical bone and 0.58 % for Be, above the 0.3 %
+  allowed for an unnamed approximation, so each composition gets its own grid.
+  `beta = 1` was also measured: the moment 3.6 % off at 0.3 MeV. The reference sampler
+  keys rows by material; Warp stacks one block of eta columns per law into the one
+  uploaded grid, with one node of margin on either side of each block, and uploads
+  `log_eta` with each material's row shifted by whole nodes into its block
+  (`build_gs_material_grid`). The kernel and the `Tables` field list are unchanged.
+- *Cache.* A law grid is keyed on the screened-Rutherford identity plus a spin
+  construction version (1) and the law's composition, one file per law. The
+  screened-Rutherford key is unchanged and its file is reused. The compiled table
+  format (version 4) does not change: nothing compiled moved.
+
+**Cost.** Cold builds, 20 MeV window, 16 workers: water 82 s (the spin-free grid
+37 s), water with cortical bone and lung 254 s (spin-free, one shared window, 36 s);
+22 MB of float64 rows per law on disk, the device copy half that. A planar spin node
+costs about three times a spin-free one (the closed-form correction, with ``q - P_1``
+summed as a series, in Bessel and Struve functions or asymptotically, and by
+quadrature only for 8 < q < 40). Warm runs load each law's file as before. The fast
+tier on a cold cache pays one build per composition it transports. Warm CUDA wall
+time (RTX A6000, 3.2e7 histories, new and old interleaved over three rounds, ratio of
+the medians): 12 MeV electron field on 2.5 mm water 0.996; 6 MV photons on the perf
+tier's CT thorax 0.995; the same field on the analytic set, whose code did not change,
+1.006 (noise; one round of each of these two was disturbed by another GPU user and is
+discarded by the median); water, cortical-bone and lung slabs 1.027 (three GS blocks
+read in place of one).
+
+**Effect, foils** (theta_1/e foil only, against Ross's measurement; reference loop,
+1e6 histories at the default fraction, 2e5 at 0.02; "before" is the EEDL moment on
+the spin-free shape, the shipped tabulated arm until now):
+
+| | Be 13 MeV | Be 20 | C 13 | C 20 |
+|---|---|---|---|---|
+| tabulated, before | -6.1 % | -4.2 % | -10.0 % | -8.4 % |
+| tabulated, after | -3.5 % | -1.9 % | -7.5 % | -6.2 % |
+| analytic | -3.1 % | -1.6 % | -7.2 % | -6.0 % |
+| tabulated before / after / analytic, f = 0.02 | -5.1 / -2.9 / -2.5 | -3.9 / -1.6 / -1.4 | -9.2 / -6.9 / -6.7 | -8.2 / -5.6 / -5.4 |
+| EGSnrc (Ross) | -0.3 % | +0.7 % | -4.3 % | -3.1 % |
+
+The tabulated core now sits 0.2 to 0.4 % inside the analytic one (statistical sigma
+about 0.2 %), the residual being EEDL's moment against the spin factor's own. Both
+arms remain about 3 % narrower than EGSnrc on these foils; that is not the shape and
+is not addressed here.
+
+**Effect, clinical pencil against TOPAS** (Warp CUDA, 3e7 histories, default
+fraction; R50 shift in mm, then the ratio to TOPAS in four depth windows: first cm,
+before R80, R80 to R50, R50 to R50 + 5 mm):
+
+| | 6 MeV big voxel | 6 MeV 2.5 mm cell | 15 MeV big voxel | 15 MeV 2.5 mm cell |
+|---|---|---|---|---|
+| before | +0.17; 1.004 / 0.987 / 1.007 / 1.025 | -0.08; 1.009 / 0.992 / 0.989 / 0.981 | +0.76; 1.002 / 0.985 / 1.015 / 1.054 | +0.39; 1.004 / 0.986 / 1.010 / 1.042 |
+| after | +0.04; 1.003 / 0.996 / 1.000 / 1.000 | -0.17; 1.009 / 1.003 / 0.984 / 0.956 | +0.53; 1.001 / 0.990 / 1.012 / 1.038 | +0.37; 1.001 / 0.994 / 1.011 / 1.029 |
+| analytic power, big voxel (2026-12-17) | -0.11 | - | +0.24 | - |
+
+On the big voxel every window moved toward TOPAS. The 6 MeV 2.5 mm cell's falloff tail
+moved away (0.981 to 0.956): that configuration carries the open voxel-lattice
+residual of the default fraction ("Voxel-lattice artefacts under coarse transport
+voxels"), which the wider core now exposes rather than offsets.
+
+**Pinned.** `tests/unit/test_gs_spin_factor.py` (moments, compound law, planar
+correction, every node construction against the spin law's own oracle);
+`tests/unit/test_gs_material_grid.py` (law grids, cache identity, the stacked grid's
+shifted lookup, float32 edges); `tests/integration/test_gs_material_grid_warp.py` (the
+engine's wiring); `tests/unit/test_gs_tabulated_core.py` (tabulated against analytic
+median deflection, band 0.6 % declared before the fix, which read 0.970; and the ratio
+against the exact GS series within 0.25 %); `tests/validation/test_gs_spin_eedl.py`
+(EEDL against the factor); `tests/validation/test_gs_tabulated_core_eedl.py` (compiled
+EEDL water, 10 and 20 MeV, within 1 % of the analytic core; before the change 0.968 to
+0.972, after 0.993 to 0.997).
+
+**Band widened for wide cores (maintainer decision 2026-12-18).** The declared 0.6 %
+band of `test_tabulated_core_matches_the_analytic_core` failed at 6 MeV over 1.5 cm
+(0.9922). That core is 24 degrees wide (median deflection) and the spin factor acts on
+it directly: the exact GS series at equal collision count gives 0.9933, so the band's
+premise (spin acts on large angles only) does not hold there. The band is 1 % for
+cores whose median deflection exceeds 20 degrees and stays 0.6 % below; set after the
+reading, not before it.
+
+Also open, not addressed: both arms remain about 3 % narrower than EGSnrc on the
+Ross foils. One candidate, not quantified: the soft electron-electron part of the
+scattering power is the Moller moment below the cut, but its shape in the GS law is
+the full screened-Rutherford one at strength `n Z`, which may undercount collisions.
+A cold GS cache (a fresh CI runner) now builds one grid per transported composition
+on the tabulated set.
+
+## Chords across matching voxels, 2026-12-18
+
+**Decision (maintainer, 2026-12-18): option 4 of "Cut-chord residual at clinical
+energies", generalised.** A hinge chord is not cut at a voxel face when the voxel on
+the other side matches the substep's medium: the same material index, and a density
+within a relative tolerance `matching_voxel_tolerance` (default 0, exact identity).
+Beamlets and sources are untouched, the step fraction stays 0.2, and where the
+neighbour does not match the second-leg rule stands as it was (it closed the Fano
+test at air contrast and the interface spike). The default tolerance above 0 is the
+maintainer's to choose; the scan below is what to choose it from.
+
+**Decision (maintainer, 2026-12-19): an option, off by default.** Against the
+kernel with the field code compiled out ("The field code in a kernel of its own"),
+the rule costs about twice the CUDA run time, so it is not on the default path.
+`matching_voxel_tolerance: float | None = None` on `run`, `run_dij` and
+`run_dij_device`, both engines, recorded in the provenance: `None` is the rule off,
+every chord cut at the first face it reaches, exactly the code before the rule; a
+tolerance `>= 0` is the rule on with that tolerance (0: identical voxels). Negative
+is refused (it was the "rule off" test instrument; `None` is now). On Warp the rule
+is a compile-time key, `make_electron_kernel(..., matching=True)`, like the field:
+the kernel without it holds none of the rule's code (no chord walk, no deposit
+split, no stall guard) and is the vhee-integration kernel statement for statement,
+each site of the rule a `wp.static` branch whose other arm is the code before; a
+matching kernel lives in a module of its own. The reference loop takes a run-time
+branch in its chord-cut helper, the calls of the code before when off. Which
+tolerance, and whether the rule should be switched on by default for some runs
+(electron beams, say), are left to the maintainer, from the scans below.
+
+**Scheme.** Both loops, statement for statement.
+
+- `pyradmc.geometry.grid` (compiled for Warp): `voxels_match` compares a voxel's
+  material and density against `(rho, mat)` with the relative tolerance;
+  `chord_voxel_step` steps a voxel index across the face a chord leaves by and
+  returns the distance to the next face along the chord, from the chord's start (so
+  no error accumulates along it); `chord_face_cut` returns where a chord is cut,
+  with the face's axis, and the distance to the first face. A chord that reaches
+  its first face walks on into every voxel that matches, and is cut at the first
+  face whose next voxel does not match, or that leaves the grid. Edges and corners
+  are crossed only through matching voxels: every voxel entered is checked.
+- What stays as before: a face-limited chord ending within a nudge short of its face
+  is stretched onto it and cut, matching or not (the substep was capped there). A
+  chord walked on that ends within a nudge past the last face it crossed is cut on
+  that face instead, so a float32 end point cannot round back onto the face and stall
+  the particle; the path given up is below the nudge and the next substep charges
+  it in the matching voxel. The air region of an air gap keeps its surface as the
+  face, and exterior long steps have no face; the rule is between grid voxels only.
+- Matching is against the substep's medium, not the previous voxel's: a chord never
+  drifts across a gradient of small steps.
+- The substep cap at the next face along the start direction is unchanged, as is the
+  nudge. Under a field the same rule replaces the first chord's field cut: a bent
+  first chord continues into a matching voxel, and the hinge may then sit there. It
+  is clean: the chord's turn, path and loss are the chord's own, and nothing in the
+  first chord's handling depended on the hinge being in the start voxel.
+- Deposit: a chord that crossed faces is filed piece by piece
+  (`transport.electron.deposit_chord`, kernel `_deposit_chord`). Each piece between
+  two faces takes the chord's loss in proportion to its length, the last piece the
+  remainder, and each piece goes through the usual `deposit_spread` (its midpoint, or
+  its `deposit_resolution_cm` pieces). No energy moves across a face whatever the
+  resolution. A chord that crossed no face is one `deposit_spread`, as before.
+- The carried flight and the walked emission: an uncut chord is walked in full and
+  spends its flight and its emission on its full length; the emission probe computes
+  the cut with the same `chord_face_cut`. A pending event that fires lands where the
+  chord ended, in a matching voxel.
+- Where no neighbour matches the rule is the rule before, bit for bit (checked on
+  2000 random chords, and on whole runs on a checkerboard of densities against the
+  option off, both loops). The option is plumbed like the other transport options
+  (`run`, `run_dij`, `run_dij_device`, provenance `matching_voxel_tolerance`); the
+  geometry helpers read a negative tolerance as "matches nothing", which the Warp
+  engine passes to the kernels when the option is off (the kernel without the rule
+  does not read it).
+
+**Named approximations.** A chord walked into a matching voxel is charged at the
+substep's start medium; at tolerance 0 that is the voxel's own, so there is no
+approximation in a homogeneous region. At a tolerance above 0 the loss and
+deflection in the neighbour are off by up to the tolerance. Under a non-uniform
+(nearest-cell) field map a continued chord keeps the field sampled at the substep's
+start; that extends the existing "field sampled once per substep" approximation by at
+most one chord.
+
+**Lattice residual at tolerance 0** (Warp CUDA, EPICS tables, 3e7 histories per arm,
+water 40 x 40 cm lateral, energy within r < 19.5 cm per 1 mm,
+`deposit_resolution_cm=0.05`; truth: one 13.3 cm voxel around the axis, same code).
+Before is 860d650, after the change; the same seeds per configuration. Windows on the
+truth's R80 and R50; ratios to the truth, R shifts in mm, statistical sigma about
+0.001 in the ratios and 0.002 to 0.013 mm in the shifts.
+
+| | 0 to 1 cm | pre-R80 | R80 to R50 | R50 + 5 mm | dR80 | dR50 |
+|---|---|---|---|---|---|---|
+| 6 MeV, 2.5 mm, corner, before | 1.021 | 1.004 | 0.959 | 0.918 | -0.53 | -0.39 |
+| after | 1.000 | 1.002 | 1.002 | 0.997 | -0.04 | -0.01 |
+| 6 MeV, 2.5 mm, centre, before | 1.003 | 1.007 | 0.990 | 0.965 | -0.21 | -0.17 |
+| after | 1.000 | 1.002 | 1.002 | 0.996 | -0.03 | -0.02 |
+| 6 MeV, 2.5 mm, cell, before | 1.006 | 1.006 | 0.985 | 0.958 | -0.26 | -0.21 |
+| after | 1.000 | 1.002 | 1.002 | 0.997 | -0.03 | -0.02 |
+| 6 MeV, 5 mm, corner, before | 1.033 | 1.001 | 0.939 | 0.896 | -0.72 | -0.52 |
+| after | 1.000 | 1.001 | 1.002 | 0.999 | -0.00 | +0.00 |
+| 6 MeV, 5 mm, centre, before | 1.003 | 1.003 | 0.994 | 0.981 | -0.12 | -0.09 |
+| after | 1.000 | 1.001 | 1.002 | 0.998 | -0.01 | -0.00 |
+| 6 MeV, 5 mm, cell, before | 1.007 | 1.004 | 0.984 | 0.967 | -0.22 | -0.16 |
+| after | 1.000 | 1.001 | 1.002 | 0.999 | -0.00 | +0.00 |
+| 15 MeV, 2.5 mm, corner, before | 1.004 | 1.001 | 0.992 | 0.978 | -0.52 | -0.28 |
+| after | 1.001 | 1.002 | 1.006 | 1.007 | +0.00 | +0.03 |
+| 15 MeV, 2.5 mm, centre, before | 1.001 | 1.004 | 1.001 | 0.991 | -0.24 | -0.14 |
+| after | 1.001 | 1.002 | 1.006 | 1.007 | -0.01 | +0.03 |
+| 15 MeV, 2.5 mm, cell, before | 1.001 | 1.004 | 0.999 | 0.989 | -0.30 | -0.16 |
+| after | 1.001 | 1.002 | 1.005 | 1.007 | -0.01 | +0.03 |
+| 15 MeV, 5 mm, corner, before | 1.005 | 0.999 | 0.983 | 0.963 | -0.90 | -0.50 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+| 15 MeV, 5 mm, centre, before | 1.001 | 1.004 | 0.998 | 0.988 | -0.32 | -0.22 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+| 15 MeV, 5 mm, cell, before | 1.001 | 1.003 | 0.996 | 0.985 | -0.43 | -0.26 |
+| after | 1.000 | 1.002 | 1.004 | 1.005 | +0.03 | +0.01 |
+
+The beam position no longer matters: corner, centre and cell agree to 0.001 after.
+What is left is common to all three and is step-size convergence, not the lattice:
+the face still caps the substep, so a lattice run takes shorter substeps than the big
+voxel. The big voxel at step fraction 0.02 against 0.2 reads 0.999 / 1.002 / 1.003 /
+0.997 in the four windows at 6 MeV and 1.002 / 1.003 / 1.006 / 1.009 at 15 MeV, the
+lattice's residual in sign and size.
+
+**Noisy-density water, tolerance scan.** Water, 2.5 mm voxels, 10 x 10 cm lateral,
+per-voxel density `1 + s N(0, 1)` (fixed seed, clipped at 4 sigma), s = 1 % and 3 %.
+Two beams: a 2 x 2 cm parallel field with its edges on faces, and a zero-width pencil
+on a voxel corner; dose on the transport grid; Warp CUDA, EPICS tables, 3e7 histories
+per arm (truths 6e7). The truth asked for is the same density field at step fraction
+0.02 and tolerance 0. At tolerance 0 almost no face of a noisy field matches, so that
+truth still carries the old rule's lattice bias at the short step: against the same
+field at 0.02 with every voxel matching (tolerance 1), it reads 0.982 / 0.990 in the
+corner pencil's R50 + 5 mm and -0.06 / -0.10 mm in its R50 (6 / 15 MeV), 0.999 in the
+field's falloff. Both truths are given; the second is the better reference for the
+lattice question, the first is the one asked for.
+
+Against the truth asked for (f = 0.02, tolerance 0):
+
+| E, spread | quantity | old rule | 0 | 0.005 | 0.01 | 0.02 | 0.05 |
+|---|---|---|---|---|---|---|---|
+| 6 MeV, 1 % | field R80-R50 | 0.983 | 0.983 | 0.988 | 0.992 | 0.997 | 1.000 |
+| | field dR50 mm | -0.16 | -0.16 | -0.11 | -0.07 | -0.02 | +0.01 |
+| | pencil R50+5mm | 0.931 | 0.931 | 0.944 | 0.994 | 1.013 | 1.021 |
+| | pencil dR50 mm | -0.31 | -0.31 | -0.25 | -0.04 | +0.03 | +0.05 |
+| 6 MeV, 3 % | field R80-R50 | 0.983 | 0.983 | 0.985 | 0.987 | 0.989 | 0.997 |
+| | field dR50 mm | -0.16 | -0.15 | -0.14 | -0.12 | -0.10 | -0.03 |
+| | pencil R50+5mm | 0.934 | 0.934 | 0.939 | 0.944 | 0.985 | 1.007 |
+| | pencil dR50 mm | -0.26 | -0.26 | -0.24 | -0.22 | -0.07 | +0.01 |
+| 15 MeV, 1 % | field R80-R50 | 0.993 | 0.993 | 0.995 | 0.997 | 0.999 | 1.001 |
+| | field dR50 mm | -0.17 | -0.17 | -0.11 | -0.07 | -0.00 | +0.02 |
+| | pencil R50+5mm | 0.976 | 0.976 | 0.983 | 0.992 | 0.999 | 1.007 |
+| | pencil dR50 mm | -0.22 | -0.22 | -0.17 | -0.07 | +0.00 | +0.08 |
+| 15 MeV, 3 % | field R80-R50 | 0.992 | 0.992 | 0.993 | 0.994 | 0.995 | 0.998 |
+| | field dR50 mm | -0.17 | -0.18 | -0.15 | -0.13 | -0.10 | -0.03 |
+| | pencil R50+5mm | 0.975 | 0.975 | 0.977 | 0.979 | 0.987 | 0.996 |
+| | pencil dR50 mm | -0.24 | -0.23 | -0.22 | -0.19 | -0.11 | -0.03 |
+
+Against the all-matching truth (f = 0.02, tolerance 1):
+
+| E, spread | quantity | old rule | 0 | 0.005 | 0.01 | 0.02 | 0.05 |
+|---|---|---|---|---|---|---|---|
+| 6 MeV, 1 % | field R80-R50 | 0.982 | 0.982 | 0.986 | 0.991 | 0.996 | 0.999 |
+| | field dR50 mm | -0.17 | -0.17 | -0.12 | -0.08 | -0.03 | -0.00 |
+| | pencil R50+5mm | 0.914 | 0.914 | 0.927 | 0.976 | 0.994 | 1.002 |
+| | pencil dR50 mm | -0.37 | -0.36 | -0.31 | -0.10 | -0.03 | -0.01 |
+| 6 MeV, 3 % | field R80-R50 | 0.982 | 0.982 | 0.983 | 0.985 | 0.988 | 0.995 |
+| | field dR50 mm | -0.17 | -0.16 | -0.15 | -0.13 | -0.11 | -0.04 |
+| | pencil R50+5mm | 0.918 | 0.918 | 0.923 | 0.927 | 0.967 | 0.989 |
+| | pencil dR50 mm | -0.32 | -0.32 | -0.30 | -0.28 | -0.13 | -0.05 |
+| 15 MeV, 1 % | field R80-R50 | 0.991 | 0.991 | 0.993 | 0.995 | 0.997 | 0.999 |
+| | field dR50 mm | -0.20 | -0.21 | -0.15 | -0.11 | -0.04 | -0.02 |
+| | pencil R50+5mm | 0.966 | 0.966 | 0.972 | 0.982 | 0.989 | 0.996 |
+| | pencil dR50 mm | -0.33 | -0.33 | -0.27 | -0.18 | -0.11 | -0.03 |
+| 15 MeV, 3 % | field R80-R50 | 0.991 | 0.991 | 0.992 | 0.992 | 0.994 | 0.997 |
+| | field dR50 mm | -0.21 | -0.21 | -0.19 | -0.17 | -0.14 | -0.06 |
+| | pencil R50+5mm | 0.966 | 0.967 | 0.968 | 0.971 | 0.978 | 0.987 |
+| | pencil dR50 mm | -0.33 | -0.33 | -0.31 | -0.29 | -0.21 | -0.13 |
+
+Statistical sigma: 0.001 to 0.002 in the ratios, 0.001 to 0.004 mm in the shifts.
+Voxel dose in the field (voxels above half the truth's maximum, against the
+all-matching truth): the mean moves from +0.21 % (old rule and tolerance 0) to
++0.08 / +0.10 % at 0.05 (6 MeV, 1 / 3 %), and stays within 0.04 % at 15 MeV; the rms
+difference beyond the statistics falls from 0.55 % to 0.13 % (6 MeV, 1 %) and from
+0.18 % to 0.01 to 0.03 % (15 MeV); the statistical rms is 0.18 %. At 100 MeV (20 cm
+depth, windows 0 to 2, 2 to 10, 10 to 20 cm) every tolerance, the old rule included,
+is within 0.05 % of either truth in every window and in the voxel mean, and 0.1 % in
+the central falloff region: the lattice does not show there.
+
+Reading. With tolerance 0 a noisy density field gets the old rule back, as it must:
+no face matches. The residual follows the share of faces that match, roughly
+`P(|d rho| <= delta rho)` with `d rho` the difference of two voxels: at 1 % spread a
+tolerance of 0.02 matches about 84 % of faces and leaves 0.4 % (field) and 0.6 %
+(corner pencil) in the falloff at 6 MeV against the all-matching truth; 0.05 matches
+nearly all and leaves 0.1 to 0.2 %. At 3 % spread 0.05 matches about 76 % and leaves 0.5 % (field) and 1 % (pencil)
+at 6 MeV. What a positive tolerance costs is bounded by the Fano case below: a chord
+charged at a density 4 % off for the path it walks past the face moved the cavity dose
+by under 0.1 %.
+
+**Interfaces.**
+- Fano at the edge of a nonzero tolerance (new,
+  `tests/validation/test_fano_magnetic.py::test_a_density_step_near_the_matching_tolerance_keeps_fano`):
+  tolerance 0.05, a 0.2 cm cavity at 0.96 (matching) and 0.94 (not), 1 MeV, 4e7
+  histories, predeclared gate 1 %. Gap over wall 1.0006 / 1.0002 (0.96; 0 / 1.5 T) and
+  1.0011 / 1.0006 (0.94), sigma 0.0009.
+- Interface spike (the measurement of `tests/integration/test_boundary_truncation.py`,
+  reference loop, 3e4 electrons, a five-fold density step): interface voxel over its
+  neighbours 0.985 before, 0.980 after; with a tolerance of 4, which makes the step a
+  matching face, 1.015, still far below the 1.95 the uncapped substep gave: the cap
+  at the face stays.
+- Air gap: `tests/integration/test_air_gap_transport.py::TestWarp::test_matches_the_reference[spot-through-air]`
+  fails at the shipped seed on CPU and CUDA, p = 0.004 against alpha 0.01. It is a
+  flake, not a bias: over 32 seeds `SEED + 104729 k` at the test's statistics the
+  code before fails 1 (k = 19, p = 6e-4) and the code after 2 (k = 0 and 19), median
+  p 0.63 and 0.75; at 8 times the reference histories the shipped seed gives
+  p = 0.04 and the next 0.61; the energy deposited per history agrees, 12.071(31)
+  reference against 12.072(3) Warp (16 runs each), and the depth profiles agree
+  (chi-squared 6.7 on 10). The seed is the maintainer's call (as on 2026-12-16); it
+  is not moved here.
+
+**Tests and gates with the option on.** Before the option (the rule always on) the
+fast tier failed four tests and the validation tier one, none of them a bias of the
+rule; with the option off by default they run the code before and pass unchanged (see
+below). With the rule on they move as follows, for the maintainer to weigh when the
+rule is switched on anywhere:
+- `tests/physics/test_exterior_helix.py::test_pitch_is_preserved_over_long_steps`:
+  the last three substep starts sit 0.209 % off the gyration radius against an
+  `rtol` of 0.2 % (off: at most 0.160 %). They are ordinary substeps near the
+  grid's z face, where the safety is 0, on an orbit whose axis is a voxel edge.
+  Off, the first chord's field cut at those faces shortens the chords and the
+  normal nudge resets the drift; on, the chords run their gyration-capped length and
+  the radius drifts by the documented chord error (end point within `s theta^2/24`
+  of the arc, about 1e-4 of the radius per substep here). Long steps are untouched.
+- `tests/integration/test_split_transport.py::TestVarianceReduction`: the
+  high-dose region holds 199 voxels against the precondition `> 200`; the variance
+  ratio the test exists for is 0.679 against its bound 0.85 (0.681 / 0.685 with the
+  threshold at 0.29 / 0.31 of the peak). The region size flaps with the stream, as
+  the test's own comment records.
+- The air-gap reference comparison above.
+- `tests/validation/test_ranges_and_pdd.py::test_epics_electron_r50_matches_egs4_broad_beam[3.0]`:
+  R50 1.142 +- 0.011 cm against EGS4's 1.097, ratio 1.041 against the 4 % gate (it read
+  1.020(7) after the angular-gap fix of 2026-12-17; it passed 4 of 4 on a rerun). The
+  fixture is the extreme lattice: 2 cm lateral voxels and z slabs of 1.5 CSDA ranges
+  over 60, 0.04 cm at 3 MeV, every one a face the old rule cut each crossing chord
+  at. The 2 points it gained are the lattice residual the rule removes.
+- `tests/validation/test_fano_vhee.py::test_photon_free_gap_converges_with_the_substep[50.0-air]`:
+  0.99678 +- 0.00106, inside the 0.75 % gate, but the seed standard error is over the
+  `SEM_LIMIT` of 0.001 the gate requires before it gates (seeds 0.99812, 0.99466,
+  0.99427, 0.99993, 0.99693; 0.9975 +- 0.0006 off).
+
+The tests of the rule itself (`tests/unit/test_matching_voxels.py`,
+`tests/integration/test_matching_voxel_lattice.py`, the fourth check of
+`tests/validation/test_fano_magnetic.py`) pass the option explicitly.
+
+**Performance.** CUDA, interleaved processes (base, off, on per round, three rounds),
+a warm-up and the minimum of two timed runs per process, nothing else on the GPU,
+RTX A6000, 2026-12-19. Base is vhee-integration 3ce5afe (field code in its own kernel).
+10 x 10 cm fields on 2.5 mm water (6 and 15 MeV electrons, 6 MeV photons, 3e7
+histories), a 3 x 3 cm 200 MeV electron field (3e6), and the two electron fields in a
+uniform 1.5 T field. Seconds, rounds 1 / 2 / 3:
+
+| | base | option off | option on, tolerance 0 | off / base | on / base |
+|---|---|---|---|---|---|
+| 6 MeV e- | 0.347 / 0.344 / 0.342 | 0.346 / 0.343 / 0.343 | 0.755 / 0.749 / 0.746 | 1.00 / 1.00 / 1.00 | 2.18 / 2.18 / 2.18 |
+| 15 MeV e- | 0.828 / 0.775 / 0.771 | 0.778 / 0.777 / 0.777 | 1.824 / 1.776 / 1.772 | 0.94 / 1.00 / 1.01 | 2.20 / 2.29 / 2.30 |
+| 6 MeV photons | 0.215 / 0.214 / 0.212 | 0.213 / 0.212 / 0.214 | 0.543 / 0.428 / 0.426 | 0.99 / 0.99 / 1.01 | 2.52 / 2.00 / 2.01 |
+| 200 MeV e- | 0.791 / 0.799 / 0.783 | 0.782 / 0.784 / 0.786 | 1.165 / 1.161 / 1.162 | 0.99 / 0.98 / 1.00 | 1.47 / 1.45 / 1.48 |
+| 6 MeV e-, 1.5 T | 0.738 / 0.738 / 0.735 | 0.760 / 0.741 / 0.744 | 1.672 / 1.661 / 1.674 | 1.03 / 1.01 / 1.01 | 2.27 / 2.25 / 2.28 |
+| 15 MeV e-, 1.5 T | 1.637 / 1.636 / 1.638 | 1.650 / 1.648 / 1.649 | 3.999 / 3.999 / 4.033 | 1.01 / 1.01 / 1.01 | 2.44 / 2.44 / 2.46 |
+
+The first round's 0.94 (15 MeV, base slow) and 2.52 (photons, on slow) are single
+slow processes; the other rounds agree to 1 %. Option off is the base kernel: the
+same registers, and dose, sigma and energy totals bit-identical to 3ce5afe on CUDA,
+on Warp's CPU device and on the reference backend (6 MeV electrons, 6 MeV photons,
+200 MeV electrons on 2.5 mm EPICS water, hashed). Registers per thread and local
+(spilled) bytes of the electron kernel, thin-target / screened Bethe-Heitler, read
+with `cuFuncGetAttribute` from the loaded CUDA functions:
+
+| kernel | field-free | in a field |
+|---|---|---|
+| base 3ce5afe | 150, 0 / 128, 0 | 233, 0 / 231, 0 |
+| option off | 150, 0 / 128, 0 | 233, 0 / 231, 0 |
+| option on | 226, 0 / 210, 0 | 255, 264 / 255, 344 |
+
+Where the cost of the rule goes (6 MeV electrons, field-free, measured on the
+rule's kernel on 2026-12-18, run times over vhee-integration 0628491, whose kernel
+still held the field code; scratch variants, not physical except the last): filing a
+walked chord whole instead of split, with its walk still done, 1.11; the split's
+deposit executed once per chord but still inside the loop, 1.26; the split as it is,
+1.31. Without the split the walks of the
+cut alone cost nothing measurable. So the cost is the dose split at every face a
+chord crosses into a matching voxel, about a third the second walk of the chord's
+faces and two thirds the deposit sitting inside a loop whose trip count differs
+between the threads of a warp (a walked chord is about 30 % of second chords at
+6 MeV on 2.5 mm), and, against the base kernel's 128 to 150 registers, the 210 to
+226 the rule's loops take. Tried and not taken, each slower: a kernel without the
+deposit resolution's piece loop; the first piece filed outside the loop and the rest
+in it; the cut's walk handing its second face to the deposit; a register cap by
+``__launch_bounds__`` (128 registers, 376 bytes spilled). In a field the rule's
+kernel spills; no work was done on it (as asked).
+
+The rule's kernel computes the second chord's cut once, before the emission, and the
+emission's probe takes it when there is no field (same start, direction, length and
+face limit; the cut is a pure function); the field kernel keeps the reference loop's
+order, which computes both. The chord's deposit split is one call of the deposit in
+one loop. Neither is in the kernel without the rule.
+
+Open, for the maintainer: which tolerance (the scans above), and whether the rule is
+switched on by default for some runs (electron beams on coarse voxels, where the
+lattice bias is largest), at about 2.2 times the run time field-free (1.5 at 200
+MeV) and 2.3 to 2.5 in a field.
+
+Decided 2026-12-21: 0.05, on by default for clinical electron runs without a field
+("The matching-voxel rule on by default for clinical electrons").
+
+## The matching-voxel rule on by default for clinical electrons, 2026-12-21
+
+**Decision (maintainer, 2026-12-21).** `matching_voxel_tolerance` defaults to `"auto"`
+on every engine entry point (`run`, `run_dij` and `run_dij_device`, reference and Warp,
+one device or several). `"auto"` switches the rule of "Chords across matching voxels"
+on at a tolerance of 0.05 (`AUTO_MATCHING_VOXEL_TOLERANCE`) when **every** primary kind
+of the run is an electron or a positron, the source's maximum energy is at or below
+`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (30 MeV), and the engine has no magnetic field that
+is nonzero anywhere. Every other run keeps the rule off: photons, a mixture of photons
+and electrons, VHEE above 30 MeV, and electrons in a field. Explicit `None` (off) and
+explicit tolerances work exactly as before. The field case is off because the rule's
+field kernel spills registers; bringing it back is a separate task.
+
+**Measurements** (the maintainer's study, measured 2026-12-21, RTX A6000, at
+vhee-integration f9ddfac; water 6 to 200 MeV, three matRad CTs, five patient beams):
+
+- Water: with the rule off R50 reads 0.13 to 0.20 mm short for a broad field and 0.21
+  to 0.45 mm for a pencil on a voxel corner; with it on, within 0.043 mm.
+- Head-and-neck CT, 6 MeV: the high-dose rms dose error is 0.81 % with the rule off,
+  0.38 % at 0.05 (0.52 % at 0.02, 0.38 % at 0.1); the share of voxels more than 2 %
+  off falls from 2.75 % to 0.32 %.
+- At 0.05, 66 to 79 % of the in-body CT faces let a chord continue (84 to 88 % in
+  soft tissue).
+- Photon and VHEE depth doses with the rule on: unchanged within 0.16 %.
+- Cost with the rule on, CUDA: 2.18 to 2.29 times the field-free electron run time,
+  2.01 for photons, 1.47 at 200 MeV, 2.27 to 2.44 in 1.5 T.
+- Interfaces: only 0.05 has been tested, by the Fano case with a density step just
+  inside and just outside it (within 0.1 %, "Chords across matching voxels").
+
+**Not measured.** Dose with the rule on in a magnetic field (the case is off). A
+tolerance other than 0.05 at an interface. Real scanner CTs: the three CTs were matRad
+samples converted with pyRadMC's illustrative HU calibration, so the share of matching
+faces, and with it the residual the rule leaves, may differ on clinical data.
+
+**Rejected.**
+- *0.02*: 0.52 % against 0.38 % rms on the head-and-neck CT; fewer faces match on a
+  noisy CT, and the residual follows the share that do.
+- *0.1*: no gain over 0.05 on that CT (0.38 % both), twice the density error a
+  continued chord may be charged at, and not tested at an interface.
+- *On for every electron run*: VHEE depth doses do not move within 0.16 % for 1.47
+  times the run time, and in a field the rule's kernel spills (2.27 to 2.44 times) with
+  its dose unmeasured.
+- *Always opt-in* (the default of 2026-12-19): leaves the 0.1 to 0.45 mm range error
+  in every default clinical electron run on a voxel grid.
+
+**Implementation.** One pure function,
+`pyradmc.transport.electron.resolve_matching_voxel_tolerance(requested, *,
+max_energy_mev, primary_kinds, field)`, returns `(tolerance or None, reason)`. An
+explicit value passes through unchanged; `"auto"` reads the configuration
+`resolve_physics` reads (the source's maximum energy and the kinds the run starts,
+`run_primary_kinds`) through the same energy test (`above_high_energy_threshold`:
+30 MeV exactly is clinical), and the field test that picks the Warp field kernel
+(`field_is_nonzero`: no field and an all-zero field are field-free). Both engines call
+it once per run, after resolving the physics and before the kernel is chosen, so the
+reference resolves exactly as Warp does: a shared default, not the oracle moved toward a
+backend. The resolved tolerance picks the Warp kernel as an explicit one did, so a
+default run is bit for bit the run with the resolved value given explicitly. The
+provenance keeps the resolved tolerance in `matching_voxel_tolerance` (never `"auto"`)
+and the reason in `matching_voxel_reason` (commentary, outside equality, like
+`ResolvedPhysics.reason`); both are logged once at INFO and appear in
+`RunProvenance.summary()`. `"auto"` is a string like `physics="auto"`; any other
+string is refused. The transport loops take the resolved value and still default to
+`None` for callers that drive them directly.
+
+**Tests.** `tests/unit/test_matching_voxel_default.py` (the resolver: 6 and 30 MeV
+electrons and positrons on, 30.0001 MeV off, photons and mixtures off, a field off,
+explicit values unchanged in every case, the energy split shared with
+`resolve_physics`) and `tests/integration/test_matching_voxel_auto.py` (both engines on
+the reference, Warp CPU and CUDA: a default 6 MeV electron run, and Dij, bit-identical
+to an explicit 0.05 one with the rule shown to move that dose; a default photon run
+bit-identical to `None`; the same resolution on both engines, the reason in the
+provenance). Tests that exercise the cut-chord rule on clinical electron beams pin
+`matching_voxel_tolerance=None` so they keep testing it:
+`tests/integration/test_matching_voxel_lattice.py` (the power arm, every face cut),
+`tests/validation/test_fano_magnetic.py` (gates 1 to 3, calibrated on the cut chords;
+gate 1 also needs field and field-free arms on the same side of the rule),
+`tests/integration/test_hinge_interface.py` (the face cut at air contrast) and
+`tests/integration/test_magnetic_field_transport.py::test_field_kernel_in_a_zero_field_runs_what_the_default_kernel_runs`
+(the kernel pair without the rule; checked once by hand, not pinned: with the rule on
+that pair is bit-identical too, CPU and CUDA). The Fano source leaves its kinds
+undeclared, so `"auto"` reads it as photons and is off there anyway; the pins keep the
+gates' meaning if it declares them. The tests that drive the transport loops directly
+(the interface spike, the discrete-event flight, the thin-target emission) take the
+loops' default, `None`, and are unchanged.
+
+**Effect on the suites** (branch `vhee-matching-auto`, RTX A6000). Fast tier: one
+statistical case moved,
+`tests/integration/test_air_gap_transport.py::TestWarp::test_matches_the_reference[spot-through-air]`,
+the case "Chords across matching voxels" recorded failing with the rule on. At `SEED` it
+failed on CPU and CUDA (p = 0.005 / 0.004, one shared reference arm). Scan on CUDA,
+`SEED + 104729 k`, k = 0 to 207: 5 of 208 below alpha 0.01 with the rule on (k = 0, 19,
+55, 79, 109) and 5 of 208 with it off (k = 19, 79, 96, 109, 146), median p 0.69 and
+0.61. The rule leaves the rate unchanged; the rate itself, 2.4 % against the nominal
+1 %, is the per-voxel statistic's (correlated voxels, AGENTS.md section 4) and is a
+defect to resolve, not to retry. Moved to k = 1 by the declared rule (p 0.82 on, 0.74
+off). No tolerance or history count changed. Validation tier: 165 of 165 pass,
+including the EGS4 R50 gates on the analytic and EPICS sets (rerun with the gate's own estimator, rule on: R50 over EGS4 1.020 / 1.019 at 3 MeV, analytic / EPICS, sigma 0.009 / 0.005, and 1.015 / 1.019 at 5 MeV, against the 4 % gate; the 1.041 of 2026-12-19 at 3 MeV did not recur), the
+Fano, VHEE and air-gap convergence gates. Perf tier: not run; no benchmark runs
+field-free electrons at or below 30 MeV (the electron benchmarks are 50 and 200 MeV
+spots or photon beams in a field), so none moves.
+
+## The field code in a kernel of its own, 2026-12-18
+
+**Finding.** The magnetic-field code in the electron kernel set its register count for
+every run, field or not. Measured with `cuFuncGetAttribute` on the CUDA thin-target and
+Bethe-Heitler electron kernels (RTX A6000, sm_86): 231 and 233 registers per thread
+with the field code, 128 and 150 with it compiled out, nothing spilled in either. The
+field-free path does not read the field, but the compiler allocates for the kernel as
+written, and fewer registers let more threads run at once. Found while costing the
+matching-voxel rule (`vhee-matching-voxels`), where it was the largest single term.
+
+**Change.** `make_electron_kernel` takes a fourth key, `field`. The field sampling,
+the only site that can set `has_field`, sits under `wp.static(with_field)`; with
+`field=False` every substep is field-free, as the field kernel runs where `|B| = 0`.
+The default models without a field keep the shared module's `electron_kernel`; a field
+kernel is compiled in a module of its own (`module="unique"`), with the `int`
+placeholder for `model` under the default models. `WarpEngine._field_kernel` selects
+the field kernel only for a field that is nonzero somewhere, so no field and an
+all-zero field run the same kernel. The reference loop is unchanged.
+
+**No dose moves.** On this branch against `vhee-integration` 0628491, dose and sigma
+hashes and the deposited and escaped energies are identical, bit for bit, on CUDA (1e6
+histories; 1e5 at 200 MeV) and CPU (2e4; 2e3) for 6 MeV electrons, 6 MeV photons and
+200 MeV electrons (Bethe-Heitler bremsstrahlung and pair, Bhabha in flight) on 2.5 mm
+EPICS water. Pinned per target by
+`test_field_kernel_in_a_zero_field_runs_what_the_default_kernel_runs` (the field
+kernel forced onto a zero field reproduces the default kernel bit for bit, photon and
+electron primaries) and `test_only_a_nonzero_field_selects_the_field_kernel`.
+
+**Timing.** CUDA, RTX A6000, 2.5 mm water, EPICS tables, default physics, three
+interleaved processes per version, each a warm-up and the best of two runs; ratio of
+process medians, new over 0628491 (per-process ratios in brackets):
+
+| Case | 0628491 (s) | field kernel split (s) | ratio |
+|---|---|---|---|
+| 6 MeV electrons, 10 x 10 cm, 3e7 | 0.576 | 0.345 | 0.600 (0.594, 0.603, 0.605) |
+| 15 MeV electrons, 10 x 10 cm, 3e7 | 1.295 | 0.784 | 0.605 (0.609, 0.601, 0.605) |
+| 6 MeV photons, 10 x 10 cm, 3e7 | 0.337 | 0.232 | 0.688 (0.693, 0.698, 0.678) |
+| 200 MeV electrons, 3 x 3 cm, 3e6 | 0.857 | 0.782 | 0.913 (0.909, 0.914, 0.914) |
+| 6 MeV electrons in 1.5 T | 0.748 | 0.742 | 0.992 |
+| 15 MeV electrons in 1.5 T | 1.645 | 1.644 | 0.999 |
+
+The CPU was not timed: the change is a code-generation effect, and AGENTS.md section 8
+notes that the CPU does not resolve such effects.
+
+**Standing consequence.** Field-free code paths are now cheap in registers, and the
+field kernel is where any future register pressure lands first: a feature that is not
+field-specific should be costed on both kernels.
+
+## Density effect at reference density: slab check against TOPAS, 2026-12-22
+
+**Question.** The water comparisons with TOPAS say nothing about interfaces. Do bone
+and lung slabs agree too, for clinical and very high energy electrons?
+
+**Setup.** Zero-width electron pencil on a 40 x 40 cm water box with a full-width slab:
+at 15 MeV 1 cm of cortical bone (1.85 g/cm^3) or 3 cm of lung (0.26 g/cm^3) from 2 cm
+depth, at 150 MeV 3 cm of bone or 10 cm of lung from 3 cm. Energy deposit within
+19.5 cm of the axis, 1 mm depth bins. TOPAS: OpenTOPAS 4.3, Geant4 11.4.2,
+electromagnetic option 4, 0.05 mm cuts, 1e6 (15 MeV) and 2e5 (150 MeV) histories; bone
+and lung are user-defined materials with the registry's compositions and I-values, water
+is `G4_WATER`. pyradmc: `vhee-integration` 6e7b5cd, Warp CUDA, EPICS tables, default
+physics, 2.5 mm voxels, 1e7 and 2e6 histories. Statistical uncertainty of every ratio
+below is about 0.1 % or less.
+
+**Finding.** Nothing appears at the faces, but pyradmc deposited 6 % less than TOPAS
+inside lung at both energies and 3 % less inside bone at 15 MeV. The cause is the
+density-effect correction in the collision stopping power, which the two codes evaluate
+differently:
+
+- pyradmc evaluates the registry's tabulated Sternheimer parameters, fitted at the
+  tissue's reference density (lung 1.05 g/cm^3), and scales the mass stopping power by
+  the voxel density (`MaterialData.density`). NIST ESTAR, the gate for these materials,
+  uses the same parameters.
+- Geant4 evaluates the effect at the material's bulk density. It has tabulated
+  parameters only for materials it knows by name; any other compound gets a generic
+  Sternheimer fit from its composition, I-value and density
+  (`G4IonisParamMat::ComputeDensityEffectParameters`). That covers user-defined
+  materials and, from the TOPAS source, each material its Schneider conversion creates
+  per HU. The per-HU density and its correction factor set the electron density; they do
+  not change this. No CT was run through the Schneider conversion here.
+
+A known name does not avoid it for lung: a material derived from `G4_LUNG_ICRP`
+(1.04 g/cm^3) keeps corrected tabulated parameters only within a density ratio of e, and
+0.26 is a factor of 4 away.
+
+Geant4's unrestricted collision stopping power (`G4EmCalculator`, same materials)
+relative to pyradmc's, at 10 MeV, split by a second lung material at 1.05 g/cm^3:
+
+| Material | generic fit, not tabulated | bulk, not reference density | total |
+|---|---|---|---|
+| Lung, 0.26 g/cm^3 | +0.9 % | +5.5 % | +6.4 % |
+| Cortical bone, 1.85 g/cm^3 | +1.5 % | none (same density) | +1.5 % |
+
+The bone term peaks at 1.9 % near 3 MeV and is 0.2 % or less from 100 MeV, which is why
+only the 15 MeV slab showed it. In water the codes agree within 0.1 % from 1 to
+150 MeV although their I-values differ (75 and 78 eV).
+
+**Check.** Geant4's parameters put into pyradmc's own formula reproduce Geant4's
+stopping powers within 0.12 % (lung: Cbar 4.8667, x0 0.5707, x1 2.0316, a 0.71793, m 3;
+bone: 3.6488, 0.2361, 2.0361, 0.43920, 3). Transport with them, in a scratch run only,
+as pyradmc / TOPAS deposit in the slab and R50 difference:
+
+| Case | deposit, shipped | deposit, swapped | R50, shipped | R50, swapped |
+|---|---|---|---|---|
+| 15 MeV water | | | +0.57 mm | +0.57 mm |
+| 15 MeV bone | 0.970 | 0.984 | +1.37 mm | +0.66 mm |
+| 15 MeV lung | 0.934 | 0.993 | +0.96 mm | +0.52 mm |
+| 150 MeV bone | 0.995 | 0.998 | | |
+| 150 MeV lung | 0.943 | 0.999 | | |
+
+What is left is about the offset plain water already has (its 15 MeV deposit reads 0.985
+to 0.992 of TOPAS between 2 and 6 cm). That offset is open; the stopping powers above do
+not explain it.
+
+**Decision.** The reference-density convention stays, and no code changes. Lung is tissue
+near 1.05 g/cm^3 with air spaces, not a uniform medium at 0.26. The polarisation that
+causes the effect reaches roughly beta gamma hbar c / (hbar omega_p), an estimated
+0.3 um at 15 MeV and 3 um at 150 MeV, against alveolar walls of several um, so the
+electron mostly sees tissue density, less clearly at 150 MeV. The convention's limit is
+the opposite case: a medium that really is uniform far from its reference density, where
+Geant4's treatment is the right one.
+
+**Standing consequence.** A comparison with TOPAS or Geant4 in lung, or in any material
+Geant4 does not know by name, carries this difference. Swap the parameters in one of the
+codes before reading a residual as a transport error, and do not tune stopping powers to
+remove it.
+
+## An unset primary kind on Warp, 2026-12-22
+
+**Decision (maintainer, 2026-12-22).** In the pre-sampled upload columns a primary
+whose `Primary.kind` is `None` carries its own `particle_type` code, 0 ("the engine
+decides"), instead of the photon's IAEA code 1. Explicit kinds keep 1/2/3. Every reader
+resolves 0 before it reads the codes (`resolve_unset_kinds`): a forward run to its
+`primary_kind`, a Dij and the head pre-solves, which have no `primary_kind`, to a
+photon. Warp resolves a run's kinds from `primary_kind` on every route, validates it on
+every route, and takes its photon-only generators (the exact spectral type, alone or
+behind a transmission mask, and the exact segmented plan) in photon runs only. A user
+source's `warp_sampler` returns its own kind and cannot see `primary_kind`, so an
+electron run uses it only if the source declares its `particle_kinds`; otherwise the
+run is host-sampled through `emit`.
+
+**Why.** The contract (`Source.particle_kinds`) is that an unset kind is the engine's
+`primary_kind`, and the reference engine, the oracle, honours it per primary. Warp
+honoured it only for the exact in-kernel mono beams; writing `None` as 1 made an unset
+kind indistinguishable from an explicit photon on the host route, so every
+host-sampled source with an unset kind became a photon beam under
+`primary_kind="electron"`, with photon physics, energy ceiling and matching-voxel
+resolution. A 6 MeV electron pencil through a do-nothing `PencilBeamSource` subclass,
+Warp CPU, 4000 histories: mean dose depth 3.479 cm and dose sum 133.1, against 1.317 cm
+and 1461 on the reference and 1.311 cm and 1463 for the exact `PencilBeamSource` on
+Warp; with the fix 1.311 cm and 1463.
+
+**Rejected alternative.** Refusing `primary_kind="electron"` on Warp for sources that
+leave the kind unset off the in-kernel route. It would keep the two engines from
+disagreeing only by making Warp refuse runs the reference performs and the contract
+defines; the reference is the oracle, so the backend follows it, not the other way
+round.
+
+**No other result moves.** The reference engine is unchanged. Against 6e7b5cd, Warp
+photon runs (a pencil subclass, a user source, a mixture of parallel beams, an exact
+and a subclassed spectral beam, a Gaussian-spot and a primary-fluence source, a mask
+around a parallel and around a spectral beam) and Dijs (lattice, user beamlets,
+mixture, Gaussian spot, spectral) give identical dose and sigma hashes and energy books
+on CPU and CUDA. Pinned per target by `tests/integration/test_unset_kind_warp.py`
+(an unset kind is bitwise the explicit kind it resolves to, forward and Dij; the
+electron comparison against the reference; the routing of the photon-only generators)
+and `tests/unit/test_unset_kind_upload_code.py` (each built-in sampler writes what its
+`emit` implies).
+
+**Standing consequence.** A sampler, built-in or user, writes 0 where its `emit` leaves
+the kind unset and the IAEA code where it sets one, or the two backends transport
+different particles. A new in-kernel generator that emits a fixed kind may serve only
+runs whose `primary_kind` is that kind.
+
+## Bethe-Heitler bremsstrahlung at every energy, 2026-12-22
+
+**Decision (maintainer, 2026-12-22).** `"auto"` takes `bethe-heitler` bremsstrahlung at
+every energy; until now it took `thin-target` (the 1/k spectrum) at or below 30 MeV.
+`thin-target` stays registered and runs when named. Pair sharing and the positron model
+still switch at 30 MeV. This settles what "Screened Bethe-Heitler bremsstrahlung is the
+second model" above left open for want of an external benchmark.
+
+**How it was found.** A 15 MeV electron pencil in water read R50 0.57 mm deeper than
+TOPAS (OpenTOPAS 4.3, Geant4 11.4.2, option 4). Behind water slabs in vacuum the primaries'
+mean energy agreed, but 1.3 to 2.3 times too many had lost most of their energy (exit energy
+below 5 MeV after 1 cm) and about 15 % too few had lost a moderate amount. That is a photon
+spectrum that is too hard at the right radiated energy: fewer, harder photons leave the
+typical electron with more energy. Ruled out on the way, each by a run or an exact
+calculation: the angular shape given to soft electron-electron scattering (core widths move
+by less than 1 % for steps of 0.5 to 1 g/cm^2), the 200 keV cut and with it missing
+straggling (R50 +0.51 to +0.60 mm for cuts from 200 to 20 keV) and the step fraction.
+
+**Electrons against TOPAS**, energy within 19.5 cm of the axis, Warp CUDA. Bone and lung
+use Geant4's density-effect parameters (see the density-effect entry above):
+
+| Case | Window | 1/k | Bethe-Heitler | R50, 1/k | R50, Bethe-Heitler |
+|---|---|---|---|---|---|
+| 6 MeV water | 1-2 cm | 0.997 | 1.003 | +0.03 mm | -0.08 mm |
+| 15 MeV water | 3-4 cm | 0.984 | 1.000 | +0.57 mm | -0.08 mm |
+| 15 MeV, behind 1 cm bone | 3-4 cm | 0.984 | 1.002 | +0.66 mm | -0.16 mm |
+| 15 MeV, behind 3 cm lung | 5-6 cm | 0.986 | 1.001 | +0.52 mm | -0.11 mm |
+| 150 MeV water | 8-16 cm | 0.969 | 0.997 | | |
+
+The 150 MeV row is the first external check of the choice already made above 30 MeV.
+What gets worse: 6 MeV R50 by 0.05 mm in size and its first centimetre from +0.3 to
++0.5 %. At 15 MeV in water the end of the falloff is 2 % low where the dose is 20 % of
+its maximum and 12 % low at 5 %; not explained.
+
+**Photons against TOPAS**, monoenergetic pencils on 40 x 40 x 30 cm of water (10M
+histories in TOPAS, 200M here), pyradmc / TOPAS per depth window:
+
+| Beam, models | 0-0.5 cm | 0.5-1 | 1-2 | 2-5 (18 MeV: 3-5) | 5-10 | 10-20 |
+|---|---|---|---|---|---|---|
+| 6 MeV, 1/k | 0.976 | 0.987 | 0.999 | 0.998 | 0.998 | 0.998 |
+| 6 MeV, Bethe-Heitler | 0.978 | 0.989 | 1.002 | 0.999 | 0.999 | 0.999 |
+| 18 MeV, 1/k | 0.974 | 0.980 | 0.980 | 0.986 | 1.001 | 1.002 |
+| 18 MeV, Bethe-Heitler | 0.979 | 0.983 | 0.983 | 0.993 | 1.005 | 1.005 |
+| 18 MeV, all three detailed models | 0.999 | 0.998 | 0.997 | 0.995 | 0.997 | 0.997 |
+
+The largest difference (1 cm mean, percent of the maximum) goes from 0.60 to 0.51 at
+6 MeV and from 1.13 to 0.83 at 18 MeV. The photon case for this change alone is weaker than the
+electron one: the build-up improves and 5 to 20 cm at 18 MeV gets 0.3 to 0.4 % worse.
+The last row adds `bethe-heitler` pair sharing and the `bhabha-in-flight` positron, which
+removes most of the rest. Either alone does not. **Open:** whether those two become the
+clinical choice as well is a separate maintainer decision.
+
+**Cost** (CUDA, RTX A6000, 2.5 mm water, medians in three processes, new over old):
+electrons 0.96 to 0.97, photons 1.02, 1.5 T runs 1.00 to 1.03, a 6 MV Dij 0.99.
+On the perf tier's thorax CT (3 mm, tabulated media, same protocol): 6 and 15 MeV electrons
+0.99 and 0.97, a 6 MV open field 0.99, a 100-beamlet 6 MV Dij 0.99.
+The model has its own kernel module, compiled once per installation.
+
+**Setup cost.** The model's tables are integrated numerically for every registry material:
+4 to 5 s on the host, against about 0.5 s of setup for a 1/k run. Every engine used to
+repeat it. The integrals are now cached per process (`shape_integrals`, bit-identical
+tables), so a new engine or plan at a beam energy already used costs about 0.8 s; the first
+run at each new maximum energy in a process still pays the 4 to 5 s. A batched build
+measured 1.4 times faster and was not kept. The perf tier found this, not the timings
+above, which start after a warm-up run. Its millisecond benchmarks also read slower after
+such a pause because the idle GPU lowers its clock: a 10 ms `thin-target` run takes 45 to
+90 ms after 10 s of idling.
+
+**Tests.** `tests/validation/test_electron_depth_dose_topas.py` holds the default to the
+15 MeV water profile within 0.5 % per window and 0.2 mm in R50, and shows that `thin-target`
+fails both. Tests that used the clinical default to mean the 1/k model now name it.
+
+Three validation gates failed at their seed under the new default. Each was run over the
+declared seed rule with both spectra (2026-12-22), and none is a bias:
+
+| Gate | Seeds outside, 1/k | Seeds outside, Bethe-Heitler | Means |
+|---|---|---|---|
+| Water bath against voxels, 10 MeV electrons | 6 of 200 | 8 of 200 | total dose +0.003 and +0.001 %, +- 0.002 |
+| 80-20 penumbra of the 6 MV field | 3 of 12 | 3 of 12 | 22 % sigma per central voxel |
+| Fano, 2 cm air gap, 1 MeV, movement by 1.5 T | 0 of 12 | 1 of 12 | -0.69 +- 0.06 and -0.67 +- 0.08 % |
+
+Those cases moved to the next seed; no gate or history count changed. The penumbra gate
+fails one seed in four whatever the spectrum, so it only catches gross errors.
+
+**Standing consequence.** `CLINICAL_PHYSICS` no longer means "the simple models". A test or
+tool that needs the 1/k spectrum names `thin-target`.
+
+## Positrons in a kernel of their own, 2026-12-23
+
+**Finding.** The `bhabha-in-flight` code slowed every electron, not only positrons. With
+1 MeV photons, which cannot create a positron, the electron kernel took 141 ms with the
+model and 83 ms without it. The likely cause is the one found for the field code, register
+allocation for the kernel as written; the register counts were not read here.
+
+**Change.** `make_electron_kernel` takes a sixth key, `leptons`: both charges, electrons only
+or positrons only. Where `kernels.splits_positrons` says so (`bhabha-in-flight`), a drain
+round runs three launches over the same electron queue: `list_positrons` packs the slots
+that hold positrons, the positron kernel runs over that list, and the electron kernel skips
+them. The list uses the queue's `primary` column, which no electron kernel reads, so the
+queues need no more memory. `moller-at-rest` keeps one kernel: splitting it gained nothing
+(last column below). The reference loop is unchanged.
+
+**The two launches must overlap.** Launched one after the other, the split was worth much
+less: 1.10 to 1.17 at 15 MV, and in 1.5 T it was slower than the one kernel (1.17 against
+1.04). A chunk holds few positrons, so their launch cannot fill the device and lasts as long
+as its longest history: 1.1 ms after 4.2 ms for the electrons (15 MeV photons). On CUDA the
+positron launch therefore has its own high-priority stream, and the electrons fill the
+device around it. Both launches only read the shared queue, use disjoint RNG slots (a
+particle's stream lives at its queue slot) and add to the tallies and output queues by
+atomics.
+
+**Timing.** CUDA, RTX A6000, 3 mm thorax CT, tabulated media, three interleaved processes;
+median ratio to the current default models:
+
+| Workload | detailed pair and positron, one kernel | the same, split | default models, split |
+|---|---|---|---|
+| 6 MV field | 1.36 | 1.04 | 1.04 |
+| 15 MV field | 1.52 | 1.06 | 1.06 |
+| 15 MV field, 1.5 T | 1.04 | 0.98 | 0.99 |
+| 15 MeV electrons | 1.13 | 1.00 | 1.00 |
+| Dij, 6 MV, 100 beamlets | 1.27 | 1.03 | 1.03 |
+| Dij, 15 MV, 100 beamlets | 1.38 | 1.05 | 1.05 |
+
+Against `vhee-integration` 8a5f4d4 (three interleaved processes per version), 150 MeV
+electrons, which use the model by default, take 0.66 of the time (0.659, 0.656, 0.659). The
+default models stand at 1.00 to 1.01 in every workload above. The CPU was not timed. Cold
+compilation takes 2.3 s for the two kernels, 1.4 s for the one.
+
+**Doses.** The histories are the same. On the CPU the results were bit-identical to
+8a5f4d4 in all eight cases hashed, and on CUDA in seven of eight. The eighth, 15 MeV photons
+in 1.5 T, moved by 2 parts in 10^6 in deposited energy. The compiler fuses multiply-adds
+differently in each kernel it builds. With `fast_math` and `fuse_fp` both off the split and
+the one kernel agree in every bit, and
+`tests/integration/test_positron_kernel_warp.py` compares them that way: photon and positron
+beams, a field, the matching-voxel rule, dose to water, two lanes, all detailed models and
+a Dij.
+
+**Standing consequence.** The run time argument against the detailed positron model below
+30 MeV is gone. Whether it becomes the clinical default is a separate maintainer decision.
+
+## The detailed pair and positron models at every energy, 2026-12-23
+
+**Decision (maintainer).** `"auto"` resolves `pair` to `"bethe-heitler"` and `positron` to
+`"bhabha-in-flight"` at every energy. Until now it took `"uniform-split"` and
+`"moller-at-rest"` at or below 30 MeV. This closes the point left open in "Bethe-Heitler
+bremsstrahlung at every energy". The simple models stay registered, and the user
+documentation names them as a reasonable explicit choice for photon beams below about
+10 MV.
+
+**Evidence.** Photon pencils on a 40 x 40 x 30 cm water box, energy within 19.5 cm of the
+axis, 2 x 10^8 pyRadMC histories against 10^7 TOPAS histories (Geant4 11.4.2, option 4).
+Difference in the energy of a depth window, %:
+
+| 18 MeV | 0-1 cm | 1-3 cm | 3-5 cm | 5-10 cm | 10-20 cm | 20-30 cm |
+|---|---|---|---|---|---|---|
+| both simple | -1.84 | -1.62 | -0.75 | +0.47 | +0.46 | +0.39 |
+| detailed pair only | +0.76 | +0.81 | +0.87 | +0.72 | +0.45 | +0.35 |
+| detailed positron only | -2.72 | -2.86 | -2.09 | -0.61 | -0.36 | -0.21 |
+| both detailed | -0.17 | -0.50 | -0.50 | -0.34 | -0.35 | -0.24 |
+
+| 6 MeV | 0-1 cm | 1-3 cm | 3-5 cm | 5-10 cm | 10-20 cm | 20-30 cm |
+|---|---|---|---|---|---|---|
+| both simple | -1.41 | +0.19 | -0.23 | -0.07 | -0.11 | -0.11 |
+| both detailed | +0.22 | +0.16 | -0.43 | -0.24 | -0.24 | -0.21 |
+
+At 6 MeV the first centimetre improves and the depth beyond 3 cm is 0.1 to 0.2 % further
+off. The maintainer decided without a comparison at 10 and 15 MeV.
+
+**Dose moved** (10 x 10 cm field in water, clinical spectra): at most +0.14, +0.31, +0.34
+and +0.39 % of the maximum at 6, 10, 15 and 18 MV, in the first centimetre.
+
+**Cost** (CUDA, thorax CT): 1.04 at 6 MV, 1.06 at 15 MV, 1.03 and 1.05 for the Dij, 1.00 for
+15 MeV electrons, 0.98 in 1.5 T. It was 1.36 and 1.52 before positrons had a kernel of their
+own (the entry above), which is why this was not proposed earlier.
+
+**Consequences.**
+
+- `HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` selects no physics model any more. The matching-voxel
+  rule still reads it.
+- A source that emits positrons needs cross-section data 0.77 MeV above its maximum energy
+  by default (`run_energy_ceiling`).
+- `tests/validation/test_photon_depth_dose_topas.py` gates the 18 MeV depth dose at 1 % per
+  window and shows that the simple models fail it. Tests that used the default to mean the
+  simple models now name them (`tests/conftest.py`, `SIMPLE_PHYSICS`).
+- Two tests moved to the next declared seed after a scan with both model sets: the DVH
+  truncation gate (1 of 42 runs outside against 0 of 42) and the photon-splitting variance
+  test (its region-size guard, 4 of 8 against 2 of 8). No gate or history count changed.
+
+## Host hand-over of a VHEE Dij, 2026-12-23
+
+**Question.** Where does the time of a VHEE spot Dij go at clinical resolution, now that
+the kernels are split, and what can be saved without touching a dose bit?
+
+**Setup.** RTX A6000, EPICS data, 30 x 30 x 36 cm in 2.5 mm voxels with a bone and a lung
+slab, 3 mm spots at 5 mm pitch, ten batches, shipped defaults (hard truncation at 1e-4).
+
+**Where it goes.** 100 spots of 1e5 histories at 200 MeV take 3.1 s with `run_dij_device`:
+the electron kernel 2.1 s, positrons 0.3, photons 0.2, the per-batch fold 0.15, the final
+reduction 0.1. The device is active for 2.95 of the 3.1 s. At 50 MeV it is active for 2.0 of
+2.5 s. A forward run of the same histories takes 2.6 s at 200 MeV.
+
+`run_dij` added a third to that at 400 spots, all of it the hand-over: each block was read
+back, copied once more, and copied again when the blocks were joined, with every version
+alive at once.
+
+**Change.** The block that is read back is the block that is kept. One block is returned as
+the matrix; several are joined one field at a time, each released as it is copied. The
+matrix is bit-identical (cpu and cuda, one and several groups, correlated and not, both
+truncation modes).
+
+Medians of three alternating processes per version, 400 spots, 4.5e4 histories per spot at
+200 MeV and 1.4e5 at 50 MeV:
+
+| | Matrix | Before | After | Host peak before | after |
+|---|---|---|---|---|---|
+| 200 MeV | 3.3 GB | 8.40 s | 7.05 s | 7.8 GB | 4.4 GB |
+| 200 MeV, groups of 50 | 3.3 GB | 8.28 s | 7.49 s | 7.8 GB | 4.6 GB |
+| 50 MeV | 5.5 GB | 16.43 s | 13.51 s | 12.4 GB | 6.8 GB |
+
+`run_dij_device` is unchanged: 6.6 and 12.1 s. The peak includes 1.3 GB of process and
+tables, so `run_dij` now holds the matrix once.
+
+**Tried and dropped.** A correlated Dij asks every spot for the same histories, so the spot
+source can draw them once. It is bit-inert, but `run_dij_device` took 12.05 s without and
+12.10 s with it at 50 MeV: the sampling already runs while the device transports. Not kept.
+
+## Smaller Dij matrices: voxel mask and compact storage, 2026-12-24
+
+**Question.** Dij matrices are large at the 1e-4 threshold. What fills them, and can the
+sampling, the cutoffs or the storage make them smaller?
+
+**Setup.** The synthetic thorax CT of the perf tier (128 x 64 x 80 voxels of 3 mm, 27 % in the
+body), 49 beamlets at 5 mm pitch, EPICS data, RTX A6000. Histories per beamlet for about 2 %
+column sigma: 4.5e4 at 200 MeV, 6.3e4 at 100 MeV, 8e5 at 6 MV. Untruncated columns, rules
+applied afterwards. Dose changes are region sums relative to the untruncated matrix.
+
+**What fills a column** at 1e-4:
+
+| | Entries | Outside the body | Below 1e-3 of the maximum |
+|---|---|---|---|
+| 200 MeV | 76k | 51 % | 58k, median sigma/dose 0.5 to 1.0 |
+| 100 MeV | 99k | 53 % | 71k, 0.4 to 0.8 |
+| 6 MV | 108k | 40 % | 97k, 0.7 to 1.0 |
+
+**A higher hard threshold is not the way.** At 3e-4 the entries halve, and the region at 1 to
+10 % of the maximum loses 2.4 / 1.9 / 9.5 % of its dose (200 MeV / 100 MeV / 6 MV). At 1e-3 it
+loses 11 / 11 / 45 %. The default stays 1e-4.
+
+**Neither are the transport cutoffs.** ECUT at 0.5 and 1.0 MeV and PCUT at 0.1 and 0.2 MeV,
+100 spots at 200 and 50 MeV, three interleaved runs in one process: times scattered between
+0.83 and 1.14 of the default's with no consistent gain, and region doses in lung, soft tissue
+and bone moved by up to 0.4 %. They do not shrink the matrix by design. The defaults stay.
+
+**Decision (maintainer, 2026-12-24).** Two options, both off by default:
+
+- `voxel_mask`: store only the voxels asked for. The threshold stays relative to the whole
+  column's maximum and the stochastic draw is keyed on the voxel, so a masked matrix is the
+  unmasked one with rows removed, bit for bit. The energy books and region tallies still
+  cover the whole grid.
+- `storage="compact"`: int32 index, float32 dose and sigma. `variance_csc` squares in
+  float64, because a variance in Gy^2 can underflow float32.
+
+| MB per beamlet | default | mask | compact | both | both, stochastic 1e-3 |
+|---|---|---|---|---|---|
+| 200 MeV | 1.83 | 0.88 | 0.92 | 0.44 | 0.25 |
+| 6 MV | 2.60 | 1.55 | 1.30 | 0.78 | 0.33 |
+
+Run times agree within 5 % for all of them on both routes. The stochastic column is unbiased,
+but its roulette adds a median 3 % noise per voxel in the 1 to 10 % region at 200 MeV and 12 %
+at 6 MV, so it stays a separate choice. On the device a compact block is converted after
+compaction, one field at a time, and peaks at 28 bytes an entry; `run_dij_device` books that.
+
+## VHEE pencil widths against TOPAS, repeated, 2026-12-24
+
+**Why.** The comparison of 2026-12-15 ("Forward elastic tail in the tabulated scattering
+power") predates the angular-gap fix, the spin factor in the GS shape and the
+Bethe-Heitler, pair and positron defaults. It was repeated the same day twice: against the
+2026-12-14 TOPAS data (1e5 histories), then against a new run with 1e6. This entry gives the
+second and replaces the numbers first recorded here.
+
+**Setup.** Zero-width pencil in water at 100, 150 and 200 MeV. TOPAS: OpenTOPAS 4.3, option 4,
+0.05 mm cuts, five independent runs of 2e5 histories, 1 mm rings to 19.5 cm and 1 mm depth
+bins. pyradmc 401aeda: Warp CUDA, defaults, 0.5 x 0.5 x 0.1 cm voxels, deposit resolution
+0.05 cm, ten seeds of 4e5 histories, scored on the same rings. All errors are one standard
+error from the spread of the runs of both codes.
+
+| | 100 MeV | 150 MeV | 200 MeV |
+|---|---|---|---|
+| r50 / TOPAS, 4 cm to the end | 0.985-1.000 | 0.995-1.011 | 0.999-1.009 |
+| r90 / TOPAS, 4 cm to the end | 0.985-1.000 | 0.994-1.007 | 0.990-1.008 |
+| largest depth-dose difference in 1 cm steps, % of local dose | 0.8 | 0.8 | 0.6 |
+| the same, % of the maximum | 0.3 | 0.4 | 0.5 |
+| energy within 19.5 cm of the axis | -0.09 +- 0.02 % | -0.20 +- 0.03 % | -0.14 +- 0.03 % |
+
+The standard error of a radius ratio is at most 0.004, mostly below 0.002.
+
+**The quoted TOPAS error is not enough.** Adding the per-bin standard deviations in
+quadrature takes bins as independent, but one electron crosses many. For a 1 cm slab the
+spread between runs is 1.8 / 2.5 / 2.9 times that sum at 100 / 150 / 200 MeV. The first
+comparison used it and called a -0.9 % / +1 % pattern in the 200 MeV depth dose significant.
+It was mostly noise: the difference is -0.4 % from 10 to 30 cm and +0.2 to +0.4 % beyond 50 cm.
+
+**Near the axis.** Within 5 mm pyradmc is high at the end of the depth range: +4.3 +- 0.8 %
+at 40-50 cm for 100 MeV, +3.9 +- 0.8 % at 50-60 cm for 150 MeV, +2.3 +- 0.8 % at 60-70 cm for
+200 MeV. The dose there is 0.4 to 0.9 % of its maximum on the axis, much of it from
+bremsstrahlung photons.
+
+Most of it is the photon emission angle. The `bethe-heitler` model draws it from the
+Lorentz-boosted isotropic law, which is the proposal distribution of the 2BS sampler
+(Bielajew, Mohan and Chui, PIRS-0203) without its rejection step. TOPAS runs 2BS. The median
+angle of 2BS is 1.1 to 1.25 times wider at 100 to 200 MeV. With 2BS in a scratch copy (oxygen
+screening, ten seeds, not merged) the three numbers become +1.5 +- 0.9, +1.5 +- 0.8 and
+-0.1 +- 0.8 %.
+
+**Open.**
+
+- 2BS was implemented the same day; see the next entry.
+- At 150 and 200 MeV the axis is 1.0 % low from 10 to 20 cm, and at 200 MeV also from 20 to
+  30 cm. 2BS does not cure it and makes 20 to 40 cm at 200 MeV 0.5 to 1 % lower still. The
+  r50 there is 0.5 % wide.
+- In the first 10 cm, more than 5 cm from the axis, pyradmc is 7 to 10 % low at all three
+  energies. That region holds 0.4 % of the energy of those 10 cm. 2BS does not change it.
+
+**Binning at shallow depth.** With the geometric rings of 2026-12-15, r50 at 150 MeV and 5 cm
+reads 0.06 lower than on 1 mm rings: the radius there is 1.3 mm, about one TOPAS ring. Low
+values at 5 cm in that entry's range may be partly this.
+
+## The 2BS photon angle, 2026-12-24
+
+`bremsstrahlung="bethe-heitler"` now draws the photon's angle from Koch and Motz formula 2BS,
+which depends on the photon energy and on Z. It replaces the leading-order law on both
+engines; there is no switch, because the old law is the same model with a step left out.
+
+**The sampler.** The old law, `(1 + y)^-2` in `y = beta (1 + beta) gamma^2 (1 - cos theta)`, is
+exactly the proposal distribution of the published 2BS sampler (Bielajew, Mohan and Chui,
+PIRS-0203). It is drawn as before and accepted with probability `R(y) / R_max`: 1.2 rounds on
+average at 0.2 MeV, 2.0 at 15 MeV, 3.1 at 200 MeV. Checked against the formula transcribed
+independently in total energies, 0.2 to 300 MeV, soft photons to the tip, oxygen and tungsten.
+
+**Three choices.**
+
+- *The bound uses y = 0, 1 and y_max.* The recoil term `(k m / 2 E E')^2` moves the maximum
+  near `y = 1` for photons close to the tip; the two end values alone are too low by up to
+  1.86 (2 MeV). Three points miss the maximum by at most 0.17 %, covered by a 0.5 % margin.
+- *The recoil term is kept.* Geant4 11.4.2 declares it but leaves it at zero
+  (`G4Generator2BS`); EGSnrc has it.
+- *One screening constant per material*, the `Z^2`-weighted geometric mean of
+  `[Z (Z + 1)]^(1/3)`, from parameters the shape already carries. The angular CDF is within
+  0.002 of the sum over elements in every registry material. EGSnrc averages `Z (Z + 1)` by
+  atom number instead, which gives hydrogen in water more say than its share of the photons.
+
+EGSnrc's faster envelope, `(1 + y)^(-3/2)`, was not taken: its bound is exceeded by up to 1.5
+near the tip at 2 MeV.
+
+**Cost: none measurable.** Four interleaved processes per version, thorax CT, CUDA, time
+relative to before: 6 MV field 0.99, 15 MV field 0.99, 15 MeV electrons 1.00, 200 MeV electrons
+1.01, 6 MV Dij 1.00.
+
+**Clinical doses: only the bremsstrahlung tail moves.** 10 x 10 cm fields in water:
+
+- 6 and 15 MV photons: no change resolved. In the field at most 0.05 % of the local dose per
+  depth window, outside it at most 0.05 %, all within the noise.
+- 6 and 15 MeV electrons: unchanged to the practical range within 0.02 %. Beyond it, inside the
+  field, the tail falls by 0.3 to 2 % of itself; outside the field it mostly rises, by up to 2 %. All
+  of this is below 0.1 % of the maximum dose.
+
+**VHEE pencils against TOPAS** (2BS as well), same data and method as the entry above, ten
+seeds of 4e5 electrons. Dose within 5 mm of the axis, percent from TOPAS, per 10 cm:
+
+| depth, cm | 0-10 | 10-20 | 20-30 | 30-40 | 40-50 | 50-60 | 60-70 | standard error |
+|---|---|---|---|---|---|---|---|---|
+| 100 MeV, before | +0.1 | +0.0 | +1.3 | +2.5 | +4.3 | | | 0.0 to 0.8 |
+| 100 MeV, 2BS | +0.1 | -0.2 | +0.1 | +2.0 | +1.6 | | | 0.0 to 0.7 |
+| 150 MeV, before | -0.2 | -1.0 | -0.4 | +0.2 | +2.3 | +3.9 | | 0.0 to 0.8 |
+| 150 MeV, 2BS | -0.2 | -1.2 | -1.2 | -0.7 | +0.3 | +1.3 | | 0.0 to 0.8 |
+| 200 MeV, before | -0.1 | -1.0 | -1.0 | -0.4 | +0.5 | +1.8 | +2.3 | 0.0 to 0.8 |
+| 200 MeV, 2BS | -0.1 | -1.0 | -1.5 | -1.3 | -0.5 | +0.2 | +0.5 | 0.0 to 0.9 |
+
+The excess at the end of the range is gone at 200 MeV and reduced to 1.6 and 1.3 % at
+100 and 150 MeV. From 20 to 40 cm at 150 and 200 MeV the axis is now further off, 0.7 to 1.5 % low:
+the old angle was hiding part of a deficit that has another cause.
+
+| | 100 MeV | 150 MeV | 200 MeV |
+|---|---|---|---|
+| r50 / TOPAS, 4 cm to the end | 0.990-1.000 | 1.001-1.011 | 1.001-1.009 |
+| r90 / TOPAS, 4 cm to the end | 0.988-1.001 | 0.995-1.009 | 0.992-1.009 |
+| largest depth-dose difference in 1 cm steps, % of local dose | 1.0 | 0.5 | 0.5 |
+| the same, % of the maximum | 0.2 | 0.4 | 0.5 |
+
+**Open.** The axis deficit from 10 to 40 cm at 150 and 200 MeV, with an r50 up to 1 % wide; and
+the 6 to 10 % deficit more than 5 cm from the axis in the first 10 cm.
+
+*Amended the same day:* from 10 to 20 cm the axis deficit is the reference's choice of
+scattering model; see the next entry.
+
+## VHEE axis dose and TOPAS's scattering model, 2026-12-24
+
+pyRadMC's dose within 5 mm of a 150 or 200 MeV pencil's axis was about 1 % below TOPAS from
+10 to 20 cm. It is not a pyRadMC error that can be shown: TOPAS moves by the same 1 % when its
+own multiple-scattering model is exchanged. **No physics changed.**
+
+**Cause.** Geant4 option 4 scatters electrons with Goudsmit-Saunderson up to 100 MeV and with
+WentzelVI plus single Coulomb scattering above (`G4EmParameters::MscEnergyLimit`). The deficit
+appeared at 150 and 200 MeV and not at 100. TOPAS has no parameter for the limit, so it was
+raised to 1 GeV by a preloaded library that overrides that one function. Dose within 5 mm of
+the axis, 10 to 20 cm, 1e6 histories (default) and 1.5e5 (Goudsmit-Saunderson):
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| TOPAS, Goudsmit-Saunderson / default | -1.19 +- 0.35 % | -0.96 +- 0.13 % |
+| pyRadMC / TOPAS default | -1.20 +- 0.13 % | -0.99 +- 0.06 % |
+| pyRadMC / TOPAS, Goudsmit-Saunderson | -0.01 +- 0.33 % | -0.03 +- 0.12 % |
+
+pyRadMC also samples Goudsmit-Saunderson, so the agreement says that the two implementations
+match, not which model is nearer to nature. That needs a measurement.
+
+**Which model to compare with: Goudsmit-Saunderson, also above 100 MeV.** The Geant4 manual gives
+no reason for the switch at 100 MeV and cites no validation above it. What speaks for each:
+
+- *Goudsmit-Saunderson* is exact for the single-collision cross section it is given. Geant4's is
+  screened Rutherford with spin and partial-wave corrections, tabulated to about 50 MeV and held
+  constant above, without a nuclear form factor.
+- *WentzelVI* samples large-angle collisions one by one, with a nuclear form factor, and the
+  small-angle ones together from an approximate distribution. It depends on the step length (below).
+
+Nuclear size does not explain the 1 %. A small-angle estimate for beam electrons in water, screened
+Rutherford with spin, with and without Geant4's exponential form factor, at 10 to 20 cm:
+
+| Effect of the form factor | 150 MeV | 200 MeV |
+|---|---|---|
+| scattering power | -3.3 to -3.7 % | -5.0 to -5.3 % |
+| median angle | -0.07 to -0.12 % | -0.07 to -0.13 % |
+| 90 % angle | -0.2 to -0.3 % | -0.2 to -0.3 % |
+| beam electrons within 5 mm of the axis | +0.07 to +0.15 % | +0.07 to +0.15 % |
+
+It removes rare large-angle collisions and leaves the core. The rest of the 1 % is probably
+WentzelVI's small-angle distribution; that was not shown.
+
+**Stated omission:** pyRadMC's elastic angular shape (screened Rutherford times the spin factor)
+has no nuclear form factor either. By the estimate above that is worth about 0.1 % near the axis
+of a VHEE beam up to 200 MeV. It grows with energy and angle, and the effect on the dose far from
+the axis was not estimated.
+
+**Beam electrons behind 1 to 20 cm of water.** Only the primaries, recorded at each plane; 1e5
+pyRadMC and 3e5 TOPAS histories, TOPAS steps limited to 1 mm. pyRadMC relative to TOPAS, range
+over the planes at 1, 2, 5, 10 and 20 cm, standard error 0.2 to 0.6 %:
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| median angle, default model | -0.5 to +0.7 % | -0.9 to +0.3 % |
+| median radius, default model | -1.1 to +0.4 % | -1.2 to +0.2 % |
+| median angle, Goudsmit-Saunderson | -0.6 to +0.1 % | -0.7 to -0.2 % |
+| median radius, Goudsmit-Saunderson | -0.5 to -0.0 % | -0.8 to -0.4 % |
+| 90 % angle, Goudsmit-Saunderson | -0.9 to -0.2 % | -1.9 to -0.8 % |
+
+**Two step artifacts of the default model above 100 MeV**, to avoid in a reference run:
+
+- *Long steps.* With option 4's own steps the median radius behind 1 cm is about 20 % too small:
+  r50 / (theta50 t) is 0.44, against 0.56 in pyRadMC and with 1 mm steps (thin-layer limit
+  0.577).
+- *Steps that end on a boundary.* Geant4 then drops the lateral displacement, so a 1 mm scoring
+  grid narrows the median radius by 6.5 % at 1 cm, 1.5 % at 5 cm and 0.8 % at 10 cm, as
+  `3/(4 N)` for `N` layers predicts. A 0.2 mm step limit removes it, but gives angles about
+  0.5 % smaller. The axis dose does not change measurably: -0.0 +- 0.2 % from 10 to 20 cm at
+  200 MeV, +0.3 +- 0.6 % at 150 MeV.
+
+**Open.** The deficit from 20 to 40 cm, where Goudsmit-Saunderson was not run; the 90 % angle
+at 200 MeV; and the deficit more than 5 cm from the axis in the first 10 cm.
+
+*Amended 2026-12-25:* the first point is closed and the third is not a matter of the scattering
+model; see the next entry.
+
+## VHEE pencils against TOPAS with Goudsmit-Saunderson at full depth, 2026-12-25
+
+The full-depth runs at 150 and 200 MeV were repeated with Goudsmit-Saunderson at all energies in
+TOPAS (previous entry): 1e6 histories per energy, own seeds, otherwise the same input as the
+default run. pyRadMC: ten seeds of 4e5 electrons, 2BS. **No physics changed.**
+
+**The axis deficit from 10 to 40 cm is the reference's scattering model.** Dose within 5 mm of
+the axis, percent, standard error in brackets:
+
+| depth, cm | 0-10 | 10-20 | 20-30 | 30-40 | 40-50 | 50-60 | 60-70 |
+|---|---|---|---|---|---|---|---|
+| 150 MeV, pyRadMC / default | -0.2 (0.0) | -1.2 (0.1) | -1.3 (0.3) | -0.7 (0.3) | +0.3 (0.7) | +1.3 (0.8) | |
+| 150 MeV, pyRadMC / GS | +0.1 (0.0) | +0.1 (0.1) | +0.1 (0.3) | -0.2 (0.4) | +1.6 (0.4) | +0.6 (0.6) | |
+| 200 MeV, pyRadMC / default | -0.1 (0.0) | -1.0 (0.1) | -1.5 (0.2) | -1.3 (0.3) | -0.5 (0.6) | +0.2 (0.8) | +0.5 (0.9) |
+| 200 MeV, pyRadMC / GS | +0.0 (0.0) | +0.2 (0.1) | +0.0 (0.3) | +0.2 (0.4) | -0.2 (0.6) | +1.5 (0.6) | +1.5 (0.9) |
+
+Beyond 40 cm pyRadMC is up to 1.6 % above TOPAS with Goudsmit-Saunderson, at up to five standard
+errors, and 2.4 +- 1.2 % in the last 2 cm at 200 MeV. The default model is no worse there.
+
+**The beam core agrees better with Goudsmit-Saunderson, the wide part does not.** Relative to TOPAS:
+
+| | 150 MeV | 200 MeV |
+|---|---|---|
+| r50, 5 to 60 cm, default | +0.3 to +1.7 % | +0.6 to +0.9 % |
+| r50, 5 to 60 cm, Goudsmit-Saunderson | -0.8 to -0.0 % | -0.6 to +0.1 % |
+| r90, 5 to 20 cm, default | -0.4 to +0.4 % | -0.4 to +0.4 % |
+| r90, 5 to 20 cm, Goudsmit-Saunderson | -1.8 to -0.5 % | -2.7 to -0.8 % |
+| r90, 30 to 60 cm, Goudsmit-Saunderson | -0.4 to -0.2 % | -0.6 to -0.1 % |
+| largest depth-dose difference in 1 cm steps, % of the maximum, default | 0.4 | 0.5 |
+| the same, Goudsmit-Saunderson | 0.6 | 0.5 |
+
+The smaller r90 is the 90 % angle of the previous entry seen in the dose. Its cause is not known.
+
+**The deficit far from the axis in the first 10 cm is not multiple scattering.** More than 5 cm
+from the axis pyRadMC is low against both models, -8.3 +- 0.7 and -8.7 +- 0.7 % at 150 MeV, -8.8
++- 0.4 and -9.5 +- 0.4 % at 200 MeV (default, Goudsmit-Saunderson), while the two differ by less than
+1 % (standard error 0.4 to 0.9 %). It is the same within 2 to 3 % in every 2.5 cm ring out to 19.5 cm, and
+falls to 1 to 4 % from 10 to 20 cm. That region gets 0.38 % of the energy deposited in those
+10 cm and 0.06 to 0.07 % of all of it, so about 0.03 % of the energy in the first 10 cm is missing.
+
+**Open.** Where that dose comes from in TOPAS: photons emitted or scattered at large angles are
+the candidate, untested; and the r90 (90 % angle) against Goudsmit-Saunderson.
+
+## SciPy's `itj0y0` in the planar spin correction, 2026-12-25
+
+**What failed.** 34 fast tests on GitHub's Python 3.10 job, the only one with SciPy below 1.17
+(1.15.3): `scipy.special.itj0y0` returns -6.5e9 at 30 for `int_0^30 J_0 = 0.884`. Checked: wrong
+above 20 in SciPy 1.13.1, 1.14.0, 1.14.1, 1.15.0, 1.15.3, 1.16.0 and 1.16.3; right in 1.11.4,
+1.12.0, 1.17.0 and 1.18.1. `pyproject.toml` allows all of them. The planar spin correction uses
+it, so scattering tables on the EPICS set were wrong there at clinical and VHEE energies (the
+failures include 6 MeV), and stayed in the cache.
+
+**Decision.** `_integral_j0` in `pyradmc.data.goudsmit_saunderson` replaces it: the Struve form
+to 40 and the asymptotic series above, within 3e-14 of 40-digit arithmetic up to 1000. Raising
+the SciPy minimum to 1.17 instead would have ended Python 3.10 support. The other SciPy functions
+in that module agree between 1.15.3 and 1.18.1. Nodes move by at most 2e-13 in the cumulative
+with SciPy 1.18.1. `_GS_SPIN_CONSTRUCTION_VERSION` is 2, so grids built before are not read.
+
+**Not covered.** The CI has no job with SciPy 1.10, the declared minimum.

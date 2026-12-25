@@ -34,7 +34,7 @@ from pyradmc.transport.photon import photon_steps
 from tests.conftest import SEED
 
 EXPLICIT = PhysicsOptions(
-    bremsstrahlung="thin-target", pair="uniform-split", positron="moller-at-rest"
+    bremsstrahlung="bethe-heitler", pair="bethe-heitler", positron="bhabha-in-flight"
 )
 ENERGY_MEV = 10.0
 
@@ -96,7 +96,7 @@ class TestResolutionIsRecorded:
     def test_provenance_carries_the_resolved_models(self, default_run) -> None:
         assert default_run.provenance is not None
         assert default_run.provenance.physics == CLINICAL_PHYSICS
-        assert "pair=uniform-split" in default_run.provenance.summary()
+        assert "pair=bethe-heitler" in default_run.provenance.summary()
 
     def test_dij_provenance_carries_the_resolved_models(self, engine: ReferenceEngine) -> None:
         result = engine.run_dij(_beamlets(), n_histories_per_beamlet=4, n_batches=2, seed=SEED)
@@ -113,7 +113,7 @@ class TestResolutionIsRecorded:
         assert len(records) == 1
         message = records[0].getMessage()
         assert records[0].levelno == logging.INFO
-        assert "bremsstrahlung=thin-target" in message
+        assert "bremsstrahlung=bethe-heitler" in message
         assert "photon primaries up to 10 MeV" in message
         assert "at or below the 30 MeV" in message
 

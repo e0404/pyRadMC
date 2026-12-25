@@ -13,6 +13,9 @@ is implemented (maintainer-approved, docs/decisions.md):
   probability chosen so the *expected* emitted energy matches the radiative stopping
   power exactly (identity test-pinned). Substeps are short enough that the Bernoulli
   approximation to the Poisson count is sub-percent; the transport loop enforces it.
+- The probability is linear in the path, so it is charged over the path the substep
+  actually walks (:func:`walked_emission_probability`): a chord cut short at a voxel
+  face emits in proportion to what was walked, not to what was planned.
 - Photons are emitted along the electron direction: the characteristic emission angle
   is ~1/gamma, well below the multiple-scattering width at these energies (stated
   approximation).
@@ -24,7 +27,11 @@ import math
 
 from pyradmc.rng import RNGState, uniform
 
-__all__ = ["bremsstrahlung_step_parameters", "sample_bremsstrahlung_energy"]
+__all__ = [
+    "bremsstrahlung_step_parameters",
+    "sample_bremsstrahlung_energy",
+    "walked_emission_probability",
+]
 
 
 def bremsstrahlung_step_parameters(
@@ -81,3 +88,28 @@ def sample_bremsstrahlung_energy(energy: float, pcut: float, rng_state: RNGState
         Per-history RNG state; consumes one uniform.
     """
     return pcut * math.exp(uniform(rng_state) * math.log(energy / pcut))
+
+
+def walked_emission_probability(probability: float, walked_cm: float, planned_cm: float) -> float:
+    """Emission probability over the path a substep actually walked.
+
+    ``probability`` is :func:`bremsstrahlung_step_parameters`' for the planned path
+    ``planned_cm``. It is linear in the path, so a substep that walks ``walked_cm``
+    instead (a chord cut at a voxel face) emits with
+    ``probability * walked_cm / planned_cm``: compared against the substep's one
+    emission uniform, this is the same Bernoulli as deciding on the walked path
+    from the start, because the uniform is independent of where the chords end. A
+    substep that walked its plan returns ``probability`` itself, to the bit.
+
+    Parameters
+    ----------
+    probability
+        Emission probability for the planned path.
+    walked_cm
+        Path walked in cm (the chords as cut, plus the carried nudge).
+    planned_cm
+        Path the probability was computed for, in cm.
+    """
+    if walked_cm == planned_cm or planned_cm <= 0.0:
+        return probability
+    return probability * (walked_cm / planned_cm)

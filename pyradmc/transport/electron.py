@@ -25,7 +25,7 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   - ``"bethe-heitler"`` (see :mod:`pyradmc.physics.brems_bh`): a discrete channel
     distance-sampled together with Moller from the cross-section for photons above
     PCUT, the event at the end of the substep; photon energy from the screened
-    Bethe-Heitler shape, emission angle from the Lorentz-boosted law, the electron
+    Bethe-Heitler shape, emission angle from Koch & Motz formula 2BS, the electron
     not deflected; the radiative stopping power restricted to photons below PCUT
     joins the continuous deposit.
 - **Positrons**, in one of two models (:mod:`pyradmc.physics_options`). Under
@@ -35,8 +35,8 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
 
   - ``"moller-at-rest"``: **transported as an electron** (no Bhabha distinction
     — a stated, maintainer-approved approximation) and never annihilating in
-    flight. What ``"auto"`` selects at clinical energies.
-  - ``"bhabha-in-flight"`` (see :mod:`pyradmc.physics.bhabha`,
+    flight. An explicit choice since 2026-12-23.
+  - ``"bhabha-in-flight"``, what ``"auto"`` selects (see :mod:`pyradmc.physics.bhabha`,
     :mod:`pyradmc.physics.annihilation`, :mod:`pyradmc.data.positron`): the
     continuous loss follows the positron's own restricted collision stopping
     power and range; the discrete collision is **Bhabha**, open from ECUT (not
@@ -59,6 +59,25 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   a substep, as in every production code; the decoupling error is bounded by the
   gyration-angle cap :data:`LORENTZ_STEP_ANGLE_MAX`. Outside the grid there is no
   field: a charged particle born outside flies straight to the entry face.
+- **Chords across matching voxels**, on by default for clinical electron runs
+  (maintainer decisions 2026-12-18, 2026-12-19 and 2026-12-21): the substep is capped
+  at the next voxel face along its start direction, and with the rule off a hinge
+  chord that the deflection (or, under a field, the bend) carries across a face is cut
+  there. With ``matching_voxel_tolerance`` a tolerance (the engines' ``"auto"``
+  resolves to 0.05 for electron and positron primaries at or below 30 MeV without a
+  field, and to off otherwise; :func:`resolve_matching_voxel_tolerance`), it is cut
+  there only if the voxel beyond does
+  not match the substep's medium: same material, density within that tolerance
+  relative (0: exact identity). Into matching voxels the chord walks on, and is cut
+  at the first face whose next voxel does not match or that leaves the grid
+  (:func:`~pyradmc.geometry.grid.chord_face_cut`); its loss is filed voxel by voxel
+  in proportion to the path in each (:func:`deposit_chord`). Each such chord is
+  charged at the substep's start medium and, under a non-uniform field map, keeps
+  the field sampled at the substep's start; with a tolerance above 0 the first is
+  an approximation of the size of the tolerance.
+- **No electronuclear interactions**: an electron or positron loses energy and scatters
+  only electromagnetically. Through the virtual-photon flux the neglected rate is about
+  4 % of the (likewise neglected) photonuclear one; see AGENTS.md section 8.
 - **Long exact-helix steps in exterior air**, a named approximation and the default
   under a uniform field (:mod:`pyradmc.geometry.exterior`; the engines warn once), taken
   in a voxel whose safety distance is non-zero; ``exterior_air=None`` on the engine
@@ -74,6 +93,30 @@ One particle at a time, for the reference backend. The scheme, per docs/decision
   though it may cross exterior voxels of other densities below the region's bound.
   Rotation draws no random number, and the hinge decouples from the field exactly as
   above, over a larger angle.
+
+- **Air outside the grid** (``air_gap="transport"``, :mod:`pyradmc.physics_options`):
+  with an :class:`~pyradmc.geometry.air_gap.AirGap`, the space inside its box and
+  outside the grid is one more region the loop steps through, with every piece of
+  the physics above, in a homogeneous medium of the air's material and density. A
+  particle leaving the grid into the box is followed until it comes back into the
+  grid or leaves the box; secondaries made in the air are stacked and transported
+  like any other; energy deposited in the air (continuous loss, a particle ending
+  there) is booked as escaped, since nothing scores outside the grid. The region's
+  surface replaces the voxel face: a substep in the air is capped at the distance
+  to the grid's entry face or the box's exit face
+  (:func:`~pyradmc.geometry.air_gap.air_region_distance`), and a particle reaching
+  it is carried across by the same nudge along the face normal, charged at the new
+  side's density. Approximations of this model, named here where it is
+  implemented: **the air is field-free** (as everywhere outside the grid, AGENTS.md
+  section 8: under a magnetic field a particle leaving the grid moves straight in
+  the air); and **a substep in the air is limited by the energy fraction, the
+  region's surface and the AirGap's** ``max_substep`` **alone** (default
+  :data:`~pyradmc.geometry.air_gap.AIR_SUBSTEP_MAX_CM`, 5 cm), where a voxel would
+  also cap it at its face: each hinge gives the exact first two moments
+  of its lateral displacement and the Goudsmit-Saunderson angle is exact at any
+  length, but the shape of the spread converges only over several substeps, and
+  every rate of a substep is read at its start energy over up to 5 cm (the cap's
+  docstring has the measured convergence).
 
 The loop is handed the run's resolved choice per process
 (:mod:`pyradmc.physics_options`) and refuses a model it does not implement.
@@ -97,22 +140,30 @@ Electrons at or below ECUT deposit their kinetic energy locally and terminate.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Collection
+from typing import Literal, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 
 from pyradmc import (
     ELECTRON_MASS_MEV,
+    HIGH_ENERGY_PHYSICS_THRESHOLD_MEV,
     PHOTON_ROULETTE_MEV,
     PHOTON_ROULETTE_SURVIVAL,
     PHOTON_ROULETTE_WEIGHT_CAP,
 )
 from pyradmc.data.interface import CrossSectionSource
+from pyradmc.geometry.air_gap import AIR_SUBSTEP_MAX_CM, AirGap
 from pyradmc.geometry.field import MagneticField
 from pyradmc.geometry.grid import (
     VoxelGrid,
+    chord_face_cut,
+    chord_voxel_step,
     distance_to_voxel_boundary,
     nudge_across_face,
+    point_axis_index,
+    slab_entry_distance,
     voxel_face_axis,
 )
 from pyradmc.physics.annihilation import (
@@ -120,10 +171,14 @@ from pyradmc.physics.annihilation import (
     sample_annihilation_photon_energy,
 )
 from pyradmc.physics.bhabha import bhabha_direction_cosines, sample_bhabha_delta_energy
-from pyradmc.physics.brems import bremsstrahlung_step_parameters, sample_bremsstrahlung_energy
+from pyradmc.physics.brems import (
+    bremsstrahlung_step_parameters,
+    sample_bremsstrahlung_energy,
+    walked_emission_probability,
+)
 from pyradmc.physics.brems_bh import (
     sample_bethe_heitler_photon_energy,
-    sample_bremsstrahlung_one_minus_cos_theta,
+    sample_bremsstrahlung_2bs_one_minus_cos_theta,
 )
 from pyradmc.physics.direction import rotate_direction, rotate_direction_one_minus_cos
 from pyradmc.physics.lorentz import (
@@ -134,10 +189,18 @@ from pyradmc.physics.lorentz import (
 )
 from pyradmc.physics.moller import moller_direction_cosines, sample_moller_delta_energy
 from pyradmc.physics.msc import sample_hinge_cos_theta
-from pyradmc.physics.path import sample_path_length
+from pyradmc.physics.path import sample_mean_free_paths
 from pyradmc.physics.roulette import roulette_weight
-from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics, require_implemented
+from pyradmc.physics_options import (
+    AUTO,
+    CLINICAL_PHYSICS,
+    PRIMARY_KINDS,
+    ResolvedPhysics,
+    above_high_energy_threshold,
+    require_implemented,
+)
 from pyradmc.rng import RNGState, uniform
+from pyradmc.transport.air import AirLedger, analytic_air_crossing
 from pyradmc.transport.particles import (
     ELECTRON,
     PHOTON,
@@ -149,19 +212,34 @@ from pyradmc.transport.particles import (
 )
 
 __all__ = [
+    "AIR_GAP_MODELS",
+    "AIR_SUBSTEP_MAX_CM",
+    "AUTO_MATCHING_VOXEL_TOLERANCE",
     "BOUNDARY_NUDGE_CM",
     "BREMSSTRAHLUNG_MODELS",
     "GS_STEP_ENERGY_FRACTION",
     "LORENTZ_STEP_ANGLE_MAX",
+    "MATCHING_VOXEL_TOLERANCE",
     "POSITRON_MODELS",
     "STEP_ENERGY_FRACTION",
     "STEP_HINGE_THETA2_MAX",
     "SUBSTEP_DEPOSIT_CAP",
+    "MatchingVoxelTolerance",
+    "check_matching_voxel_tolerance",
     "default_step_energy_fraction",
+    "deposit_chord",
     "electron_steps",
+    "resolve_matching_voxel_tolerance",
     "substep_deposit_count",
+    "substep_piece_bounds",
     "substep_pieces",
 ]
+
+AIR_GAP_MODELS: tuple[str, ...] = ("vacuum", "analytic", "transport")
+"""The ``air_gap`` models the reference loops implement (:mod:`pyradmc.physics_options`).
+
+Here and in :func:`pyradmc.transport.photon.photon_steps`, which flies
+``"analytic"`` as vacuum: that crossing moves charged particles only."""
 
 BREMSSTRAHLUNG_MODELS: tuple[str, ...] = ("thin-target", "bethe-heitler")
 """The bremsstrahlung models :func:`electron_steps` implements.
@@ -205,6 +283,107 @@ R50/detour and PDD-gamma gates passing, +0.23 percent end-to-end on the tabulate
 6 MV spectral thorax, and cross-backend chi-squared on both backends. Larger
 fractions were measured to need path-length corrections that 0.20 does not.
 """
+
+
+MatchingVoxelTolerance: TypeAlias = float | Literal["auto"] | None
+"""What an engine accepts for ``matching_voxel_tolerance``: ``"auto"`` (the default,
+:func:`resolve_matching_voxel_tolerance`), ``None`` (the rule off) or a tolerance."""
+
+
+def check_matching_voxel_tolerance(tolerance: MatchingVoxelTolerance) -> None:
+    """Refuse a ``matching_voxel_tolerance`` that is not ``"auto"``, ``None`` or finite >= 0.
+
+    ``"auto"`` leaves the choice to :func:`resolve_matching_voxel_tolerance`; ``None``
+    is the rule off; a finite tolerance ``>= 0`` is the rule on. A negative one would
+    match nothing, which is the rule off by another name; NaN would silently match
+    nothing and infinity any density; any other string is a typo. The engines call
+    this before a run, since a kernel cannot raise.
+    """
+    if tolerance is None or tolerance == "auto":
+        return
+    given: object = tolerance  # an untyped caller may pass any other string
+    if isinstance(given, str) or not math.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError(
+            f"matching_voxel_tolerance must be {AUTO!r}, None or a finite number >= 0, "
+            f"got {tolerance!r}"
+        )
+
+
+def resolve_matching_voxel_tolerance(
+    requested: MatchingVoxelTolerance,
+    *,
+    max_energy_mev: float,
+    primary_kinds: Collection[str],
+    field: bool,
+) -> tuple[float | None, str]:
+    """Return the tolerance a run uses, and why: ``(tolerance or None, reason)``.
+
+    Pure, and called once per run by both engines, before the Warp kernel is chosen,
+    with the configuration they resolve the physics from: the source's maximum
+    energy, the kinds the run starts (:func:`~pyradmc.physics_options.run_primary_kinds`)
+    and whether the engine's magnetic field is nonzero anywhere.
+
+    - An explicit ``None`` or tolerance is returned unchanged.
+    - ``"auto"`` (the default, :data:`MATCHING_VOXEL_TOLERANCE`) resolves to
+      :data:`AUTO_MATCHING_VOXEL_TOLERANCE` when every primary kind is an electron
+      or a positron, the maximum energy is at or below
+      :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` (the energy test of
+      :func:`~pyradmc.physics_options.resolve_physics`,
+      :func:`~pyradmc.physics_options.above_high_energy_threshold`) and the field is
+      zero or absent; to ``None`` otherwise. Maintainer decision 2026-12-21
+      (docs/decisions.md, "The matching-voxel rule on by default for clinical
+      electrons"): there the rule took the falloff of a clinical electron beam back
+      to within 0.04 mm of the face-free run, where the cut chords read 0.1 to 0.45
+      mm short, at about 2.2 times the CUDA run time. A photon run gains nothing
+      measurable for its 2.0 times, nor a VHEE run for 1.5; in a field the rule's
+      kernel spills registers (2.3 to 2.4 times), and that case was not measured
+      for dose. The choice is accuracy-defining (AGENTS.md 2.8).
+
+    The kinds are the ones the run's configuration declares, as for the physics: a
+    source that sets ``Primary.kind`` per record without declaring
+    :attr:`~pyradmc.geometry.source.Source.particle_kinds` is read as its fallback
+    kind (a photon, unless the engine's ``primary_kind`` decides it), so its
+    electrons do not switch the rule on. Declare the kinds to have them counted.
+
+    The reason is commentary for the log and the provenance, never parsed.
+
+    Raises
+    ------
+    ValueError
+        For an invalid request (:func:`check_matching_voxel_tolerance`), and, under
+        ``"auto"``, for an empty or unknown set of kinds or a non-positive or
+        non-finite energy.
+    """
+    check_matching_voxel_tolerance(requested)
+    if requested is None:
+        return None, "rule off, set explicitly"
+    if requested != "auto":
+        return requested, "set explicitly"
+    if not (math.isfinite(max_energy_mev) and max_energy_mev > 0.0):
+        raise ValueError(f"max_energy_mev must be positive and finite, got {max_energy_mev}")
+    kinds = frozenset(primary_kinds)
+    if not kinds or not kinds <= frozenset(PRIMARY_KINDS):
+        raise ValueError(
+            f"primary_kinds must be a nonempty subset of {PRIMARY_KINDS}, got {sorted(kinds)}"
+        )
+    started = "/".join(kind for kind in PRIMARY_KINDS if kind in kinds)
+    off = []
+    if "photon" in kinds:
+        off.append(f"{started} primaries, not only electrons and positrons")
+    if above_high_energy_threshold(max_energy_mev):
+        off.append(
+            f"primaries up to {max_energy_mev:g} MeV, above the "
+            f"{HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV threshold"
+        )
+    if field:
+        off.append("a nonzero magnetic field")
+    if off:
+        return None, "auto: rule off, " + "; ".join(off)
+    return AUTO_MATCHING_VOXEL_TOLERANCE, (
+        f"auto: rule on at {AUTO_MATCHING_VOXEL_TOLERANCE:g}, {started} primaries up to "
+        f"{max_energy_mev:g} MeV, at or below the {HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV "
+        "threshold, no magnetic field"
+    )
 
 
 def default_step_energy_fraction(msc_model: str) -> float:
@@ -292,6 +471,44 @@ is shared verbatim with the Warp kernel so both backends truncate at identical
 positions; 1 micrometre is far below any voxel edge, and its short over-step is charged
 to the crossed voxel's stopping power, so it is physically consistent, not a leak."""
 
+MATCHING_VOXEL_TOLERANCE: MatchingVoxelTolerance = "auto"
+"""The engines' default ``matching_voxel_tolerance``: ``"auto"``, resolved per run.
+
+With a tolerance set (``>= 0``), a hinge chord is not cut at a voxel face into a
+voxel of the substep's material whose density is within that fraction of the
+substep's (:func:`~pyradmc.geometry.grid.chord_face_cut`; maintainer decisions
+2026-12-18 and 2026-12-19, docs/decisions.md "Chords across matching voxels"). The
+random hinge sets its deflection for the planned substep, and a chord cut at a face
+walks less than that plan: on a regular lattice the cut is systematic, and a
+zero-width electron pencil on a voxel corner read 2 to 7 % low in the distal falloff
+at 6 to 20 MeV on 2 to 3 mm voxels. Between matching voxels there is no interface to
+stop at, so the chord is walked in full, its deposit split at the faces it crosses.
+Zero asks for the identical density and material, which is exact: the chord then
+never leaves the medium its loss was charged in. A positive value lets a chord carry
+its substep's density into a neighbour up to that fraction different (a CT
+soft-tissue grid; the measured trade-off is in the decision record). ``None`` is the
+rule off, every chord cut at the first face: the code before the rule, bit for bit.
+
+``"auto"`` (maintainer decision 2026-12-21) switches the rule on at
+:data:`AUTO_MATCHING_VOXEL_TOLERANCE` for a run whose primaries are all electrons or
+positrons, at or below :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, without a
+nonzero magnetic field, and leaves it off for every other run
+(:func:`resolve_matching_voxel_tolerance`). The transport loops take the resolved
+value and default to ``None``. Accuracy-defining (section 2.8)."""
+
+AUTO_MATCHING_VOXEL_TOLERANCE: float = 0.05
+"""The tolerance ``"auto"`` switches the matching-voxel rule on at: 5 % in density.
+
+Maintainer decision 2026-12-21 (docs/decisions.md, "The matching-voxel rule on by
+default for clinical electrons"). On the head-and-neck CT of the study (matRad
+samples, 6 MeV) the high-dose rms dose error fell from 0.81 % (rule off) to 0.38 % at
+0.05, against 0.52 % at 0.02 and 0.38 % at 0.1; on the three CTs 0.05 lets 66 to 79 %
+of the in-body faces continue (84 to 88 % in soft tissue). It is the one value tested at an
+interface: a Fano cavity whose density step lies just inside and just outside it
+holds within 0.1 % (``tests/validation/test_fano_magnetic.py``). A chord continued
+under it is charged at a density up to 5 % off. Accuracy-defining (section 2.8):
+another value needs that interface gate repeated and the CT scan rerun."""
+
 
 SUBSTEP_DEPOSIT_CAP = 1024
 """Upper bound on pieces per half-substep, so a mis-specified resolution cannot
@@ -324,6 +541,50 @@ def substep_pieces(length: float, resolution: float) -> int:
     return n
 
 
+def substep_piece_bounds(length: float, resolution: float, n: int, k: int) -> tuple[float, float]:
+    """Start and end of piece ``k`` of ``n``, measured from the half-step's start, in cm.
+
+    ``n`` is :func:`substep_pieces` of the same ``length`` and ``resolution``. The
+    pieces are laid at a **fixed spacing**, ``resolution``, from the half-step's
+    start, and the last piece takes the remainder, so every piece is at most
+    ``resolution`` long and they tile ``[0, length]`` exactly. A single piece is the
+    whole half-step (the plain midpoint deposit); past :data:`SUBSTEP_DEPOSIT_CAP`
+    the pieces are equal, ``length / n``, longer than asked.
+
+    Why a fixed spacing and not ``n`` equal pieces: half-steps start and end on
+    voxel faces, and equal pieces of ``length / n`` (shorter than ``resolution``)
+    are anchored at both ends. Against scoring bins aligned with those faces their
+    midpoints then sit at a fixed phase, and the midpoint rule's error becomes a
+    standing ripple at the voxel period instead of noise: the bins touching a face
+    read low, those mid-voxel high (about +-4 % for 1 mm bins under 1 cm voxels at
+    the suggested resolution of half a bin; docs/decisions.md). Pieces of exactly
+    ``resolution`` laid from a face never straddle a bin edge when the resolution
+    divides the bin width, which is what the scorers' suggested resolution
+    guarantees (:func:`pyradmc.scoring.cylinder.common_bin_divisor`); a half-step
+    starting elsewhere (at a hinge or an interaction) has a random phase. What
+    stays is the oblique case: a piece crosses ``resolution * cos(theta)`` of depth,
+    so a steeply inclined half-step from a face is no longer commensurate with the
+    depth bins, a residual of second order in the angle.
+
+    Pure and scalar, so the reference loop and the Warp kernel share one layout
+    (AGENTS.md 2.5).
+    """
+    if n <= 1:
+        return 0.0, length
+    piece = length / float(n)
+    if resolution > piece:
+        piece = resolution
+    # Both ends from the same product, so a piece's end is its successor's start
+    # bit for bit and the shares tile the half-step without a seam.
+    start = float(k) * piece
+    if start > length:
+        start = length
+    end = float(k + 1) * piece
+    if k == n - 1 or end > length:
+        end = length
+    return start, end
+
+
 def substep_deposit_count(length: float, resolution: float | None) -> int:
     """Host wrapper over :func:`substep_pieces`: ``None`` means one midpoint deposit.
 
@@ -335,6 +596,72 @@ def substep_deposit_count(length: float, resolution: float | None) -> int:
     if resolution <= 0.0:
         raise ValueError(f"deposit resolution must be positive, got {resolution}")
     return substep_pieces(length, resolution)
+
+
+def deposit_chord(
+    file_piece: Callable[[float, float, float, float, float], float],
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    length: float,
+    amount: float,
+    first: float,
+    grid: VoxelGrid,
+) -> float:
+    """File a chord's continuous loss voxel by voxel; returns what ``file_piece`` escaped.
+
+    A chord that crosses faces into matching voxels (:func:`~pyradmc.geometry.grid.
+    chord_face_cut`) is split at every face it crosses, and each piece takes its share
+    of ``amount`` in proportion to its length, so no energy moves across a face
+    whatever the deposit resolution. ``file_piece(px, py, pz, piece, share)`` files
+    one piece that starts at ``(px, py, pz)`` (the loop's ``deposit_spread``, which
+    lays its own resolution pieces from that start). ``first`` is the distance to the
+    first face, as :func:`~pyradmc.geometry.grid.chord_face_cut` returned it; the faces
+    after it come from :func:`~pyradmc.geometry.grid.chord_voxel_step`, the same walk
+    the cut took. A chord that crosses no face (``length <= first``) is one piece,
+    filed exactly as before. The last piece takes what the others left of
+    ``amount``, so the pieces sum to it exactly.
+
+    Host side of the kernel's ``_deposit_chord`` (statement for statement); the
+    callback is what keeps this out of :mod:`pyradmc.geometry`.
+    """
+    # One file_piece call in one loop, as the kernel: there each call is inlined, and
+    # the kernel's size costs registers (docs/decisions.md, "Chords across matching
+    # voxels", performance). A chord that crosses no face makes one pass with the
+    # whole chord: x + ux * 0.0 is x, length - 0.0 is length and the share is amount,
+    # so it is filed exactly as before.
+    axis = 0
+    ix = iy = iz = 0
+    if length > first:
+        axis = voxel_face_axis(x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape)
+        # point_axis_index, as the kernel; the grid's voxel_index stays the substep's.
+        ix = point_axis_index(x, grid.origin[0], grid.spacing[0], grid.shape[0])
+        iy = point_axis_index(y, grid.origin[1], grid.spacing[1], grid.shape[1])
+        iz = point_axis_index(z, grid.origin[2], grid.spacing[2], grid.shape[2])
+    escaped = 0.0
+    left = amount
+    start = 0.0
+    t = first
+    done = False
+    while not done:
+        end = length
+        share = left
+        if t < length:
+            end = t
+            share = amount * ((t - start) / length)
+        else:
+            done = True
+        escaped += file_piece(x + ux * start, y + uy * start, z + uz * start, end - start, share)
+        if not done:
+            left -= share
+            start = t
+            ix, iy, iz, t, axis = chord_voxel_step(
+                x, y, z, ux, uy, uz, ix, iy, iz, axis, *grid.origin, *grid.spacing
+            )
+    return escaped
 
 
 def electron_steps(
@@ -361,6 +688,8 @@ def electron_steps(
     field: MagneticField | None = None,
     exterior_safety: npt.NDArray[np.float64] | None = None,
     physics: ResolvedPhysics = CLINICAL_PHYSICS,
+    air_gap: AirGap | None = None,
+    matching_voxel_tolerance: float | None = None,
 ) -> float:
     """Transport one electron or positron; secondaries go to ``spawn``.
 
@@ -431,6 +760,25 @@ def electron_steps(
     (:class:`~pyradmc.physics_options.ResolvedPhysics`). This loop reads
     ``physics.bremsstrahlung`` for every particle and ``physics.positron`` for a
     positron; see :data:`BREMSSTRAHLUNG_MODELS` and :data:`POSITRON_MODELS`.
+
+    ``air_gap`` is the engine's :class:`~pyradmc.geometry.air_gap.AirGap`, or
+    ``None`` for vacuum outside the grid. Under ``physics.air_gap == "analytic"`` a
+    particle that starts in its air crosses it in one sampled step before the
+    vacuum flight (:func:`~pyradmc.transport.air.analytic_air_crossing`); the energy
+    left in the air is booked as escaped. Under ``"transport"`` the particle is
+    stepped through the air like through a voxel, in and out of the grid, until it
+    stops or leaves the box (module docstring); what it leaves in the air is
+    booked as escaped. Under ``"vacuum"`` it is not read.
+
+    ``matching_voxel_tolerance`` switches on the matching-voxel rule
+    (:data:`MATCHING_VOXEL_TOLERANCE`). The loop takes the value an engine resolved
+    (:func:`resolve_matching_voxel_tolerance`), never ``"auto"``, and defaults to
+    ``None``, off, for a caller that drives it directly. With a tolerance
+    ``>= 0``, the relative density under which a neighbouring voxel of the same
+    material *matches*, a hinge chord is not cut at a face into a matching voxel, and
+    its deposit is split at the faces it crosses. Off, every chord is cut at the
+    first face it reaches, the code before the option statement for statement. The
+    air outside the grid and a long exterior-air step are unaffected.
     """
     if msc_model not in ("gaussian", "gs"):
         raise ValueError(f"unknown msc_model {msc_model!r}; expected 'gaussian' or 'gs'")
@@ -438,6 +786,7 @@ def electron_steps(
     require_implemented("bremsstrahlung", physics.bremsstrahlung, BREMSSTRAHLUNG_MODELS, where)
     if is_positron:
         require_implemented("positron", physics.positron, POSITRON_MODELS, where)
+    require_implemented("air_gap", physics.air_gap, AIR_GAP_MODELS, where)
     if step_energy_fraction is None:
         step_energy_fraction = default_step_energy_fraction(msc_model)
     if deposit_resolution_cm is not None and deposit_resolution_cm <= 0.0:
@@ -457,18 +806,63 @@ def electron_steps(
     # nudge a face crossing carries the particle in by. It is charged here, at this
     # voxel's density, by the first substep taken in the voxel (see the hinge).
     carry = 0.0
+    # Mean free paths left to the next discrete event, or negative before one is
+    # drawn. Drawn when a substep first has a discrete channel, spent at each
+    # substep's own cross-section over the path it actually walks (cut at a face
+    # or not), and drawn afresh only after an event fires. Resampling it per
+    # substep instead dropped events: a chord cut at a face ends at a point that
+    # depends on the sampled flight (the hinge sits at a fraction of it), so the
+    # walked path was not a stopping time of the event process (docs/decisions.md,
+    # "Discrete events across a cut substep").
+    mfp_left = -1.0
 
-    # Vacuum flight for a primary born outside the phantom (electron beams).
-    if not grid.contains(x, y, z):
-        t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+    # The analytic air crossing, for a particle that starts in the air gap: it ends
+    # at the grid surface, and the vacuum flight below nudges it in.
+    if physics.air_gap == "analytic" and air_gap is not None:
+        e, x, y, z, ux, uy, uz, lost = analytic_air_crossing(
+            e, x, y, z, ux, uy, uz, grid, air_gap, cross_sections, ecut, rng_state
+        )
+        escaped += w * lost
+        if e <= 0.0:  # stopped in the air: a positron's latent energy goes too
+            return escaped + w * latent
+
+    # The air the particle is stepped through under "transport", or None: then
+    # outside the grid is vacuum, and the world ends at the grid surface.
+    air: AirGap | None = None
+    if physics.air_gap == "transport":
+        if air_gap is None:
+            raise ValueError('air_gap="transport" needs the engine\'s AirGap')
+        air = air_gap
+
+    if air is None:
+        # Vacuum flight for a primary born outside the phantom (electron beams).
+        if not grid.contains(x, y, z):
+            t = grid.distance_to_entry(x, y, z, ux, uy, uz)
+            if math.isinf(t):
+                return escaped + w * (e + latent)
+            t += _ENTRY_NUDGE_CM
+            x += t * ux
+            y += t * uy
+            z += t * uz
+            if not grid.contains(x, y, z):
+                return escaped + w * (e + latent)
+    elif not air.contains(x, y, z):
+        # Vacuum flight to the air box, for a particle born outside it.
+        t = slab_entry_distance(x, y, z, ux, uy, uz, *air.lower, *air.upper)
         if math.isinf(t):
-            return w * (e + latent)
+            return escaped + w * (e + latent)
         t += _ENTRY_NUDGE_CM
         x += t * ux
         y += t * uy
         z += t * uz
-        if not grid.contains(x, y, z):
-            return w * (e + latent)
+        if not air.contains(x, y, z):
+            return escaped + w * (e + latent)
+
+    def in_world(px: float, py: float, pz: float) -> bool:
+        """Whether a position is still transported: in the grid, or in the air box."""
+        if air is None:
+            return grid.contains(px, py, pz)
+        return air.contains(px, py, pz)
 
     def deposit_or_escape(px: float, py: float, pz: float, amount: float, factor: float) -> float:
         """Deposit at a point if it is inside the transport grid; else escaped.
@@ -508,20 +902,156 @@ def electron_steps(
         """File one half-substep's loss along its path; returns escaped energy.
 
         ``(px, py, pz)`` is the half-step's *start* and ``length`` its length. The
-        pieces are equal, and each piece's share is deposited at its midpoint, so a
-        single piece reproduces the plain midpoint deposit exactly (``length / 1.0``
-        is exact and ``0.5 * length`` equals ``length / 2.0`` in IEEE arithmetic).
+        pieces are laid at the resolution from the start, the last taking the
+        remainder (:func:`substep_piece_bounds`), and each piece's share, in
+        proportion to its length, is deposited at its midpoint. A single piece
+        reproduces the plain midpoint deposit exactly (its share is ``amount`` and
+        ``0.5 * (0.0 + length)`` equals ``length / 2.0`` in IEEE arithmetic).
         """
         n = substep_pieces(length, resolution)
-        share = amount / float(n)
-        piece = length / float(n)
         out = 0.0
         for k in range(n):
-            t = (float(k) + 0.5) * piece
+            start, end = substep_piece_bounds(length, resolution, n, k)
+            share = amount
+            if n > 1:
+                share = amount * ((end - start) / length)
+            t = 0.5 * (start + end)
             out += deposit_or_escape(px + dx * t, py + dy * t, pz + dz * t, share, factor)
         return out
 
+    def deposit_walked(
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        length: float,
+        amount: float,
+        factor: float,
+        first: float,
+    ) -> float:
+        """File a chord's loss: whole, or split at the faces it crossed (deposit_chord).
+
+        ``first`` is the distance to the chord's first face; a chord no longer than
+        that crossed none and is filed by ``deposit_spread`` exactly as before.
+        """
+        if length <= first:
+            return deposit_spread(px, py, pz, dx, dy, dz, length, amount, factor)
+
+        def piece(qx: float, qy: float, qz: float, part: float, share: float) -> float:
+            return deposit_spread(qx, qy, qz, dx, dy, dz, part, share, factor)
+
+        return deposit_chord(piece, px, py, pz, dx, dy, dz, length, amount, first, grid)
+
+    def chord_cut(
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        length: float,
+        at_face: bool,
+        medium_density: float,
+        medium: int,
+    ) -> tuple[float, int, float]:
+        """Where a chord is cut: ``(cut, axis, first)`` (negative ``cut``: not cut).
+
+        With the matching-voxel rule off (``matching_voxel_tolerance`` None) this is
+        the rule before it, the same calls as before: cut at the first face if the
+        chord reaches it, or ends within a nudge short of it when ``at_face``, and the
+        chord is filed whole (``first`` infinite). With the rule on it is
+        :func:`~pyradmc.geometry.grid.chord_face_cut` against the substep's medium.
+        The Warp kernel compiles one or the other (``make_electron_kernel``).
+        """
+        if matching_voxel_tolerance is None:
+            face = distance_to_voxel_boundary(
+                px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+            )
+            if length >= face or (at_face and face - length <= BOUNDARY_NUDGE_CM):
+                face_axis = voxel_face_axis(
+                    px, py, pz, dx, dy, dz, *grid.origin, *grid.spacing, *grid.shape
+                )
+                return face, face_axis, math.inf
+            return -1.0, 0, math.inf
+        return chord_face_cut(
+            px,
+            py,
+            pz,
+            dx,
+            dy,
+            dz,
+            length,
+            at_face,
+            BOUNDARY_NUDGE_CM,
+            *grid.origin,
+            *grid.spacing,
+            *grid.shape,
+            grid.density,
+            grid.material,
+            medium_density,
+            medium,
+            matching_voxel_tolerance,
+        )
+
+    def thin_target_photon(
+        energy: float,
+        reserve: float,
+        px: float,
+        py: float,
+        pz: float,
+        dx: float,
+        dy: float,
+        dz: float,
+        medium: int,
+    ) -> tuple[float, float]:
+        """Emit one thin-target photon at a point; returns ``(k, escaped)``.
+
+        1/k energy from the electron's ``energy``, one uniform, along ``(dx, dy,
+        dz)``. ``reserve`` is the continuous loss the substep still owes (the
+        second chord's, at the hinge): a sampled photon that would overdraw it is
+        capped (a rare tail), and a capped photon at or below PCUT is not
+        transportable and deposits at the point instead. The caller takes ``k``
+        from the electron.
+        """
+        k = sample_bremsstrahlung_energy(energy, pcut, rng_state)
+        k = min(k, energy - reserve)
+        lost = 0.0
+        if k > pcut:
+            photon_w = w
+            if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
+                # Basic VR: roulette the soft bremsstrahlung photon at birth; the
+                # ledger entry keeps the run's energy balance exact.
+                photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
+                lost += (w - photon_w) * k
+            if photon_w != 0.0:
+                spawn((PHOTON, k, photon_w, px, py, pz, dx, dy, dz))  # forward
+        else:
+            lost += deposit_or_escape(px, py, pz, w * k, deposit_weight(k, medium))
+        return k, lost
+
     while True:
+        # The air region the particle is in, or None in the grid (always None
+        # unless the air is transported).
+        region = air if air is not None and not grid.contains(x, y, z) else None
+        if e <= ecut and region is not None:
+            # Terminal in the air: the energy stays there, outside the scored grid,
+            # and a positron annihilates at rest there; its photons are transported.
+            left = AirLedger()
+            if is_positron:
+                annihilate_at_rest(
+                    x,
+                    y,
+                    z,
+                    rng_state,
+                    left,
+                    spawn,
+                    pcut,
+                    w,
+                    deposit_weight(ELECTRON_MASS_MEV, region.material),
+                )
+            return escaped + w * e + left.energy
         if e <= ecut:
             # Terminal: local deposit; the current position is inside the grid.
             ix, iy, iz = grid.voxel_index(x, y, z)
@@ -541,20 +1071,27 @@ def electron_steps(
                 )
             return escaped
 
-        ix, iy, iz = grid.voxel_index(x, y, z)
-        rho = float(grid.density[ix, iy, iz])
-        material = int(grid.material[ix, iy, iz])
+        ix, iy, iz = 0, 0, 0
+        if region is not None:
+            # The air is one homogeneous medium: no voxel, no face inside it.
+            rho = region.density
+            material = region.material
+        else:
+            ix, iy, iz = grid.voxel_index(x, y, z)
+            rho = float(grid.density[ix, iy, iz])
+            material = int(grid.material[ix, iy, iz])
 
         # --- magnetic field at the substep start -----------------------------------
         # Sampled once per substep and held over both chords (with a face-capped
         # substep a per-voxel map is then exact). A zero vector is the field-free
         # path: no cap, no rotation, no random number — byte-identical to ``None``.
+        # The air outside the grid is field-free (module docstring).
         has_field = False
         b_mag = 0.0
         b_ux = 0.0
         b_uy = 0.0
         b_uz = 0.0
-        if field is not None:
+        if field is not None and region is None:
             bx, by, bz = field.sample(x, y, z)
             b2 = bx * bx + by * by + bz * bz
             if b2 > 0.0:
@@ -586,6 +1123,11 @@ def electron_steps(
                 cross_sections.scattering_power(e, material, ecut) * rho
             )
             s_max = min(s_max, s_theta)
+        if region is not None:
+            # In the air the region's surface is far: cap the substep so that the
+            # hinges across a gap sum to a Gaussian spread (the AirGap's max_substep,
+            # AIR_SUBSTEP_MAX_CM by default).
+            s_max = min(s_max, region.max_substep)
         if has_field:
             # Curvature cap (LORENTZ_STEP_ANGLE_MAX): bound the gyration angle per
             # substep so each straight chord stays close to the arc it stands for.
@@ -603,8 +1145,12 @@ def electron_steps(
         # invariant holds to that tolerance and the next substep re-reads its
         # voxel — the stated approximation of this scheme.
         # A long step has no face cap: it crosses faces between exterior voxels freely.
+        # In the air the region's surface is the face: the grid's entry face or the
+        # box's exit face, whichever the path meets first.
         s_boundary = math.inf
-        if exterior <= 0.0:
+        if region is not None:
+            s_boundary = region.region_step(grid, x, y, z, ux, uy, uz)[0] + BOUNDARY_NUDGE_CM
+        elif exterior <= 0.0:
             s_boundary = (
                 distance_to_voxel_boundary(
                     x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
@@ -647,9 +1193,11 @@ def electron_steps(
         if in_flight:
             # The flight competes among all the positron's discrete channels.
             sigma_discrete += sigma_annihilation
-        s_interaction = (
-            sample_path_length(sigma_discrete, rng_state) if sigma_discrete > 0.0 else math.inf
-        )
+        s_interaction = math.inf
+        if sigma_discrete > 0.0:
+            if mfp_left < 0.0:
+                mfp_left = sample_mean_free_paths(rng_state)
+            s_interaction = mfp_left / sigma_discrete
         s = min(s_interaction, s_geometry)
         # A discrete event fires only if the sampled flight is the actual limiter — a
         # geometry-truncated substep ends at the boundary with no interaction.
@@ -693,22 +1241,25 @@ def electron_steps(
         else:
             de = e - cross_sections.energy_after_mass_path(e, material, ecut, rho * path)
         # Bremsstrahlung model dispatch, second site: the radiative loss that stays
-        # continuous, and the thin-target emission decision.
+        # continuous, and the thin-target emission uniform.
+        emit_probability = 0.0
+        emit_draw = 1.0
         if bethe_heitler:
             # Only the radiative stopping power of photons below PCUT is charged
             # here; photons above it are the discrete channel. Charging the total
             # would count every transported photon twice. Over ``path``, like the
             # collision loss: the in-voxel path plus the nudge carried into it.
             continuous = de + restricted_radiative * rho * path
-            emit_brems = False
         else:
             # "thin-target": a Bernoulli emission per substep, one uniform; the
             # sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+            # The uniform is drawn here and compared once the path the substep
+            # walks is known (at the hinge, or where a field cuts the first chord).
             emit_probability, local_brems = bremsstrahlung_step_parameters(
                 e, cross_sections.radiative_stopping_power(e, material), rho, path, pcut
             )
             continuous = de + local_brems
-            emit_brems = uniform(rng_state) < emit_probability
+            emit_draw = uniform(rng_state)
         # Dose-to-water: one factor per substep, at the (E, material) that set the
         # stopping power above; 1.0 exactly under the dose-to-medium default.
         substep_factor = deposit_weight(e, material)
@@ -721,6 +1272,7 @@ def electron_steps(
         s2 = s_in - s1
         d1 = continuous * ((s1 + carry) / path) if path > 0.0 else 0.0
         d2 = continuous - d1
+        carried = carry
         carry = 0.0
 
         # Under a field each chord is taken along the direction at its midpoint:
@@ -730,6 +1282,9 @@ def electron_steps(
         # midpoint rule. The Lorentz force does no work, so the loss is untouched.
         half = 0.0
         cut = False
+        # Distance to the first face a chord crosses, when it was asked: a chord
+        # walked past it into matching voxels files its deposit voxel by voxel.
+        s1_first = math.inf
         if has_field:
             half = 0.5 * lorentz_rotation_angle(s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron)
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
@@ -737,17 +1292,17 @@ def electron_steps(
                 # The face cap was taken along the pre-rotation direction; the bent
                 # chord may reach a face sooner. Stop there and end the substep (the
                 # PENELOPE rule for an interface met before the hinge): the remainder
-                # is transported from the new voxel with that voxel's medium.
-                s1_face = distance_to_voxel_boundary(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
+                # is transported from the new voxel with that voxel's medium. A face
+                # into a matching voxel is no interface: the chord walks on through
+                # it, and the hinge may then sit in that voxel (chord_face_cut).
+                s1_cut, cut_axis, s1_first = chord_cut(
+                    x, y, z, ux, uy, uz, s1, False, rho, material
                 )
-                if s1 >= s1_face:
-                    d1 = d1 * (s1_face / s1) if s1 > 0.0 else 0.0
-                    s1 = s1_face
+                if s1_cut >= 0.0:
+                    d1 = d1 * (s1_cut / s1) if s1 > 0.0 else 0.0
+                    s1 = s1_cut
                     cut = True
-                    axis = voxel_face_axis(
-                        x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-                    )
+                    axis = cut_axis
                     # The first half-turn was the full chord's; make the whole turn the
                     # cut chord's, so direction and path stay on the same arc.
                     half = (
@@ -760,7 +1315,8 @@ def electron_steps(
         cx, cy, cz = ux, uy, uz
         if exterior > 0.0:
             cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        escaped += deposit_spread(x, y, z, cx, cy, cz, s1, w * d1, substep_factor)
+        # Walked across faces into matching voxels, the loss is split at each face.
+        escaped += deposit_walked(x, y, z, cx, cy, cz, s1, w * d1, substep_factor, s1_first)
         e -= d1
         x += cx * s1
         y += cy * s1
@@ -768,6 +1324,20 @@ def electron_steps(
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if cut:
+            # The flight spent on the cut chord; the event lies beyond the face.
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+            # "thin-target": the substep walked the cut chord and the carry, and
+            # emits over that path; the photon is born where the walk ended, along
+            # the direction there (there is no hinge to put it at).
+            if (
+                not bethe_heitler
+                and e > pcut
+                and emit_draw < walked_emission_probability(emit_probability, s1 + carried, path)
+            ):
+                k, lost = thin_target_photon(e, 0.0, x, y, z, ux, uy, uz, material)
+                escaped += lost
+                e -= k
             # On the face: carry across, or stop just inside if terminal. The
             # micron walked across is charged by the next substep, in that voxel.
             # Along the face *normal*: along the direction, a grazing crossing moves
@@ -779,10 +1349,10 @@ def electron_steps(
             y += dy
             z += dz
             carry = BOUNDARY_NUDGE_CM
-            if not grid.contains(x, y, z):
+            if not in_world(x, y, z):
                 return escaped + w * (e + latent)
             continue
-        if not grid.contains(x, y, z):
+        if not in_world(x, y, z):
             return escaped + w * (e + latent)
 
         mean_square = cross_sections.scattering_power(e, material, ecut) * rho * path
@@ -794,28 +1364,49 @@ def electron_steps(
         phi = 2.0 * math.pi * uniform(rng_state)
         ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
 
-        if emit_brems and e > pcut:
-            # Bremsstrahlung model dispatch, third site. "thin-target": 1/k
-            # energy, one uniform, photon along the post-hinge direction.
-            # ("bethe-heitler" never sets emit_brems: its photon is the discrete
-            # event at the end of the substep.)
-            k = sample_bremsstrahlung_energy(e, pcut, rng_state)
-            # Rare tail: the sampled photon would overdraw the energy still owed to
-            # the second continuous deposit. Cap it; a capped photon at or below
-            # PCUT is not transportable and deposits at the hinge instead.
-            k = min(k, e - d2)
-            if k > pcut:
-                photon_w = w
-                if k < PHOTON_ROULETTE_MEV and abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                    # Basic VR: roulette the soft bremsstrahlung photon at birth;
-                    # the ledger entry keeps the run's energy balance exact.
-                    photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, rng_state)
-                    escaped += (w - photon_w) * k
-                if photon_w != 0.0:
-                    spawn((PHOTON, k, photon_w, x, y, z, ux, uy, uz))  # forward
-            else:
-                escaped += deposit_or_escape(x, y, z, w * k, deposit_weight(k, material))
-            e -= k
+        # Bremsstrahlung model dispatch, third site. "thin-target": the emission is
+        # decided over the path the substep walks
+        # (pyradmc.physics.brems.walked_emission_probability), which depends on
+        # whether a face will cut the second chord. A substep walks at most its plan
+        # plus a nudge (a face-limited chord stretched onto its face), so a uniform
+        # above that bound cannot emit and needs nothing more. Otherwise the second
+        # chord is probed as it will be walked without a photon: its direction (under
+        # a field, bent at the energy it has without one), its face and the cut rule
+        # below, computed the same way. That is the path walked up to the emission.
+        # An emitted photon: 1/k energy, born at the hinge along the post-hinge
+        # direction, capped so the second chord's planned loss stays owed. The second
+        # chord is then laid out at the energy left, as before. ("bethe-heitler" has
+        # nothing here: its photon is the discrete event at the end of the substep.)
+        if (
+            not bethe_heitler
+            and e > pcut
+            and emit_draw
+            < walked_emission_probability(emit_probability, path + BOUNDARY_NUDGE_CM, path)
+        ):
+            walked = path
+            if exterior <= 0.0:
+                probe_ux, probe_uy, probe_uz = ux, uy, uz
+                if has_field:
+                    probe_half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                    )
+                if region is not None:
+                    probe_face = region.region_step(grid, x, y, z, probe_ux, probe_uy, probe_uz)[0]
+                    if s2 >= probe_face or (face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM):
+                        walked = s1 + carried + probe_face
+                else:
+                    probe_cut = chord_cut(
+                        x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited, rho, material
+                    )[0]
+                    if probe_cut >= 0.0:
+                        walked = s1 + carried + probe_cut
+            if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                k, lost = thin_target_photon(e, d2, x, y, z, ux, uy, uz, material)
+                escaped += lost
+                e -= k
 
         half = 0.0
         if has_field:
@@ -826,58 +1417,80 @@ def electron_steps(
         # would carry this voxel's energy loss (and a range-out termination) into a
         # medium that may be a thousand times lighter. Stop at the face instead:
         # the loss along the shortened chord scales with its length, the untaken
-        # part stays kinetic, and a Moller event sampled beyond the face is simply
-        # not reached (the flight is re-sampled next substep; memoryless). This is
+        # part stays kinetic, and a discrete event sampled beyond the face is not
+        # reached: the flight left over is carried into the next substep. This is
         # the second-leg interface rule of the random hinge (Salvat et al.,
         # PENELOPE-2018, sec. 4.3) and it closes the Fano test at air contrast.
         # A long step has no interface to stop at: the safety holds for the whole path.
+        # A face into a matching voxel is no interface: the chord walks on through it
+        # and is cut at the first face whose next voxel does not match, or that leaves
+        # the grid (chord_face_cut; maintainer decision 2026-12-18). The deflection was
+        # set for the planned path, so a chord cut short of it on a lattice of equal
+        # voxels deflected too much per path walked. Between grid voxels only: the air
+        # region keeps its surface as the face.
         cx, cy, cz = ux, uy, uz
+        s2_first = math.inf
         if exterior > 0.0:
             cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
         else:
-            s2_face = distance_to_voxel_boundary(
-                x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-            )
-            if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+            s2_cut = -1.0
+            cut_axis = 0
+            if region is not None:
+                s2_face, cut_axis = region.region_step(grid, x, y, z, ux, uy, uz)
+                if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                    s2_cut = s2_face
+            else:
+                s2_cut, cut_axis, s2_first = chord_cut(
+                    x, y, z, ux, uy, uz, s2, face_limited, rho, material
+                )
+            if s2_cut >= 0.0:
                 # A face-limited substep ends on its face unless the hinge turned the
                 # particle away from it by more than a nudge. The exact test alone is
                 # not enough: a chord split leaves the particle a rounding residue
                 # short of the face, the next substep then has no in-voxel path at all
                 # and the exact test is false for ever, so the particle never moves.
-                d2 = d2 * (s2_face / s2) if s2 > 0.0 else 0.0
-                s2 = s2_face
+                d2 = d2 * (s2_cut / s2) if s2 > 0.0 else 0.0
+                s2 = s2_cut
                 event_pending = False
                 crossing = True
-                axis = voxel_face_axis(
-                    x, y, z, ux, uy, uz, *grid.origin, *grid.spacing, *grid.shape
-                )
+                axis = cut_axis
                 if has_field:
                     half = (
                         lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
                         - half
                     )
-        escaped += deposit_spread(x, y, z, cx, cy, cz, s2, w * d2, substep_factor)
+        # Walked across faces into matching voxels, the loss is split at each face, so
+        # none of it moves across one. An event still pending fires at the chord's
+        # end, in the matching voxel it reached.
+        escaped += deposit_walked(x, y, z, cx, cy, cz, s2, w * d2, substep_factor, s2_first)
         e -= d2
         x += cx * s2
         y += cy * s2
         z += cz * s2
+        # The flight spent on the path walked: both chords, the second cut or not
+        # (never the nudge, a free move). An event fires where it is used up.
+        if mfp_left >= 0.0:
+            mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
         if has_field:
             ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
         if crossing:
             # On the face: carry across (along the normal, see above), or stop just
             # inside if terminal; the micron is charged by the next substep there.
+            # In the air the face is the grid's (carried into the grid) or the box's
+            # (carried out of the world).
             nudge = -BOUNDARY_NUDGE_CM if e <= ecut else BOUNDARY_NUDGE_CM
             dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
             x += dx
             y += dy
             z += dz
             carry = BOUNDARY_NUDGE_CM
-        if not grid.contains(x, y, z):
+        if not in_world(x, y, z):
             return escaped + w * (e + latent)
 
         # --- discrete event at the end of the substep ---------------------------------
         if not event_pending:
             continue
+        mfp_left = -1.0  # fired: the next event's flight is drawn afresh
         # Which channel the pending event is. One uniform decides among the
         # channels the flight was sampled from, each at its substep-start value:
         #
@@ -935,13 +1548,14 @@ def electron_steps(
         if brems_event:
             if e > pcut:
                 # Photon energy from the screened shape at the electron's current
-                # energy; emission angle from the boosted-isotropic law about the
-                # electron's direction, uniform azimuth. The electron keeps its
+                # energy; emission angle from formula 2BS at that photon energy, about
+                # the electron's direction, uniform azimuth. The electron keeps its
                 # direction (stated approximation of the model) and pays k.
-                k = sample_bethe_heitler_photon_energy(
-                    e, pcut, *cross_sections.bremsstrahlung_screening(material)[:5], rng_state
+                screening = cross_sections.bremsstrahlung_screening(material)
+                k = sample_bethe_heitler_photon_energy(e, pcut, *screening[:5], rng_state)
+                one_minus_cos = sample_bremsstrahlung_2bs_one_minus_cos_theta(
+                    e, k, screening.z_ratio, screening.g_nuc, rng_state
                 )
-                one_minus_cos = sample_bremsstrahlung_one_minus_cos_theta(e, rng_state)
                 phi = 2.0 * math.pi * uniform(rng_state)
                 photon_dir = rotate_direction_one_minus_cos(ux, uy, uz, one_minus_cos, phi)
                 if k > pcut:

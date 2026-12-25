@@ -15,9 +15,8 @@ Renders one figure (``pencil_kernel_demo.png``, saved beside this script):
   that a Cartesian grid would need orders more histories to reach.
 - **Right**: photon vs electron primaries at the same energy, as energy per unit
   depth. The electron kernel stops at its CSDA range (marked); the photon kernel
-  builds up and then attenuates. ``primary_kind="electron"`` is the engine's existing
-  range-validation instrument — electron *beams* as a clinical modality are out of
-  scope (AGENTS.md 6).
+  builds up and then attenuates. Electron beams are in scope but not yet certified
+  (AGENTS.md sections 1 and 8).
 
 The phantom is a water **box** that circumscribes the scored cylinder, not a cylinder
 with vacuum outside: transport stays on the rectilinear grid, and the box keeps the

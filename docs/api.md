@@ -38,6 +38,8 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.scoring.dij.DijResult
 
+::: pyradmc.scoring.dij.RegionTally
+
 ::: pyradmc.backends.warp.dij.DeviceDijResult
 
 ## Geometry and scoring
@@ -45,6 +47,8 @@ installed; touching it then raises an error naming the extra to install.
 ::: pyradmc.geometry.grid.VoxelGrid
 
 ::: pyradmc.geometry.field.MagneticField
+
+::: pyradmc.geometry.air_gap.AirGap
 
 ::: pyradmc.geometry.exterior.ExteriorAirMap
 
@@ -70,6 +74,10 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.data.tabulated.source.TabulatedCrossSections
 
+::: pyradmc.data.tabulated.recipe.TableRecipe
+
+::: pyradmc.data.tabulated.extension.TableExtensionError
+
 ::: pyradmc.data.materials.MaterialData
 
 ## Sources
@@ -89,6 +97,14 @@ installed; touching it then raises an error naming the extra to install.
 ::: pyradmc.geometry.source.GaussianSpotBeamSource
 
 ::: pyradmc.geometry.source.GaussianSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotSource
 
 ::: pyradmc.geometry.source.PrimaryFluenceBeamSource
 
@@ -131,6 +147,7 @@ not tuning knobs: changing one requires a test demonstrating the dosimetric effe
         - ECUT_MEV
         - PCUT_MEV
         - DIJ_TRUNCATION_RELATIVE
+        - DIJ_TRUNCATION_RELATIVE_CHARGED
         - HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
         - PHOTON_ROULETTE_MEV
         - PHOTON_ROULETTE_SURVIVAL

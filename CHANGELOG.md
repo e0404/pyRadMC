@@ -11,11 +11,173 @@ must be able to find out from this file whether the numbers should have moved.
 
 ## [Unreleased]
 
-No cutoff or tolerance changes. An explicit zero field remains byte-identical to no
-field on each target. The hinge boundary and Warp loss fixes below also affect runs
-without a field, so results are not byte-identical to the previous release.
+No cutoff or tolerance changes. The photon Dij truncation default changes from 1e-3 to
+1e-4 (`Changed`), which moves every photon Dij computed with the default. An explicit
+zero field remains byte-identical to no field on each target. The hinge boundary and
+Warp loss fixes below also affect runs without a field, so results are not
+byte-identical to the previous release; the Warp RNG fix below changes every Warp
+result bit-wise, statistically unchanged. The clinical GS construction change below also
+moves dose on both backends. The carried discrete-event flight (`Fixed`) changes the
+random stream of every electron and positron on both backends. The thin-target emission
+over the walked path (`Fixed`) moves every thin-target electron dose; it leaves the
+stream of every substep that walks its plan untouched. The spin factor in the
+tabulated GS shape (`Fixed`) moves every electron dose on the tabulated (EPICS) set;
+the analytic set is bit-identical. Hinge chords across matching voxels (`Added`) are
+on by default for electron and positron runs at or below 30 MeV without a magnetic
+field (`Changed`): those default doses move; photon, VHEE and field runs do not.
+The Bethe-Heitler bremsstrahlung default (`Changed`) moves every electron and photon dose
+at or below 30 MeV on both backends. The detailed pair and positron models as the default
+(`Changed`) move every photon dose at or below 30 MeV whose beam makes pairs, and every
+dose with positrons, on both backends. Warp's handling of an unset primary kind (`Fixed`)
+moves Warp electron runs of host-sampled sources that leave the kind unset (they were
+photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
+
+- **`examples/vhee_dij_demo.py`**: a four-beam VHEE spot plan, from compact, masked influence
+  matrices to optimized weights and dose-volume histograms. The user guide's VHEE section
+  gives matrix sizes at the current truncation default, and the validation page states what
+  has been compared with TOPAS for electron beams.
+
+- **`run_dij(voxel_mask=..., storage="compact")` on both engines, and on
+  `run_dij_device`, for a smaller matrix.** `voxel_mask` stores only the voxels inside a
+  boolean mask, bit-identical to those rows of the full matrix; `storage="compact"` stores
+  12 bytes an entry instead of 24 (int32 index, float32 dose and sigma). Together they
+  shrink the matrix 3.3 to 4 times on a thorax CT at no cost in run time. Both are recorded
+  on the result. Off by default; default output is bit-identical.
+
+- **A rule to keep a hinge chord uncut at a voxel face into a matching voxel
+  (maintainer decisions 2026-12-18 and 2026-12-19; on by default for clinical
+  electron runs since 2026-12-21, see `Changed`).** The random
+  hinge sets its deflection for the planned substep, and a chord cut at a face walks
+  less than that plan. On a regular lattice the cut is systematic: in water at the
+  default step fraction a zero-width pencil on a voxel corner reads 0.918 / 0.896 of a
+  run with no faces just past R50 at 6 MeV on 2.5 / 5 mm voxels (R50 -0.39 /
+  -0.52 mm), 0.978 / 0.963 at 15 MeV (-0.28 / -0.50 mm); a pencil on a centre and a
+  beam uniform over a cell 0.958 to 0.991 (R50 -0.09 to -0.26 mm). With the new
+  `matching_voxel_tolerance` a float `>= 0` (`run`, `run_dij`, `run_dij_device`, both
+  engines, in the provenance), a chord walks on into every voxel of the substep's
+  material whose density is within that relative tolerance and is cut at the first
+  face whose next voxel does not match or that leaves the grid; its loss is split at
+  each face crossed. At tolerance 0 (exact identity, no approximation) the same runs
+  read 0.996 to 0.999 (6 MeV) and 1.005 to 1.007 (15 MeV), R50 within 0.03 mm, the same
+  for every beam position; the remainder is the step-size convergence of the face
+  cap. The rest stands: the substep cap at the face, a non-matching face cuts as
+  before, the air region and exterior air are unchanged, and under a field the same
+  rule takes the first chord's cut. On a CT-like grid of noisy densities no face
+  matches at tolerance 0 and the old residual remains; a tolerance above 0 removes it
+  at the cost of charging a continued chord at a density up to that fraction off
+  (scan in docs/decisions.md, "Chords across matching voxels"). Fano at a density step
+  just inside and outside a tolerance of 0.05: gap over wall within 0.0011. `None` is
+  the rule off and bit-identical to the code before (dose, sigma and energy totals;
+  CUDA, CPU, reference backend); a negative tolerance is refused. On Warp the rule is
+  a kernel of its own, so a run with the rule off runs at 0.98 to 1.01 of the code
+  before. With the rule on, CUDA, against that code (interleaved, three
+  rounds): 2.18 (6 MeV electrons, 2.5 mm), 2.2 to 2.3 (15 MeV), 2.0 (6 MeV photons)
+  and 1.45 to 1.48 (200 MeV electrons) times the run time without a field, 2.25 to
+  2.46 in a 1.5 T field. On by default since 2026-12-21 for clinical electron runs
+  (`Changed`). Pinned in
+  `tests/unit/test_matching_voxels.py`, `tests/integration/test_matching_voxel_lattice.py`
+  (the lattice residual on both loops, Warp against the reference, and the rule's
+  identity without a matching neighbour) and
+  `tests/validation/test_fano_magnetic.py`.
+- **Region tallies: an exact sigma for a plan's region mean or integral, in either
+  sampling mode.** `run_dij(..., region_masks={name: mask})` (reference engine, Warp
+  `run_dij` and `run_dij_device`) keeps every column's per-batch dose summed over each
+  boolean region on the scoring grid (`DijResult.region_tallies`, a `RegionTally` of
+  `(n_beamlets, n_batches)` per region, in the Dij's units), and
+  `DijResult.region_dose(region, weights)` returns the plan's region mean (or sum) and
+  its sigma from the batch spread, the cross-column covariance of a correlated Dij
+  included. Batches draw disjoint streams, so they are independent realizations (pinned).
+  The tally is the untruncated dose; the stored matrix differs from it by the
+  truncation. Linear aggregates only, not DVH points. Without masks nothing extra runs
+  and no dose moves (CUDA default path 0.99 of before, interleaved); with one to five
+  regions a run costs 1 to 3 % more. Pinned in `tests/dij/test_dij_region_tally.py` and
+  `test_dij_region_tally_warp.py` (the sigma against the seed spread in both modes,
+  ref against Warp); demonstrated in `examples/dij_region_sigma_demo.py`; recorded in
+  docs/decisions.md ("Region tallies").
+- **The plan-uncertainty caveat of a correlated Dij now covers region aggregates
+  (documentation and a test; no dose moves).** The documented shortfall of the
+  `variance_csc() @ w**2` quadrature (1.02 / 1.07 / 1.4 in variance at 2 / 1 / 0.5 cm
+  beamlets) is per voxel. A mean dose, an integral dose or a DVH point from a correlated
+  Dij is far noisier, because every column replays the same histories and the shared
+  noise does not average out over voxels. 6 MeV in water, at equal total histories:
+  the target mean's variance was 6 / 24 / 100 times that from an independent Dij, the
+  body integral's 13 / 48 / 230 times. Propagated with independent voxels, the
+  quadrature under-reports the target mean's sigma 5 / 10 / 22 times. Four 6 MV fields
+  computed with one seed are coupled the same way. The correlation's benefit is in
+  comparisons between beamlets, whose variance falls to 0.05 to 0.1 of independent; a
+  plan difference after a weight change is not quieter. Recorded in docs/decisions.md
+  ("Correlated sampling and region aggregates") and AGENTS.md section 8, stated in the
+  `DijResult` and `variance_csc` docstrings and in `examples/dij_plan_sigma_demo.py`.
+  Pinned in `tests/dij/test_dij_correlated.py::TestRegionAggregateVariance`.
+- **Pre-declared retries for calibrated statistical tests, and a block Hotelling
+  oracle (tests only; no dose moves).** `tests/conftest.py` gains `calibrated_retry`,
+  `run_calibrated` and `RetryPlan`: a test whose per-run false-alarm rate was measured
+  gets a fixed number of attempts at seeds `SEED + 104729 k` declared in advance, fails
+  only if all fail, and reports every retry as a `StatisticalRetryWarning` (maintainer
+  decision 2026-12-09; rules in AGENTS.md 2.4, which sanctions it as the one way to buy
+  a lower false-alarm rate). And `hotelling_unequal_covariance` /
+  `assert_hotelling_consistent_batched`, a two-sample Hotelling T^2 on batch samples
+  with the Krishnamoorthy-Yu F law, for quantities that share histories. The Warp
+  against reference comparison of the bath's electron field now compares eight voxel
+  blocks with it over 64 independent batches a side and is no longer an xfail:
+  measured per-run false-alarm rate 1.13 % (420-seed scan and resampling), four
+  attempts (1.6e-8), per-run power 96 % for +2 % on the upstream layer, 71 % for +1 %
+  everywhere; +24 s in the fast tier (docs/decisions.md, "Calibrated retries, and the
+  bath compared by blocks").
+- **The air gap transported with full physics: `air_gap="transport"`.** With an
+  `AirGap`, photons, electrons and positrons are transported through the air box with
+  the voxels' physics, in a homogeneous medium that is never voxelized: a particle
+  leaving the grid is followed until it comes back or leaves the box, secondaries made
+  in the air are transported, and energy left in the air is booked as escaped. Both
+  engines; on Warp the model is compiled into photon and electron kernels of its own
+  (`wp.static`), and the default kernels' generated CUDA is unchanged apart from dead
+  compile-time constants. Named approximations (`pyradmc.transport.electron`): the air
+  is field-free, and a substep there is capped by `AirGap.max_substep` (default
+  `AIR_SUBSTEP_MAX_CM`, 5 cm) and the
+  region's surface instead of voxel faces. Pinned: a box on the grid equals no air gap
+  (bit for bit on the reference; to float32 rounding between the two Warp kernels);
+  books close; a water box around a small water grid gives the dose of water voxels
+  (batched chi-squared; at substep fraction 0.05 in the validation tier, where the
+  step-size effect between the two drops below 0.15 %); the lateral variance and mean
+  energy of a 15 MeV pencil after 50 cm of air are the Fermi-Eyges and CSDA values;
+  reference against Warp agrees on CPU and CUDA. New pure geometry in
+  `pyradmc.geometry.air_gap`: `air_region_distance`, `air_region_face_axis`,
+  `box_exit_distance`, `box_exit_axis`, `slab_entry_axis`, `AirGap.contains`.
+
+- **The air between nozzle and patient, without voxels: `AirGap` and
+  `PhysicsOptions(air_gap=...)`.** An `AirGap` (a box of air containing the grid, given to
+  either engine at construction) makes the space outside the grid air instead of vacuum.
+  The new `air_gap` process says how it is crossed. `"analytic"` moves a charged particle
+  that starts in the air to the grid surface in one sampled step: Fermi-Eyges offsets and
+  slopes per plane at the scattering power of the path's mid energy, and the CSDA energy
+  loss, with the loss booked as escaped. Its approximations are named in
+  `pyradmc.physics.air`: Gaussian scattering at one energy, no straggling, no secondaries
+  made in the air, photons crossing as vacuum, and one-way crossing. `"vacuum"` ignores the
+  air. `"auto"` resolves to `"vacuum"` without an air gap, and to `"analytic"` with one
+  for both `run` and `run_dij`; a transported crossing (option A) will take `run`'s `"auto"`.
+  Pinned: the crossing's Fermi-Eyges moments and CSDA energy against the source; an air
+  gap pinned to `"vacuum"` is bit-identical to none on the reference engine, Warp CPU and
+  CUDA; books close; a one-spot Dij equals the run with the crossing; reference against
+  Warp agrees by the batched chi-squared. **No result without an `AirGap` moves.** The
+  physics summary of every run now names `air_gap=vacuum`.
+
+- **Electron beams in the influence matrix, and electron spot sources.** Both engines'
+  `run_dij` used to start every beamlet primary as a photon. They now transport the
+  kind each primary carries. `BeamletSource.particle_kinds` declares the kinds (`None`,
+  the default, means photons), and `"auto"` physics and the energy ceiling are resolved
+  from it as in `run`. On Warp, pre-sampled electrons and positrons seed the electron
+  queue, a source positron's rest mass is booked, and a `warp_beamlet_sampler` (whose
+  signature has no kind) is refused for a source that declares anything but photons.
+  New sources in `pyradmc.geometry.electron_spot`: `GaussianElectronSpotBeamletSource`
+  (Gaussian position, parallel) and `EmittanceElectronSpotBeamletSource` (BiGaussian
+  width, divergence and correlation per axis), each with an open-field single-spot
+  sibling. Pinned: a one-spot electron Dij column equals the open-field run bit for bit
+  on the reference engine, Warp CPU and Warp CUDA, and reference against Warp agrees
+  per column by the batched chi-squared. **Photon Dij results are unchanged**: an
+  undeclared source makes exactly the photon-queue call it always made. Electron beams
+  are not certified yet (AGENTS.md section 8).
 
 - **Stochastic Dij truncation: `run_dij(..., truncation_mode="stochastic")`.** An opt-in
   second treatment of the entries below `truncation * column_max`, on the reference
@@ -257,7 +419,352 @@ without a field, so results are not byte-identical to the previous release.
   between calls (see Changed), on every device; host-side table caches are kept.
   Results are unaffected.
 
+- **A compiled table that does not reach a run is widened at launch.** When a run's
+  energy ceiling lies above a tabulated source's top, `run`, `run_dij` and
+  `run_dij_device` on both engines run on the same table compiled wider instead of
+  refusing. So a 30 MeV table serves a 50 or 250 MeV electron beam. Compiled files now
+  carry their build recipe: strategy, cuts, node rule, `e_max`, materials, the EPICS
+  files' SHA-256, dtype, format version and compiling build. The optional manifest key
+  leaves the format at version 2. The new top is the ceiling rounded up to 100, 300 or
+  1000 MeV, and nothing is widened above 1 GeV. The widened table is compiled once into
+  `~/.cache/pyradmc/tables` (`PYRADMC_TABLE_CACHE_DIR`), keyed by the digest of its
+  full recipe, written atomically and never rewritten. Before it is used, it is checked
+  to repeat the original's nodes and values bit for bit. A run never downloads. Missing
+  or corrupt libraries raise `TableExtensionError` with the fetch command, and a cache
+  hit needs no library. The user's source is not modified, and the widening is recorded
+  in the new `RunProvenance.cross_section_extension` and logged at INFO. A table
+  without a recipe (compiled before this release) is not widened: its energy-domain
+  error now names the `--e-max` to recompile with. **No result the table covers moves.**
+- **`python -m pyradmc.data.tabulated.build --fetch-only`** downloads and verifies the
+  EPICS libraries without compiling; it is the command a launch names when it must widen
+  a table and the libraries are absent. `PYRADMC_EPDL_PATH` and `PYRADMC_EEDL_PATH`,
+  which the validation tier already read, now also tell the build tool and a launch
+  where the library files are.
+- **Fano cavity gates at VHEE energies** (`tests/validation/test_fano_vhee.py`, CUDA).
+  50 and 200 MeV electrons, 2 cm gaps at a tenth of water density and at air density,
+  phantoms one CSDA range thick, field-free, `"auto"` physics, gated on the mean of
+  five seeds. Photon-free gates (PCUT at the source energy: radiative loss deposited
+  along the track, a per-mass process, so Fano holds exactly) at the shipped substep
+  fraction and at 0.02, and a full-physics gate against a full-density control. They
+  measure the hinge's step-size residual at an interface at -0.8 to -1.5 %, converging
+  toward zero with the fraction; no engine change. A 4 s smoke in the fast tier.
+
 ### Fixed
+
+- **The spin factor's scattering tables no longer depend on the SciPy version (2026-12-25).**
+  They used `scipy.special.itj0y0`, which returns values of order 1e10 in SciPy 1.13 to 1.16
+  above an argument of 20. That is every installation on Python 3.10, and newer ones with an
+  older SciPy: electron scattering tables on the EPICS set came out wrong, at clinical and VHEE
+  energies, announced only by an overflow warning. The integral is now computed in pyRadMC, within 3e-14. With SciPy 1.17 or
+  later the tables change by less than 1e-12. Cached spin grids are rebuilt once (82 s for
+  water), so that none built with an affected SciPy is reused.
+- **Warp transported a host-sampled primary with an unset kind as a photon whatever
+  `primary_kind` said (Warp only; moves Warp electron runs of the affected sources;
+  photon runs, Dijs and the reference unchanged).** A primary whose `Primary.kind` is
+  `None` takes the engine's `primary_kind` in a forward run (`Source.particle_kinds`),
+  and the reference does so per primary. Warp did only for the exact in-kernel
+  `PencilBeamSource` and `ParallelBeamSource`: every host-sampled source wrote an
+  unset kind into the upload column as IAEA code 1, so under `primary_kind="electron"`
+  it was transported as a photon, and its physics, energy ceiling and matching-voxel
+  `"auto"` were resolved from photons. Affected: subclasses of the two mono beams,
+  user `Source`s on the default `sample_batch`, a `CompositeSource` with such a
+  component, the collimation and transmission-mask wrappers around them, and the
+  spectral, Gaussian-spot, primary-fluence and segmented-plan sources (whose `emit`
+  leaves the kind unset, so the reference makes them electrons in an electron run;
+  the exact spectral, masked-spectral and segmented-plan types were generated
+  in-kernel as photons). A 6 MeV electron pencil through a do-nothing
+  `PencilBeamSource` subclass (Warp CPU, 4000 histories) read mean dose depth 3.48 cm
+  and dose sum 133 against the reference's 1.32 cm and 1461; it now reads 1.31 cm and
+  1463, as the exact `PencilBeamSource` does. The upload column now carries **code 0
+  for an unset kind** ("the engine decides"): a forward run turns it into its
+  `primary_kind`, a Dij and the head pre-solves, which have no `primary_kind`, into a
+  photon (`pyradmc.geometry.source.resolve_unset_kinds`). Explicit kinds keep 1/2/3,
+  so a user sampler that writes 1 still gets a photon; every built-in sampler writes
+  0 where its `emit` leaves the kind unset. `primary_kind` is validated on every Warp
+  route, and the photon-only spectral and segmented generators serve photon runs
+  only (an electron run of those exact types is host-sampled, and so is one of a user
+  source with a `warp_sampler` that does not declare its `particle_kinds`). Phase spaces, the
+  electron spot sources and other sources that set the kind are unchanged. Photon
+  runs on the host route and Dijs are bit-identical on Warp CPU and CUDA, dose,
+  sigma and energy books (docs/decisions.md, "An unset primary kind on Warp").
+
+- **The tabulated set's multiple-scattering shape carries EEDL's spin factor (moves
+  every electron dose on the tabulated set; both backends; analytic set
+  bit-identical).** EEDL's elastic distribution is screened Rutherford times the
+  McKinley-Feshbach factor, which removes large angles only; the Goudsmit-Saunderson
+  tables kept the spin-free shape and were scaled to EEDL's lower moment, which
+  narrowed the core too. The tables are now built with the factor
+  (`CrossSectionSource.elastic_spin_factor`, one law per material composition), the
+  scattering power unchanged. Thin-foil theta_1/e (Ross et al. 2008) widened by 2.4
+  to 2.8 % and now sits within 0.4 % of the analytic set's (Be 13 MeV -6.1 to -3.5 %
+  of the measurement, C 20 MeV -8.4 to -6.2 %). Pencil beams against TOPAS (R50
+  shift): 6 MeV +0.17 to +0.04 mm and 15 MeV +0.76 to +0.53 mm on a big voxel, 6 MeV
+  -0.08 to -0.17 mm and 15 MeV +0.39 to +0.37 mm on 2.5 mm voxels; the last 5 mm
+  beyond R50 at 6 MeV went from 1.025 to 1.000 of TOPAS on the big voxel and from
+  0.981 to 0.956 on 2.5 mm voxels (the open voxel-lattice residual). A first
+  tabulated run builds and caches one GS grid per distinct material present
+  (20 MeV window, 16 workers: 82 s for water against 37 s spin-free; 22 MB per
+  law). Warm CUDA wall time is unchanged on one material and 2.7 % longer on
+  water/bone/lung slabs. Recorded in docs/decisions.md ("Spin factor in the
+  tabulated GS shape"); stated approximation in AGENTS.md section 8.
+
+- **A thin-target photon is emitted in proportion to the path its substep walks
+  (moves every thin-target electron dose; both backends).** The emission probability
+  is linear in the path, but it was decided for the planned substep. When a voxel face
+  cut the hinge's second chord, the substep emitted for path it never walked. When a
+  field cut the first chord, the substep emitted nothing. A zero-width 200 MeV pencil
+  on a voxel edge emitted 1.35 times the photons of its walked path in the first
+  centimetre. Whole tracks under default physics: an edge pencil emitted 8 % too many
+  photons at 15 MeV on 1 cm voxels and at 6 MeV on 2.5 mm, and a centre pencil 1.5 and
+  3 %. Its bremsstrahlung tail read 1.14 (15 MeV) and 1.19 (6 MeV) of a lattice-free
+  run. Both loops now compare the substep's one emission uniform against the
+  probability times walked over planned path (`walked_emission_probability`). The
+  second chord's face is probed before the decision, and the field's cut first chord
+  decides on its own path. Uncut substeps decide exactly as before. After the fix the 15 MeV tail on the
+  edge reads 1.006(38). The edge falloff at 5.5 to 7.5 cm moves from 0.922 to 0.944
+  of the lattice-free run; on a centre pencil it moves under 0.5 %. Under a field the
+  scheme is exact to second order in the per-substep emission probability, the order
+  of the existing one-photon-per-substep approximation. CUDA default path: 1.5 to
+  5 % slower for thin-target electrons and photon beams, unchanged under
+  Bethe-Heitler. Not fixed: the hinge
+  deflection is still set for the planned substep, and the falloff on mm voxels at the
+  default step fraction still reads low, on a voxel centre too (0.92 to 0.93 at 6 MeV
+  and 2.5 mm; AGENTS.md section 8). Pinned in
+  `tests/integration/test_thin_target_emission.py` (Wald's identity on the reference
+  loop; Warp against the reference on escaped energy). Recorded in docs/decisions.md
+  ("Thin-target emission over the walked path").
+- **A discrete electron or positron event is no longer lost when the hinge's
+  second chord meets a voxel face (moves every electron dose; changes the random
+  stream on both backends).** An interaction-limited substep is cut at a face when its
+  second chord meets one, and the pending event was then dropped and a fresh flight
+  drawn. The cut depends on the flight through the hinge position, so the events per
+  walked length fell below the cross-section for a particle moving along a face.
+  A zero-width pencil on a voxel edge under 1 cm voxels had 0.89 to 0.90 of the
+  expected Moller events over its first 3 cm at 15 to 200 MeV. Above 50 MeV the
+  Bethe-Heitler photons were short by the same amount. The energy deposited in the
+  first centimetre was 0.961 of the same pencil on a voxel centre at both 15 and
+  200 MeV. The number of mean free paths left is now carried across substeps
+  (`sample_mean_free_paths`): drawn once per event and spent by the cross-section
+  times the walked length on every substep, cut or not, field, air gap and exterior air
+  included. This is the same scheme in the reference loop and the Warp kernel, and it
+  covers Moller, Bhabha, Bethe-Heitler and in-flight annihilation. Expected over
+  observed events are now 0.993 to 1.009 on the edge (Wald's identity, 1 sigma 0.8 %).
+  At 200 MeV the edge/centre ratio per centimetre is within 0.2 % over 10 cm
+  (Warp CUDA, 200k histories). For a particle that does not travel along a face the
+  scheme was already unbiased within 1 %, so dose there moves by a realization. The
+  CUDA default path costs the same, 0.996 to 1.003 of before. Not fixed: at 15 MeV the
+  edge pencil now reads 0.93 / 0.92 of the centre in the falloff at 7 / 8 cm. The hinge
+  deflection and the thin-target emission are both set for a chord that a face then
+  cuts. Recorded in docs/decisions.md ("Discrete events across a cut substep").
+- **Sub-voxel deposit pieces are laid at the requested spacing from the step start,
+  as documented (moves dose within a voxel when `deposit_resolution_cm` is set).**
+  A half-step was split into `ceil(length / resolution)` *equal* pieces, shorter
+  than the resolution and anchored at both ends. Half-steps start and end on voxel
+  faces, so against bins aligned with the faces the pieces sat at a fixed phase and
+  the midpoint rule left a standing ripple at the voxel period: the bins touching a
+  face low, mid-voxel bins high. On a 200 MeV pencil under 1 cm voxels, scored in
+  1 mm bins at the suggested 0.05 cm, the face bins read 0.968 and the profile
+  4.6 % peak-to-trough against a 0.01 cm filing of the same histories. Pieces now run at
+  exactly the resolution from the start and the last takes the remainder
+  (`substep_piece_bounds`, shared by the reference loop and the Warp kernel), so a
+  piece from a face never straddles a bin the resolution divides: 0.11 % at 200 MeV.
+  What stays is the part an inclined step adds, which falls with the resolution:
+  over 0.025 cm bins under 0.25 cm voxels, at the suggested 0.0125 cm, 6 / 15 MeV
+  go from 2.4 / 3.9 % to 1.6 / 1.4 %, and at 0.005 cm to 0.6 / 0.5 % (paired against
+  0.0025 cm). Energy is still only moved within a voxel (voxel totals, the books
+  and the random stream are unchanged), and the default `None` path, one midpoint
+  deposit, is byte-identical. Recorded in docs/decisions.md ("Voxel-lattice
+  artefacts under coarse transport voxels").
+- **Clinical electron ranges on the EPICS tables: the scattering power between EEDL's
+  angular nodes.** EEDL tabulates the elastic angular shape at 0.256 MeV and next at
+  10 MeV. Interpolating <1-mu> log-log across that gap made the tabulated water
+  scattering power 1.10-1.27x the analytic value at 1-6 MeV, while EEDL itself is
+  0.94-0.95x at both nodes. Between nodes the moment now follows screened Rutherford
+  scaled to EEDL at the nodes (stated approximation). Water now reads 0.94-0.96 of the
+  analytic value from 0.1 to 200 MeV; VHEE values move by -0.4 to -0.7 %, 15 MeV by
+  -2.4 %. Broad-beam R50 against EGS4 went from 0.947 / 0.955 to 1.020 / 1.013 at
+  3 / 5 MeV (1.018 / 1.022 at 8 / 10 MeV). A 6 MeV pencil's R50 against TOPAS went from
+  -1.2 to +0.2 mm, and its first-centimetre dose from 1.050 to 1.003; at 15 MeV from
+  -0.2 to +0.8 mm. **Every electron dose on the EPICS tables moves**, photon-beam
+  dose through its secondary electrons by less. Table format version 4: compiled
+  version-3 files are rejected; recompile. The R50 gate against EGS4 now also runs
+  on the compiled tables (`test_epics_electron_r50_matches_egs4_broad_beam`).
+  Recorded in docs/decisions.md ("EEDL's angular gap in the tabulated scattering
+  power").
+- **VHEE beam width on the EPICS tables: EEDL's forward elastic tail (2026-12-15).**
+  EEDL's large-angle elastic data stop at 1 - mu = 1e-6, and the forward part beyond
+  was dropped: 24 % of water's transport moment at 100 MeV and 29 % at 200 MeV. VHEE
+  pencil beams were about 13-15 % too narrow against TOPAS (r50 0.84-0.90). The tail is
+  now added from EEDL's small-angle cross section with a screened-Rutherford shape.
+  Water's tabulated scattering power went from 0.87 / 0.74 / 0.70 to 0.96 of the
+  analytic value at 20 / 100 / 200 MeV, which moves every electron dose above about
+  10 MeV on the EPICS tables. Table format version 3. Recorded in docs/decisions.md
+  ("Forward elastic tail in the tabulated scattering power").
+
+- **Magnetic build-up validation uses a calibrated depth bracket.** The old
+  central-1-cm peak estimator's spread exceeded its physical 2 mm limit.
+  Local derivatives at the unchanged 10/14 mm bounds, measured in the central
+  6 cm of the broad water field, retain 40 million histories per field and
+  attempt with independent batch covariance. Two predeclared attempts use
+  the existing calibrated-retry mechanism. The estimated effective false-alarm
+  rate is 0.64% for the calibration waveforms, not uniformly throughout the
+  allowed interval; power is high for nominal 4-5 mm shifts and weaker near the bounds.
+  Both A+B and baseline pass both exterior-air paths without retries.
+  No production physics or tolerance changes. Separate build-up fields add
+  validation work; see docs/decisions.md, "Magnetic build-up gate calibration,
+  2026-12-11".
+
+- **Clinical GS composition and widest-bin tails.** The default construction
+  adopts the measured A+B variant: planar construction for composition nodes
+  with Lambda < 300 and theta2 <= 0.03, plus a mean-preserving truncated-Rutherford
+  widest-bin law for remaining legacy nodes with a positive tail edge. Original
+  VHEE planar nodes and remaining legacy body-bin means are unchanged. At the
+  default step fraction, measured electron PDD changes reach 0.413% of D_max
+  in water and -0.407% in the bone/lung slab; the 6 MV photon change reaches
+  0.050%. At fraction 0.02 the water electron change reaches 0.796%.
+  Angular step invariance improves, but dose step dependence does not improve
+  uniformly: the step fraction stays 0.20. No cutoff or tolerance changes.
+  The row format, sampling arithmetic and Warp Tables layout are unchanged.
+  GS cache version 3 rebuilds tables instead of reusing version 2. Electron
+  beams remain uncertified; see docs/decisions.md, "Clinical-screening GS
+  integration, 2026-12-10".
+
+- **A Warp run can no longer hang on a periodic random stream; every Warp result moves
+  by a realization.** The Warp RNG shim drew with `wp.randf`, which stores its permuted
+  output as the next state: a stream was the orbit of its seed under a fixed
+  permutation of the 2^32 states, and some orbits are short (cycles of 4, 8, 10, 13, 19,
+  21, 32, 73, 148 and 206 states up to length 256). A particle seeded on one drew the
+  same few uniforms for ever. The 200 MeV full-physics Fano control at seed 1000003
+  seeded history 15951234's primary onto the 8-cycle, and its Moller rejection loop
+  never accepted: the "VHEE GS hang" (7.5 h at 99 % GPU), on Warp CPU too, and unrelated
+  to GS. The shim now draws PCG32: the slot keeps the LCG state (one cycle through all
+  2^32 states) and each draw is the top 24 bits of its output permutation, the same
+  arithmetic as before. The first draw from a seed is unchanged; every later one
+  differs, so **all Warp CPU and CUDA doses change bit-wise** while staying
+  statistically the same: deposited energy after minus before, sixteen seeds per
+  version on CUDA, -0.0001 +- 0.0167 % (6 MV, water), +0.0034 +- 0.0156 % (6 MV,
+  water / bone / lung), -0.0012 +- 0.0015 % (12 MeV electrons, water), -0.0015 +-
+  0.0014 % (12 MeV, slab), +0.0015 +- 0.0203 % (200 MeV, water); voxel chi-squared
+  consistent. The reference backend is unchanged. The reproducer finishes in 30 s with
+  a gap-over-walls ratio of 0.99911. Pinned in `tests/unit/test_warp_rng.py`
+  (docs/decisions.md, "A Warp stream of period eight").
+
+- **Warp deposits the entrance of an electron beam, and its path through air, in full.**
+  The flattened inverse-range tables (electron and positron) share one range grid, and
+  above each material's own top range their nodes held `e_max`; a primary at the table
+  top, where every primary of a monoenergetic beam starts, then lost only a fraction of
+  its restricted collision loss until its range left that 0.67 % bin. Warp's entrance
+  dose read 0.44 and 0.73 of the reference in the first two 2.5 mm water layers at
+  200 MeV (a primary-only lower bound it fell to 0.47 of), 0.85 of the first 0.5 mm at
+  15 MeV, and a 15 MeV beam lost 0.56 of its restricted loss over its first 45 cm of air.
+  Those nodes now continue the row's last chord (`pyradmc.data.tables`), so the lookup
+  in that bin is the chord between two exact host values. The reference engine never
+  read these tables and is unchanged. **What moves (Warp only; measured on CPU, and the
+  host-built tables are what CUDA uploads too):** electron beams, in the first mass path
+  of each primary: 2.1 % more of the primary's loss in the first 2.5 mm of water at
+  6 MeV, +0.09 to +0.18 % in the first 1 cm voxel layer at 12 MeV, the 200 MeV entrance
+  up by a factor 2.3; electron
+  Dij columns by up to 0.3 % of their maximum; with an `AirGap` under
+  `air_gap="transport"` (15 MeV, 100 cm of air) 0.32 % less energy reaches the water
+  and the distal fall-off moves upstream by up to 0.7 % of the maximum; air voxels in
+  a grid likewise. **What does not:** photon runs (6 MV, `run` and `run_dij`), the
+  analytic air gap after 100 cm of air, 12 MeV positrons under `"bhabha-in-flight"`,
+  and every lookup outside a material's top range bin are bit-identical. No `Tables`
+  field or kernel changed. docs/decisions.md, "Entrance layers of an electron beam on
+  Warp, 2026-12-07"; the strict xfail `test_entrance_layers_agree_at_200_mev` is now a
+  passing test.
+
+- **Goudsmit-Saunderson multiple scattering is step-consistent at VHEE energies.** Both
+  table builds were wrong below a screening parameter of 2.46e-8 (above about 27 MeV in
+  water): the Legendre series cut at 1024 orders was still significant, and its spurious
+  tail, normalized to the exact first moment, collapsed the core (200 MeV, `Lambda` 520:
+  median scaled deflection 0.0005 against 0.275); below `Lambda` 300 the
+  self-convolution lost the single-scattering tail and widened the core (0.340 against
+  0.210). Composed over 3 cm of water at 200 MeV, 0.125 cm steps gave 9 % of the
+  single-scattering lateral variance. Those nodes are now built in the planar
+  (small-angle) form of the exact screened-Rutherford Goudsmit-Saunderson law, and their
+  widest bin is sampled from a truncated Rutherford law instead of one atom (grid rows
+  carry its parameter; named approximations in `pyradmc.data.goudsmit_saunderson`).
+  Steps from 3 cm down to 0.01 cm now give the single-scattering windowed variance
+  within about 1 %. **What moves:** every electron dose with electrons above about 25 to
+  33 MeV in tissue, i.e. VHEE beams; at the shipped substep fraction, with 2.5 mm voxels
+  and 3 x 3 cm spot fields at 100 and 200 MeV (seed-paired, 8 x 1e7 histories), the beam
+  core gains dose that the old spurious tail carried away laterally: +0.55 to +0.9 % of
+  the maximum in lung, bone and at their interfaces in the slab and the mid-thorax
+  field, up to +1.1 to +3.0 % of the maximum on the central axis at depth, and +0.3 to
+  +0.7 % at 100 MeV, under 0.1 % at 200 MeV, in the thorax lung field; total deposited
+  energy is unchanged within 0.1 %. **In the initial VHEE-only change**, clinical
+  nodes and 12 MeV electron / 6 MV photon doses remained byte-identical on each
+  target. The later clinical construction change above supersedes that guarantee.
+  The VHEE-only change introduced cache version 2; adoption of the clinical fix
+  now uses version 3. Superseded
+  files are left on disk unread. The validation check of a 100 MeV pencil through 100 cm
+  of air no longer holds GS to Fermi-Eyges, which an exact angular law does not follow
+  (single scattering itself gives 0.78 to 0.83 of it there): under GS it compares the
+  lateral second moment inside two Fermi-Eyges sigmas with explicit single scattering
+  run in the test, and the Gaussian hinge keeps the Fermi-Eyges check. docs/decisions.md,
+  "Goudsmit-Saunderson tables at VHEE screening, 2026-12-07".
+
+- **`run_dij_device` no longer runs out of device memory part-way through a large
+  matrix.** The automatic beamlet group size budgets the dense group maps and the
+  queues, not the output, and the device route keeps every group's compacted block on
+  the device and then concatenated all three arrays at once: twice the matrix beside the
+  resident state. A 400-spot 200 MeV untruncated matrix of 6.0 GB peaked at 15.9 GB with
+  group 50 (RTX A6000), and past roughly 19 / 8 / 2 GB of matrix on a 48 / 24 / 8 GB
+  card the call failed with an opaque out-of-memory error after spending the transport.
+  Now the concatenation builds one array at a time and frees each block's array once
+  copied (the matrix plus a third), so that case peaks at 12.4 GB, the transport loop's
+  own peak. And the device route books its output after every group against the memory
+  free once the transport state is allocated, projecting the matrix from the entries per
+  column so far. An auto-sized group shrinks for the groups still to come when the dense
+  maps no longer fit beside the projection; a matrix that cannot fit raises a
+  `MemoryError` before the next group's transport, naming the projected size and the
+  memory and pointing to `run_dij`, a coarser `scoring_grid` or fewer beamlets per call
+  (an explicit `beamlet_group_size` is kept, and the message names one that fits).
+  `run_dij` is unchanged. **No dose moves**: grouping is bit-inert, and the shrunk run
+  is pinned bit-identical to other groupings and chunkings, hard and stochastic, on CPU
+  and CUDA; the 6.0 GB matrix hashes identically before and after.
+
+- **A Warp Dij group's dense maps can no longer outgrow their int32 index.** Every
+  kernel that touches a beamlet group's dense maps (the deposit offset, the fold, the
+  finalize, the column maximum, the truncation sweeps and the compaction cursors)
+  indexes `group * n_voxels` entries in int32, and nothing capped that product: past
+  2^31 - 1 the index wraps. A VHEE planning grid reaches it (a 2 mm grid of 30 x 30 x
+  40 cm has 4.5e6 voxels, so 478 columns pass it; about 51 GB of dense maps, which the
+  auto group size takes on a card with more than about 105 GB free, and an explicit
+  `beamlet_group_size` on any device with the memory). `run_dij` and `run_dij_device`
+  now cap the group so `group * n_voxels` fits, and refuse a scoring grid of more than
+  2^31 - 1 voxels. **No dose moves**: grouping is bit-inert (test-pinned, hard and
+  stochastic, host and device result), and no group under the limit changes.
+
+- **The Warp default path no longer runs 1.5 to 2 % slower on CUDA than before the air
+  gap.** The air-gap model's code had been added to the `Tables` struct every transport
+  kernel takes by value; unread, it still cost the electron kernel 1.5 to 2 % (three
+  processes per version, interleaved, identical tables; RTX A6000). It now travels
+  beside the struct on the host, and the struct's layout is pinned. **No dose moves**:
+  outputs are byte-identical on CPU and CUDA.
+
+- **VHEE runs no longer overflow the Warp engine's particle queues on default
+  settings.** The queues held a fixed `queue_factor=16` particles per chunk history; a
+  200 MeV electron beam queues about 31 at its peak (every primary's delta rays plus
+  the electrons of its bremsstrahlung photons, at once), so a default run raised
+  `particle queue overflow`. `WarpEngine(queue_factor=None)`, the new default, sizes
+  them per run from the energy ceiling and ECUT: 25 % over the peak measured on
+  contained showers, never below 16, and never for fewer than 256 histories (16 up to
+  about 60 MeV, 25 at 100, 39 at 200, 44 at 250 MeV; ECUT below the default scales it
+  up). The auto chunk size is computed with that factor, so a VHEE run may get a
+  smaller chunk within the same memory budget; on a 48 GB card it stays at the SM-bound
+  size and the queues grow from 2.2 to 5.3 GB at 200 MeV. An explicit integer is used as
+  given. **No dose moves**: the capacity is bit-inert (pinned at 6 and 200 MeV against
+  explicit factors), and photon beams and clinical electron beams keep the factor and
+  chunk size they had. Measurements in `docs/decisions.md`.
+
+- **The analytic air crossing's spot was sqrt(2) too wide.** `sample_fermi_eyges_plane`
+  gave each projected plane the whole polar mean square `T L` of the scattering power;
+  each plane takes half, `<theta_x^2> = T L / 2`, `<x^2> = T L^3 / 6` (the Fermi-Eyges
+  projected moments). A 15 MeV pencil after 100 cm of air: 3.92 cm rms per plane
+  before, 2.87 cm now. Only runs with an `AirGap` under `air_gap="analytic"` move; that
+  model is unreleased.
 
 - **Water's 20 MeV radiative stopping anchor is ESTAR's 0.4086 MeV cm²/g, not 0.4008.**
   A transcription error, made in the registry and copied into three test reference tables,
@@ -349,6 +856,155 @@ without a field, so results are not byte-identical to the previous release.
 
 ### Changed
 
+- **Bremsstrahlung photons leave at the angle of Koch-Motz formula 2BS (2026-12-24); every
+  default electron dose moves slightly in its bremsstrahlung tail, on both backends.**
+  `bremsstrahlung="bethe-heitler"` used a simpler law that did not depend on the photon
+  energy and was too narrow. In 10 x 10 cm fields in water, 6 and 15 MV photon doses do not
+  change within 0.05 %, and 6 and 15 MeV electron doses not up to the practical range; the
+  tail beyond it moves by up to 2 % of itself, below 0.1 % of the maximum. At 100 to
+  200 MeV the dose within 5 mm of a pencil's axis falls by 2 to 3 % at the end of the range,
+  where it had been 2 to 4 % above TOPAS. No measurable run time. The random stream of
+  every run that radiates changes (docs/decisions.md, "The 2BS photon angle").
+
+- **`run_dij` on Warp holds its matrix once in host memory and hands it over faster.** The
+  finished matrix was copied three times on its way out. A 400-spot VHEE field takes 16 to
+  18 % less time and peaks at the matrix plus about 1.3 GB instead of at more than twice the
+  matrix. Bit-identical output; `run_dij_device` is unchanged.
+
+- **Pairs and positrons use the detailed models at every energy (maintainer decision
+  2026-12-23); photon doses at or below 30 MeV move, on both backends.** `physics="auto"`
+  took `uniform-split` and `moller-at-rest` there and now takes `pair="bethe-heitler"` and
+  `positron="bhabha-in-flight"`, as it already did above. For a 10 x 10 cm field in water
+  the largest change is +0.14 % of the maximum dose at 6 MV, +0.31 % at 10 MV and +0.39 %
+  at 18 MV, in the first centimetre; at 10 cm depth the dose falls by 0.01 to 0.21 %.
+  Against TOPAS the 18 MeV build-up goes from 1.6 % low to 0.5 % low. On CUDA photon runs
+  take 4 % (6 MV) to 6 % (15 MV) longer, electron runs and runs in a field no longer. A
+  source that emits positrons itself now needs cross-section data 0.77 MeV above its
+  maximum energy by default. `PhysicsOptions(pair="uniform-split",
+  positron="moller-at-rest")` restores the previous result, a reasonable choice for photon
+  beams below about 10 MV (docs/getting-started.md; docs/decisions.md, "The detailed pair
+  and positron models at every energy").
+
+- **Bremsstrahlung photons follow the screened Bethe-Heitler spectrum at every energy
+  (maintainer decision 2026-12-22); every default electron and photon dose at or below
+  30 MeV moves, on both backends.** `physics="auto"` took the 1/k `thin-target` spectrum
+  there and now takes `bethe-heitler`, as it already did above. The radiated energy is the
+  same. In water, R50 of an electron beam moves shallower by about 0.1 mm at 6 MeV, 0.65 mm
+  at 15 MeV and 1.0 mm at 20 MeV; an 18 MeV photon depth dose changes by up to 0.6 % of its
+  maximum. Against TOPAS the 15 MeV R50 difference falls from +0.57 to -0.08 mm. GPU run
+  time changes by -4 to +3 %; the first run at each beam energy in a process adds 4 to 5 s
+  of table setup. `PhysicsOptions(bremsstrahlung="thin-target")` restores the
+  previous result (docs/decisions.md, "Bethe-Heitler bremsstrahlung at every energy").
+
+- **The matching-voxel rule is on by default for clinical electron runs (maintainer
+  decision 2026-12-21); their default doses move.** `matching_voxel_tolerance` now
+  defaults to `"auto"` on `run`, `run_dij` and `run_dij_device` of both engines. It
+  resolves to 0.05 (`AUTO_MATCHING_VOXEL_TOLERANCE`) when every primary is an electron
+  or a positron, the source's maximum energy is at or below 30 MeV
+  (`HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`) and there is no nonzero magnetic field, and to
+  `None` (off) otherwise: photon runs, photon-and-electron mixtures, VHEE and runs in a
+  field are bit-identical to before. For the clinical electron runs the range moves
+  longer by about 0.1 to 0.45 mm on coarse voxel grids (water, measured: R50 0.13 to
+  0.20 mm short for a broad field and 0.21 to 0.45 mm for a pencil on a voxel corner
+  with the rule off, within 0.043 mm with it on), and on a head-and-neck CT at 6 MeV
+  the high-dose rms dose error falls from 0.81 % to 0.38 %. Those runs take about 2.2
+  times as long on CUDA (2.18 to 2.29 measured, RTX A6000). The provenance records the
+  resolved tolerance, never `"auto"`, and the reason
+  (`RunProvenance.matching_voxel_reason`, also in `summary()`). For the previous
+  behaviour pass `matching_voxel_tolerance=None`; an explicit tolerance works as
+  before; any string but `"auto"` is refused. The resolution is
+  `pyradmc.transport.electron.resolve_matching_voxel_tolerance`, called the same way
+  by both engines (docs/decisions.md, "The matching-voxel rule on by default for
+  clinical electrons").
+
+- **Warp field-free runs are faster on CUDA; no dose moves.** The magnetic-field code
+  is compiled only into the kernel for a field that is nonzero somewhere. Without a
+  field (or with an all-zero one) runs take 0.60 of the time for 6 and 15 MeV electrons,
+  0.69 for 6 MeV photons and 0.91 for 200 MeV electrons (RTX A6000, 2.5 mm water);
+  runs in a field are unchanged (0.99 to 1.00). Dose is bit-identical on CUDA and CPU.
+
+- **Warp runs with `positron="bhabha-in-flight"` are faster on CUDA; no dose moves beyond
+  rounding.** Positrons now run in a kernel of their own, at the same time as the
+  electrons, which no longer carry the positron code. The model is the default above
+  30 MeV: 150 MeV electrons take 0.66 of the time (RTX A6000, 3 mm thorax CT). Chosen
+  below 30 MeV together with `pair="bethe-heitler"`, it costs 4 % at 6 MV and 6 % at
+  15 MV over the default models, instead of 36 and 52 %. Runs without the model are
+  unchanged (1.00 to 1.01). The histories are the same; on CUDA the last bits of a
+  deposit can differ, because the compiler fuses operations differently in each kernel
+  (2 parts in 10^6 of the deposited energy in the one case of eight that moved).
+
+- **Warp keeps its device tables bounded per kind.** The small tables of the physics models
+  counted against the same bound as the 12 MB scattering grid and could push it out, so a
+  new cutoff uploaded it again. No dose changes.
+
+- **The correlated-Dij warning of `variance_csc` names region aggregates.** It now says
+  the quadrature under-reports by up to about 1.5x in variance per voxel and by one to
+  two orders of magnitude for a mean dose, an integral or a DVH point, and points to
+  `region_masks` / `DijResult.region_dose`. Still a `UserWarning` containing
+  "statistically dependent".
+
+- **Photon beamlets are truncated at 1e-4 by default, as charged ones are (maintainer
+  decision 2026-12-10).** `DIJ_TRUNCATION_RELATIVE` goes from 1e-3 to 1e-4; every photon
+  Dij computed with `truncation=None` on either engine, `run_dij` and `run_dij_device`,
+  keeps more of its tail and moves. Measured on a TG-119 plan (6 MV, nine fields, 5 mm
+  bixels, 3 mm voxels) at 1e5 to 5e5 histories per beamlet: at 1e-3 the hard cut removed
+  3 to 8 % of the target dose (a plateau near 9 % above 1e6), and a plan optimized on it
+  delivered 5 to 6 % more to the target and 5 to 6.5 % of the prescription more to the
+  core than it showed. At 1e-4 the target and core move by at most 0.24 % (0.5 % at the
+  plateau), and by at most 0.05 % in a 7-field lung plan; the 1-10 % dose band still
+  reads 0.6 to 7 % low. **Cost: about 9 times the entries** of the 1e-3 matrix at 4e5
+  histories per beamlet (6.8 GB against 0.7 GB for the nine fields, 27 GB for a 36-beam
+  arc), 2.6 times at 1e5; plan memory for `run_dij` (about twice the matrix on the host)
+  and for `run_dij_device` accordingly. `DIJ_TRUNCATION_RELATIVE_CHARGED` stays, also
+  1e-4, and `resolve_truncation` is unchanged; pass `truncation=1e-3` to reproduce an
+  earlier photon Dij. The DVH effect is pinned in `tests/dij/test_dij_truncation_dvh.py`
+  (docs/decisions.md, "Photon Dij truncation on a clinical plan").
+- **Electron and positron beamlets are truncated at 1e-4 by default.** `run_dij` and
+  `run_dij_device` (both engines) take `truncation=None`, resolved from the source's
+  primary kinds: `DIJ_TRUNCATION_RELATIVE` (1e-3, unchanged) for photon beamlets,
+  the new `DIJ_TRUNCATION_RELATIVE_CHARGED` (1e-4) as soon as a primary is an electron
+  or a positron. Measured on 400-spot VHEE plans, the hard cut at 1e-3 under-dosed the
+  target by a fixed 1.1 to 2.1 % of the prescription at 100 to 250 MeV; at 1e-4 by
+  under 0.1 %, for 2.1 to 3.3 times the entries. An explicit `truncation` is used as
+  given, and the result records the value used. Photon Dij results do not change.
+- **Host-sampled sources run 1.3 to 2.9 times faster on the Warp engine at VHEE
+  energies.** A source without an in-kernel generator (the electron spot sources, a
+  phase space, a user `Source`) used to leave the device idle while the host sampled
+  the next chunk. The engine now samples the next chunk while the current one drains,
+  across batches; a `run_dij` packs a group's beamlet batches into chunks that span
+  beamlets instead of draining each one alone; and both routes cut a batch into even
+  chunks. The electron spot sources sample about 3 times faster (per-component
+  arithmetic, and blocks on up to eight threads for a large batch). Measured on an RTX
+  A6000: a 50 MeV spot run 2.3 to 2.6x, 200 MeV 1.4x, a nine-spot Dij 1.9 to 2.9x
+  (docs/decisions.md). **No dose moves**: every scored value is byte-identical on CPU
+  and CUDA, and a source sees the same `sample_batch` calls in the same order.
+
+- **With an `AirGap`, `"auto"` transports the air in a forward run.** `air_gap="auto"`
+  resolves to `"transport"` for `run` and stays `"analytic"` for `run_dij`, the
+  maintainer's split. A plan optimized on a Dij and recalculated with `run` is
+  therefore computed with two air models; the difference (air-made delta rays and
+  bremsstrahlung, scatter back from the air, straggling, the hard-collision share of
+  the scattering) is not measured on a clinical plan yet. Runs without an `AirGap` do
+  not move.
+
+- **The analytic source covers the low-Z media to 1 GeV, and water is recalibrated.**
+  `AnalyticCrossSections` answers for water, air, lung, adipose tissue and cortical bone
+  (tungsten stays tabulated only) from 25 keV to 1 GeV. Before, it was water only and
+  ended at 20 MeV. Every photon channel is calibrated against NIST XCOM's coherent-free
+  decomposition: a photoelectric power law per material through 50 and 150 keV, and pair
+  production as Tsai's complete-screening limit times a ratio interpolated (PCHIP)
+  through XCOM anchors from 1.25 MeV to 1 GeV. The total attenuation is within 1 % of
+  XCOM above 150 keV and within 7 % below (binding neglected); pair is within 0.5 %.
+  Electron data is per material, with a CSDA table built to 1 GeV. `energy_max` is now
+  1000 MeV. **Analytic-water doses move** (maintainer decision, so that all materials
+  share one decomposition, AGENTS.md section 8): the water pair fit no longer absorbs
+  coherent scattering, and the photoelectric anchor is XCOM's 0.02725 cm²/g at 50 keV
+  instead of 0.030. Total attenuation changes by −0.75 % to +0.14 % from 50 keV to
+  20 MeV (+2.3 % at 30 keV). Measured on depth doses in water on the GPU (40 million
+  photons or 8 million electrons per run): 18 MeV photons up to −0.66 % of the maximum
+  (4.1 σ; integral to 20 cm −0.46 %); 2 and 6 MeV photons and 12 MeV electrons
+  unresolved at 0.2 %, 0.36 % and 0.15 % of the maximum. Tabulated results do not move.
+
 - Warp queue drain: rounds are launched blind at queue capacity and the counts read back
   once per block instead of before every launch (`WarpEngine(drain_rounds=...)`; default
   adaptive on CUDA, host-sized on cpu, `0` restores the old schedule). Results are
@@ -390,6 +1046,16 @@ without a field, so results are not byte-identical to the previous release.
   construction raises, and mutating the array passed in no longer affects the grid.
   The Warp engine matches a scoring grid by identity, so an in-place edit would
   otherwise have scored against the stale upload.
+
+- **A tabulated lookup takes its spacing from the 30 MeV reference span.** For a table
+  with a recipe, the inverse log spacing of the lookup is computed over the reference
+  span, not over the whole grid. A wider table therefore answers every query below the
+  narrower table's top bit for bit. Before, the two differed by up to 2e-13 relative
+  in a reference-engine dose. A table compiled to 30 MeV, or to less, gives the same
+  numbers as before, because its reference span is its whole grid. A table compiled
+  wider than 30 MeV *with* this release moves in the last bits (about 1e-13) against
+  the same table compiled with an earlier release. A file without a recipe keeps the
+  full-span spacing.
 
 ## [0.2.1] — 2026-09-06
 

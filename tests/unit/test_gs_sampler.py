@@ -32,8 +32,8 @@ class TestFirstMomentAnchoring:
     """The property that makes a binned table safe."""
 
     @pytest.mark.parametrize("theta2", [1.0e-6, 1.0e-4, 1.0e-2, 0.1])
-    def test_sampled_first_moment_matches_the_request_exactly(self, theta2: float) -> None:
-        r"""``<1 - cos theta>`` of the sample equals ``1 - e^{-<theta^2>/2}``.
+    def test_integrated_first_moment_matches_the_request_exactly(self, theta2: float) -> None:
+        r"""``<1 - cos theta>`` integrated through the sampler equals ``1 - e^{-<theta^2>/2}``.
 
         The anchoring is on the *first* moment because that is what
         Goudsmit-Saunderson pins exactly (``<cos> = e^{-Lambda G_1}``) and what
@@ -48,14 +48,12 @@ class TestFirstMomentAnchoring:
         from pyradmc.data.materials import WATER
 
         source = AnalyticCrossSections()
-        n = 100_000
-        one_minus_cos = 1.0 - _draw(source, theta2, 1.0, WATER, n)
-        measured = float(np.mean(one_minus_cos))
+        measured = _integrated_deflection(source, theta2, 1.0, WATER)
         expected = -np.expm1(-0.5 * theta2)
-
-        sem = float(np.std(one_minus_cos)) / np.sqrt(n)
-        assert abs(measured - expected) < 4.0 * sem + 1.0e-3 * expected, (
-            f"requested <1-cos>={expected:.4e}, sampled {measured:.4e} (4 sem={4 * sem:.2e})"
+        # Keep the existing 1e-3 deterministic allowance; the invalid noisy
+        # 4-SEM term is no longer needed when every probability bin is integrated.
+        assert abs(measured - expected) < 1.0e-3 * expected, (
+            f"requested <1-cos>={expected:.4e}, integrated {measured:.4e}"
         )
 
     def test_deflection_is_forward_for_a_vanishing_step(self) -> None:
@@ -67,38 +65,38 @@ class TestFirstMomentAnchoring:
         rng = np.random.default_rng(SEED)
         assert AnalyticCrossSections().sample_gs_cos_theta(0.0, 1.0, WATER, rng) == 1.0
 
-    def test_degenerate_bin_yields_a_forward_table_not_nan(self) -> None:
-        r"""A near-zero-``Lambda`` bin must build a finite, forward table.
+    def test_empty_legacy_build_yields_a_forward_table_not_nan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The legacy zero-sample guard still works when no build sample scatters.
 
-        At the floored key, ``Lambda ~ 1e-9``: every Poisson draw in the
-        Monte-Carlo build is zero scatters, every cosine is exactly one, and
-        the unit-mean normalization divides zero by zero. The resulting NaN row
-        does not even crash downstream — ``max(-1.0, nan)`` is ``-1.0`` under
-        both Python and CUDA ``fmaxf`` semantics — it silently turns "no
-        deflection" into "certain full backscatter" for every draw from the
-        bin. Reachable through the range-out branch: a Moller delta born just
-        above ECUT takes one tiny substep, and the hinge fires on it.
-
-        The correct degenerate limit is w = 0 ("always forward"); the residual
-        bias against the true distribution is the anchor itself,
-        ``1 - e^{-theta2/2} <= ~1e-12``, far below every oracle in the suite.
+        Clinical floor nodes now use planar construction instead; isolate the
+        legacy guard explicitly so a future empty raw build cannot yield NaNs.
         """
+        import pyradmc.data.goudsmit_saunderson as gs
+
+        monkeypatch.setattr(gs, "uses_planar_construction", lambda eta, theta2, spin=None: False)
+        monkeypatch.setattr(
+            gs, "_gs_raw_cosines", lambda eta, theta2, n_mu, spin=None: np.ones(512)
+        )
+        monkeypatch.setattr(gs, "_node_cache", {})
+        monkeypatch.setattr(gs, "_legacy_tail_cache", {})
+        row = gs.gs_node_row(1e-5, 1e-12)
+        np.testing.assert_array_equal(row, np.zeros(513))
+
+    def test_planar_floor_preserves_the_tiny_mean_without_nan(self) -> None:
+        """At vanishing Lambda all scattering fits in the widest probability bin."""
         from pyradmc.data.analytic import AnalyticCrossSections
         from pyradmc.data.goudsmit_saunderson import gs_scaled_deflection_table
         from pyradmc.data.materials import WATER
 
         source = AnalyticCrossSections()
         eta = source.elastic_screening(1.0, WATER)
-
-        table = gs_scaled_deflection_table(eta, 1.0e-12, n_u=512)
-        assert np.isfinite(table).all(), "degenerate bin built a non-finite table"
-        assert np.all(table == 0.0), "no build sample scattered, so w must be identically zero"
-
-        # And through the public path the transport calls, including the
-        # sub-floor keying: the deflection must be exactly forward.
-        rng = np.random.default_rng(SEED)
-        for _ in range(32):
-            assert source.sample_gs_cos_theta(1.0e-13, 1.0, WATER, rng) == 1.0
+        table = gs_scaled_deflection_table(eta, 1.0e-12)
+        np.testing.assert_array_equal(table, np.concatenate(([512.0], np.zeros(511))))
+        assert source.sample_gs_cos_theta(1e-13, 1.0, WATER, _FixedState(0.5)) == 1.0
+        widest = source.sample_gs_cos_theta(1e-13, 1.0, WATER, _FixedState(0.0))
+        assert np.isfinite(widest) and 0.0 < widest < 1.0
 
 
 class TestBinningFidelity:
@@ -183,7 +181,8 @@ class TestGridSampler:
     def _grid(self) -> np.ndarray:
         """Synthetic unit-mean rows, ``1 + a_ij (u - 1/2)`` with a distinct tilt
         per node, so a transposed or off-by-one lookup draws from a visibly
-        different row while the anchor stays exact for every blend."""
+        different row while the anchor stays exact for every blend. Each row ends
+        in its widest-bin tail parameter, distinct per node too."""
         u = (np.arange(self.N_U) + 0.5) / self.N_U
         tilt = (
             0.1
@@ -191,7 +190,8 @@ class TestGridSampler:
             * (np.arange(self.N_ETA)[:, None] + 2.0 * np.arange(self.N_THETA2)[None, :])
             / 10.0
         )
-        return 1.0 + tilt[..., None] * (u - 0.5)
+        tables = 1.0 - tilt[..., None] * (u - 0.5)  # widest first
+        return np.concatenate((tables, 3.0 * tilt[..., None]), axis=2)
 
     def test_grid_lookup_equals_the_bilinear_blend_of_bracketing_rows(self) -> None:
         from pyradmc.physics.gs import sample_gs_cos_theta_bilinear, sample_gs_cos_theta_grid
@@ -365,13 +365,19 @@ class TestDepartureFromTheGaussianHinge:
         )
 
     @pytest.mark.parametrize("theta2", [1.0e-4, 1.0e-3, 1.0e-2, 0.1])
-    def test_first_moments_agree_across_the_two_samplers(self, theta2: float) -> None:
-        """Both samplers carry the same ``<1 - cos>``, so L1 isolates the shape.
+    def test_first_moments_have_the_expected_small_angle_difference(self, theta2: float) -> None:
+        """GS has mean 1-exp(-theta2/2); the Gaussian's is sqrt(theta2)*Dawson(sqrt(theta2)/2).
 
-        Runs across the step sizes the engine actually takes; the agreement is
-        what makes "the schedule is unchanged, only the angular model moved" a
-        true statement at L1.
+        Their difference starts at theta2**2/24, so they agree only to leading
+        order. Compare the Gaussian sample with its own analytic mean, with the
+        existing four-SEM bound, and bound the model difference deterministically.
+        The clamp at pi changes that mean by at most 2*exp(-pi**2/theta2),
+        below 3e-43 at the largest theta2 here.
+        A 100-seed scan found zero four-SEM rejections at each step and empirical
+        sigma/RMS reported sigma 0.923; no retries are applied.
         """
+        from scipy.special import dawsn
+
         from pyradmc.data.analytic import AnalyticCrossSections
         from pyradmc.data.materials import WATER
         from pyradmc.physics.msc import sample_hinge_cos_theta
@@ -379,12 +385,148 @@ class TestDepartureFromTheGaussianHinge:
         source = AnalyticCrossSections()
         n = 50_000
 
-        gs = 1.0 - _draw(source, theta2, 1.0, WATER, n)
+        a = _integrated_deflection(source, theta2, 1.0, WATER)
         rng = np.random.default_rng(SEED)
         hinge = 1.0 - np.array([sample_hinge_cos_theta(theta2, rng) for _ in range(n)])
+        expected = float(np.sqrt(theta2) * dawsn(np.sqrt(theta2) / 2.0))
+        assert 0.0 <= expected - a <= theta2**2 / 24.0
 
-        a, b = float(np.mean(gs)), float(np.mean(hinge))
-        sem = np.hypot(np.std(gs), np.std(hinge)) / np.sqrt(n)
-        assert abs(a - b) < 4.0 * sem, (
-            f"<1-cos> differs between samplers at {theta2}: GS {a:.5e} vs hinge {b:.5e}"
+        b = float(np.mean(hinge))
+        sem = np.std(hinge) / np.sqrt(n)
+        assert abs(b - expected) < 4.0 * sem, (
+            f"Gaussian <1-cos> at {theta2}: sampled {b:.5e}, analytic {expected:.5e}"
         )
+
+
+class _FixedState:
+    """Host RNG state returning one prescribed uniform."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def random(self) -> float:
+        return self.value
+
+
+class TestWidestBinTail:
+    """The widest bin with a positive tail fit is a continuous truncated Rutherford law.
+
+    A single atom of probability ``1/n_u`` cannot stand for a single-scattering
+    tail that at VHEE screening carries 40 percent of ``<1 - cos>`` above the
+    ``1 - 1/512`` quantile: composed over many short steps it acts as an extra
+    core width (docs/decisions.md, 2026-12-07). The row's last entry ``t`` sets
+    the law; ``t = 0`` (a node without a positive tail edge) leaves the atom and its arithmetic
+    untouched.
+    """
+
+    N_U = 8
+
+    def _row(self, t: float) -> np.ndarray:
+        table = np.array([4.0, 1.5, 1.0, 0.6, 0.4, 0.3, 0.15, 0.05])
+        return np.concatenate((table / table.mean(), [t]))
+
+    def test_zero_parameter_is_the_atom_sampler(self) -> None:
+        """Bit-equal to ``1 - w e`` with the blended atom, at every uniform."""
+        import math
+
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        rows = [np.concatenate((self._row(0.0)[:-1] ** p, [0.0])) for p in (1.0, 0.9, 1.1, 1.2)]
+        theta2, tx, ty = 3.0e-4, 0.3, 0.7
+        anchor = -math.expm1(-0.5 * theta2)
+        for u in np.linspace(0.0, 0.999999, 4001):
+            index = min(int(u * self.N_U), self.N_U - 1)
+            w_lo = float(rows[0][index]) * (1.0 - tx) + float(rows[1][index]) * tx
+            w_hi = float(rows[2][index]) * (1.0 - tx) + float(rows[3][index]) * tx
+            w = w_lo * (1.0 - ty) + w_hi * ty
+            want = max(-1.0, 1.0 - w * anchor)
+            got = sample_gs_cos_theta_bilinear(*rows, tx, ty, self.N_U, theta2, _FixedState(u))
+            assert got == want
+
+    @pytest.mark.parametrize("t", [0.5, 6.0, 14.0])
+    def test_widest_bin_keeps_its_mean_and_spans_e_to_the_t(self, t: float) -> None:
+        """Integrated over the bin's uniforms the mean is the stored atom's, so the
+        anchor stays exact; the widest and narrowest values are ``e^t`` apart."""
+        import math
+
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        row = self._row(t)
+        theta2 = 1.0e-6
+        anchor = -math.expm1(-0.5 * theta2)
+        # Uniforms inside bin 0, mapped so the integrand is smooth: f = (e^{v t}-1)/(e^t-1).
+        v = (np.arange(20000) + 0.5) / 20000
+        f = np.expm1(v * t) / math.expm1(t)
+        weight = t * np.exp(v * t) / math.expm1(t) / v.size
+        y = np.array(
+            [
+                1.0
+                - sample_gs_cos_theta_bilinear(
+                    row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState(fi / self.N_U)
+                )
+                for fi in f
+            ]
+        )
+        assert float(np.dot(y, weight)) == pytest.approx(row[0] * anchor, rel=1e-6)
+        widest = 1.0 - sample_gs_cos_theta_bilinear(
+            row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState(0.0)
+        )
+        narrowest = 1.0 - sample_gs_cos_theta_bilinear(
+            row, row, row, row, 0.0, 0.0, self.N_U, theta2, _FixedState((1.0 - 1e-12) / self.N_U)
+        )
+        assert widest / narrowest == pytest.approx(math.exp(t), rel=1e-6)
+
+    def test_other_bins_are_unaffected(self) -> None:
+        from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
+
+        theta2 = 1.0e-6
+        for u in (0.2, 0.5, 0.99):
+            a = sample_gs_cos_theta_bilinear(
+                *[self._row(9.0)] * 4, 0.0, 0.0, self.N_U, theta2, _FixedState(u)
+            )
+            b = sample_gs_cos_theta_bilinear(
+                *[self._row(0.0)] * 4, 0.0, 0.0, self.N_U, theta2, _FixedState(u)
+            )
+            assert a == b
+
+
+def _integrated_deflection(source: object, theta2: float, energy: float, material: int) -> float:
+    """Integrate the public sampler over its bins and the continuous tail.
+
+    The old self-normalized Monte Carlo mean gate is invalid for this heavy
+    tail: 100 fixed seeds rejected 23/100 at theta2=1e-6 and 6/100 at 1e-4
+    (50000 draws, four SEM), although the exact first moment is correct.
+    Integrate each atom and use log-coordinate quadrature in the widest bin;
+    no seed, history count or tolerance is changed to hide a failure.
+    """
+    import math
+
+    from pyradmc.data.goudsmit_saunderson import gs_grid_nodes
+    from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_TABLE_NODES, _GS_THETA2_MIN
+
+    eta = source.elastic_screening(energy, material)  # type: ignore[attr-defined]
+    fx = math.log(eta) * _GS_BINS_PER_LOG
+    fy = math.log(max(theta2, _GS_THETA2_MIN)) * _GS_BINS_PER_LOG
+    ix, iy = math.floor(fx), math.floor(fy)
+    tx, ty = fx - ix, fy - iy
+    rows = gs_grid_nodes(ix, iy)
+    t = (rows[0][-1] * (1 - tx) + rows[1][-1] * tx) * (1 - ty)
+    t += (rows[2][-1] * (1 - tx) + rows[3][-1] * tx) * ty
+    n = _GS_TABLE_NODES
+
+    def draw(u: float) -> float:
+        return 1.0 - source.sample_gs_cos_theta(  # type: ignore[attr-defined,no-any-return]
+            theta2, energy, material, _FixedState(u)
+        )
+
+    atoms = sum(draw((i + 0.5) / n) for i in range(1, n))
+    if t <= 0.0:
+        tail = draw(0.5 / n)
+    else:
+        q, w = np.polynomial.legendre.leggauss(128)
+        v = (q + 1.0) / 2.0
+        em = math.expm1(t)
+        uniforms = np.expm1(v * t) / em / n
+        weight = w * 0.5 * t * np.exp(v * t) / em
+        tail = float(np.dot([draw(float(u)) for u in uniforms], weight))
+    return (atoms + tail) / n

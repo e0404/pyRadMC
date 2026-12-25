@@ -8,8 +8,9 @@ This matters because the per-target RNG APIs are genuinely incompatible:
 ``ref``
     NumPy ``Generator``, one per history, seeded from a counter.
 ``warp`` (cpu and cuda)
-    ``wp.rand_init`` / ``wp.randf``, per-thread state, slot-wrapped by
-    :mod:`pyradmc.rng.warp_shim`.
+    PCG32 on a per-particle ``uint32`` slot, seeded by ``wp.rand_init``, in
+    :mod:`pyradmc.rng.warp_shim` (not ``wp.randf``, whose streams can be periodic
+    after a handful of draws; see that module).
 
 Reproducibility contract, restated from AGENTS.md section 2.3:
 

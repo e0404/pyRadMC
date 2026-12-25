@@ -26,6 +26,7 @@ import pyradmc
 # Names that are module-level values here, not lazy re-exports from elsewhere.
 _EAGER = {
     "DIJ_TRUNCATION_RELATIVE",
+    "DIJ_TRUNCATION_RELATIVE_CHARGED",
     "ECUT_MEV",
     "ELECTRON_MASS_MEV",
     "GY_PER_MEV_PER_G",

@@ -9,7 +9,8 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
 
-Fast photon Monte Carlo dose engine for radiotherapy treatment planning.
+Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
+very-high-energy electron (VHEE) beams.
 
 > **Status: pre-1.0 research software.** The physics, both backends and the influence-matrix
 > pipeline are complete and test-pinned, but the software is young, and the validation it has
@@ -23,7 +24,13 @@ planning: sparse CSC columns with a per-entry statistical uncertainty, computed 
 from a single physics source by tagging every history's whole secondary family with its beamlet
 of origin. Scheduling — grouping, chunking, batch merging, which GPU gets which column — cannot
 change the matrix by one bit (test-pinned). The Warp engine can also hand the matrix over as
-device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. Measured end to
+device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. With
+`region_masks` it also keeps each column's per-batch dose over named regions, from which
+`DijResult.region_dose` gives a plan's region mean with an exact sigma; under the default
+correlated sampling the per-entry sigmas cannot give that (`examples/dij_region_sigma_demo.py`).
+Scanned electron spots, VHEE included, are beamlets of the same matrix
+(`examples/vhee_dij_demo.py`); electron doses are not certified yet.
+Measured end to
 end on a laptop RTX 4070 at
 planning statistics: **~1.1e7 histories/s**, i.e. a 100-beamlet 6 MeV field at 2–3 %
 per-beamlet sigma in single-digit seconds.
@@ -44,13 +51,17 @@ treatment-plan optimizer runs thousands of times.
 
 ![Hard and stochastic Dij truncation: kept plan dose against histories, and per-voxel noise](https://raw.githubusercontent.com/e0404/pyRadMC/main/docs/assets/dij_truncation_demo.png)
 
-Truncating each column below 1e-3 of its maximum keeps the matrix sparse, and how the
-tail is dropped matters (`examples/dij_truncation_demo.py`). The default hard cut removes
-a dose that grows with the histories per beamlet (left: 1.9 % of a 400-beamlet plan at
-5k, 6.3 % at 80k). The opt-in `truncation_mode="stochastic"` plays Russian roulette on the
-tail instead, so every plan dose of non-negative scores is unbiased, at the price of a
-per-voxel noise that does not fall with the histories and dominates the low-dose region
-(right).
+Truncating each column below a fraction of its maximum keeps the matrix sparse, and the
+fraction and how the tail is dropped matter (`examples/dij_truncation_demo.py`). A hard
+cut removes a dose that grows with the histories per beamlet (left: at 1e-3, 1.9 % of a
+400-beamlet plan at 5k and 6.3 % at 80k). The default is the hard cut at 1e-4, for
+photon and electron beamlets alike: on a TG-119 plan at realistic statistics it moves
+the target and the core by at most 0.24 % of the prescription, where 1e-3 removed 3 to
+8 % of the target dose, at about 9 times the entries
+([decision record](docs/decisions.md)). The opt-in `truncation_mode="stochastic"` plays
+Russian roulette on the tail instead, so every plan dose of non-negative scores is
+unbiased, at the price of a per-voxel noise that does not fall with the histories and
+dominates the low-dose region (right, at 1e-3).
 
 ## Install
 
@@ -76,6 +87,17 @@ given seed.
 Both backends reuse deterministic Goudsmit-Saunderson tables from
 `~/.cache/pyradmc/gs-grid`. The reference sampler loads existing nodes and grows
 the stored window on demand, so fresh processes reuse previous table builds.
+
+The default GS tables use bounded planar construction for clinical small-angle
+composition and a continuous widest-bin tail. This accuracy change moves the
+measured default-step electron PDD by up to about 0.4% of its maximum and a
+6 MV photon PDD by about 0.05%; it does not certify electron beams or justify
+reducing the step fraction. Cache version 3 triggers a fresh table build.
+The magnetic build-up gate was calibrated after its noisy peak estimator
+blocked integration; the candidate and unchanged base now pass both paths
+without retries, with the physical 2 mm limit unchanged.
+See the [measurement and integration record](docs/decisions.md#clinical-screening-gs-integration-2026-12-10)
+and [gate calibration and its limits](docs/decisions.md#magnetic-build-up-gate-calibration-2026-12-11).
 
 ## Quick start
 

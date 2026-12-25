@@ -140,6 +140,14 @@ class MaterialData:
         interpolates ``S_rad / (E + m c^2)`` between
         (:func:`pyradmc.data.berger_seltzer.radiative_stopping_power`). Empty means
         the material has no radiative data above its fit, and queries there raise.
+    photoelectric_anchors
+        ``((E_MeV, tau_cm2_g), (E_MeV, tau_cm2_g))``: NIST XCOM photoelectric
+        absorption at 50 and 150 keV, the two points of the analytic source's power law.
+    pair_anchors
+        ``((E_MeV, kappa_cm2_g), ...)``: NIST XCOM pair production (nuclear plus
+        electron field) from 1.25 MeV to 1 GeV, ascending, the nodes of the analytic
+        source's pair interpolation. Empty for a material the analytic source does not
+        answer for (tungsten, whose K edge lies above PCUT).
     """
 
     name: str
@@ -150,6 +158,8 @@ class MaterialData:
     sternheimer: SternheimerParameters
     radiative_anchors: tuple[tuple[float, float], ...]
     radiative_high_anchors: tuple[tuple[float, float], ...] = ()
+    photoelectric_anchors: tuple[tuple[float, float], ...] = ()
+    pair_anchors: tuple[tuple[float, float], ...] = ()
 
 
 WATER: int = 0
@@ -273,6 +283,22 @@ MATERIALS: tuple[MaterialData, ...] = (
             (500.0, 13.17),
             (1000.0, 26.79),
         ),
+        # NIST XCOM (doi:10.18434/T48G6X), retrieved 2026-12-03 for this composition.
+        photoelectric_anchors=((0.05, 0.02725), (0.15, 0.0007308)),
+        pair_anchors=(
+            (1.25, 1.777e-05),
+            (1.5, 9.82e-05),
+            (2, 0.0003908),
+            (3, 0.00113),
+            (5, 0.002541),
+            (8, 0.004211),
+            (15, 0.006755),
+            (30, 0.009709),
+            (60, 0.01256),
+            (150, 0.01588),
+            (400, 0.01841),
+            (1000, 0.01981),
+        ),
     ),
     MaterialData(
         name="air",
@@ -292,6 +318,22 @@ MATERIALS: tuple[MaterialData, ...] = (
             (200.0, 5.018),
             (500.0, 13.01),
             (1000.0, 26.46),
+        ),
+        # NIST XCOM (doi:10.18434/T48G6X), retrieved 2026-12-03 for this composition.
+        photoelectric_anchors=((0.05, 0.02755), (0.15, 0.0007602)),
+        pair_anchors=(
+            (1.25, 1.781e-05),
+            (1.5, 9.848e-05),
+            (2, 0.0003918),
+            (3, 0.001132),
+            (5, 0.002536),
+            (8, 0.004196),
+            (15, 0.006717),
+            (30, 0.009628),
+            (60, 0.01245),
+            (150, 0.01569),
+            (400, 0.01818),
+            (1000, 0.01955),
         ),
     ),
     MaterialData(
@@ -313,6 +355,22 @@ MATERIALS: tuple[MaterialData, ...] = (
             (500.0, 13.02),
             (1000.0, 26.49),
         ),
+        # NIST XCOM (doi:10.18434/T48G6X), retrieved 2026-12-03 for this composition.
+        photoelectric_anchors=((0.05, 0.02927), (0.15, 0.000804)),
+        pair_anchors=(
+            (1.25, 1.756e-05),
+            (1.5, 9.703e-05),
+            (2, 0.0003861),
+            (3, 0.001117),
+            (5, 0.00251),
+            (8, 0.004161),
+            (15, 0.006674),
+            (30, 0.009593),
+            (60, 0.01241),
+            (150, 0.01569),
+            (400, 0.01819),
+            (1000, 0.01958),
+        ),
     ),
     MaterialData(
         name="adipose",
@@ -333,6 +391,22 @@ MATERIALS: tuple[MaterialData, ...] = (
             (500.0, 11.35),
             (1000.0, 23.13),
         ),
+        # NIST XCOM (doi:10.18434/T48G6X), retrieved 2026-12-03 for this composition.
+        photoelectric_anchors=((0.05, 0.01511), (0.15, 0.0004044)),
+        pair_anchors=(
+            (1.25, 1.449e-05),
+            (1.5, 8.037e-05),
+            (2, 0.0003203),
+            (3, 0.0009302),
+            (5, 0.002106),
+            (8, 0.003515),
+            (15, 0.005672),
+            (30, 0.008193),
+            (60, 0.01064),
+            (150, 0.01351),
+            (400, 0.01576),
+            (1000, 0.01705),
+        ),
     ),
     MaterialData(
         name="cortical_bone",
@@ -352,6 +426,22 @@ MATERIALS: tuple[MaterialData, ...] = (
             (200.0, 6.762),
             (500.0, 17.49),
             (1000.0, 35.53),
+        ),
+        # NIST XCOM (doi:10.18434/T48G6X), retrieved 2026-12-03 for this composition.
+        photoelectric_anchors=((0.05, 0.2114), (0.15, 0.006624)),
+        pair_anchors=(
+            (1.25, 2.701e-05),
+            (1.5, 0.0001459),
+            (2, 0.0005748),
+            (3, 0.001642),
+            (5, 0.003624),
+            (8, 0.005935),
+            (15, 0.009405),
+            (30, 0.01338),
+            (60, 0.01717),
+            (150, 0.02143),
+            (400, 0.02459),
+            (1000, 0.02632),
         ),
     ),
     # Tungsten (BLD workstream, 2026-07-15): density and I from the PDG 2024
