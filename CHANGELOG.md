@@ -34,6 +34,14 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **A warning when electrons scatter in a material heavier than iron on the EPICS set
+  (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
+  `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The
+  angular shape used does not hold there: against EEDL at 10 MeV it is within 9 % to 90
+  degrees up to iron, but about 20 % too low at 45 degrees and half at 90 degrees for
+  tungsten. The mean scattering strength is right. Doses are unchanged, and photon runs warn
+  too, because their electrons use the same tables. `SPIN_FACTOR_MAX_Z` holds the limit.
+
 - **`examples/vhee_dij_demo.py`**: a four-beam VHEE spot plan, from compact, masked influence
   matrices to optimized weights and dose-volume histograms. The user guide's VHEE section
   gives matrix sizes at the current truncation default, and the validation page states what

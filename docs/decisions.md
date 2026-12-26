@@ -6825,3 +6825,28 @@ MeV tables: 0.999 to 1.000 from 3 MeV up, about 1.01 at 1 MeV. No dose was compa
 **Decision.** The grid's materials are the voxel map's plus the gap's, the latter only when its air
 is transported; the analytic crossing samples a Gaussian and pays for no block. The set is part of
 the grid's cache keys, since one engine can run both models.
+
+## Warning for electron scattering in tungsten, 2026-12-26
+
+**Question.** The review of pull request 21 asked to refuse tungsten on the EPICS set, because the
+McKinley-Feshbach shape does not describe it (AGENTS.md section 8) and nothing said so at run time.
+
+**Measured.** EEDL (MT=525, 10 MeV) over the shape used, normalized at 0.5 degrees, and the ratio of
+the transport moments:
+
+| Z | 20 deg | 45 | 90 | 150 | moment |
+|---|---|---|---|---|---|
+| 8 | 1.00 | 1.00 | 1.01 | 1.01 | 1.002 |
+| 20 | 1.01 | 1.03 | 1.05 | 1.07 | 1.006 |
+| 26 | 1.01 | 1.04 | 1.09 | 1.12 | 1.010 |
+| 28 | 1.02 | 1.05 | 1.11 | 1.14 | 1.012 |
+| 47 | 1.03 | 1.13 | 1.32 | 1.47 | 1.032 |
+| 74 | 0.99 | 1.26 | 1.95 | 2.60 | 1.079 |
+
+**Decision (maintainer).** Warn, do not refuse: once per source and material, when a law with a
+strength-weighted mean charge above iron's is requested. The first moment is EEDL's whatever the
+shape, and a refusal would also stop photon runs with tungsten voxels, whose secondary electrons
+use the same tables. The CT import assigns no material above cortical bone (mean charge 13.5), and
+jaws and MLC leaves are not voxels. The analytic set raises for tungsten as before.
+
+**Open.** The shape itself, and its effect on dose, which was not measured.

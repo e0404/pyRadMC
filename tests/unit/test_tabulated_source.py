@@ -7,12 +7,15 @@ later slices with real data.
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
 
 from pyradmc.data.interface import PhotonProcess
+from pyradmc.data.materials import MATERIALS, TUNGSTEN, TUNGSTEN_ALLOY
 from pyradmc.data.tabulated.model import TabulatedData
 from pyradmc.data.tabulated.source import TabulatedCrossSections
 
@@ -186,3 +189,45 @@ def test_round_trips_through_build_cross_section_tables() -> None:
     # The flattened majorant still bounds the per-material total everywhere it is defined.
     for e in (0.02, 0.5, 6.0):
         assert src.majorant(e) >= src.mu_over_rho_total(e, 0) - 1e-12
+
+
+class TestSpinFactorRange:
+    """The McKinley-Feshbach shape is announced as wrong where it does not describe EEDL."""
+
+    @staticmethod
+    def _registry_source() -> TabulatedCrossSections:
+        one = _tables()
+        n = len(MATERIALS)
+
+        def rows(a: np.ndarray) -> np.ndarray:
+            return np.repeat(a, n, axis=0)
+
+        return TabulatedCrossSections(
+            dataclasses.replace(
+                one,
+                mu_over_rho={p: rows(a) for p, a in one.mu_over_rho.items()},
+                restricted_stopping=rows(one.restricted_stopping),
+                radiative_stopping=rows(one.radiative_stopping),
+                moller=rows(one.moller),
+                csda_range=rows(one.csda_range),
+                scattering_power=rows(one.scattering_power),
+                materials=tuple(m.name for m in MATERIALS),
+            )
+        )
+
+    @pytest.mark.parametrize("material", [TUNGSTEN, TUNGSTEN_ALLOY])
+    def test_a_high_z_material_warns_once_per_source(self, material: int) -> None:
+        source = self._registry_source()
+        with pytest.warns(UserWarning, match=f"{MATERIALS[material].name}.*angular shape"):
+            law = source.elastic_spin_factor(material)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert source.elastic_spin_factor(material) == law
+
+    def test_air_and_tissue_do_not_warn(self) -> None:
+        source = self._registry_source()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for material in range(len(MATERIALS)):
+                if material not in (TUNGSTEN, TUNGSTEN_ALLOY):
+                    source.elastic_spin_factor(material)

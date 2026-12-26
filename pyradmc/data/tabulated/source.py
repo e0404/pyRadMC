@@ -23,6 +23,7 @@ tables must be compiled at the run's ECUT.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 
@@ -33,7 +34,16 @@ from pyradmc.data.tables import lookup_loglinear_2d
 from pyradmc.data.tabulated.model import TabulatedData
 from pyradmc.physics.rayleigh import sample_coherent_cos_theta_form_factor
 
-__all__ = ["TabulatedCrossSections"]
+__all__ = ["SPIN_FACTOR_MAX_Z", "TabulatedCrossSections"]
+
+SPIN_FACTOR_MAX_Z = 26.0
+"""Largest mean nuclear charge the McKinley-Feshbach shape is used at without a warning.
+
+Iron: to 90 degrees EEDL at 10 MeV lies within 9 % of the shape there, 11 % at nickel,
+95 % at tungsten (``tests/validation/test_gs_spin_eedl.py``). The mean is the law's own
+``Zbar`` (:meth:`~pyradmc.data.goudsmit_saunderson.McKinleyFeshbachLaw.strength`), so a
+trace of a heavy element in tissue does not trip it.
+"""
 
 _PHOTON_PROCESSES = (
     PhotonProcess.COMPTON,
@@ -99,6 +109,8 @@ class TabulatedCrossSections(CrossSectionSource):
 
         self._data = data
         self._spin_laws: tuple[McKinleyFeshbachLaw, ...] | None = None
+        # Materials the law does not describe, until each has been warned about.
+        self._unwarned_high_z: set[int] = set()
         self._geometry_densities = tuple(geometry_densities)
         self._photon_energies = np.asarray(data.photon_energies, dtype=np.float64)
         self._electron_energies = np.asarray(data.electron_energies, dtype=np.float64)
@@ -251,6 +263,10 @@ class TabulatedCrossSections(CrossSectionSource):
         narrowed the core by about 3 % (``docs/decisions.md``, "Spin factor in the
         tabulated GS shape"). Between EEDL's angular grids (0.256 to 10 MeV) the
         factor is what carries the shape.
+
+        Above :data:`SPIN_FACTOR_MAX_Z` the factor does not describe EEDL. The law is
+        still returned, with a warning once per source and material: the first moment
+        stays EEDL's, only the shape is wrong.
         """
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
@@ -259,7 +275,20 @@ class TabulatedCrossSections(CrossSectionSource):
             laws = tuple(
                 McKinleyFeshbachLaw(MATERIALS[m].composition) for m in range(self.n_materials)
             )
+            self._unwarned_high_z = {
+                m for m, law in enumerate(laws) if law.strength()[1] > SPIN_FACTOR_MAX_Z
+            }
             self._spin_laws = laws
+        if material in self._unwarned_high_z:
+            self._unwarned_high_z.discard(material)
+            warnings.warn(
+                f"electrons scatter in {MATERIALS[material].name} with an angular shape that "
+                "does not hold for elements heavier than iron: against EEDL, single "
+                "deflections by 45 degrees in tungsten at 10 MeV are about 20 % too rare and "
+                "by 90 degrees half as frequent. The mean scattering strength is right. Do "
+                "not rely on electron dose in or next to this material",
+                stacklevel=2,
+            )
         return laws[material]
 
     # -- sub-grid product integration (AGENTS.md 2.7) -----------------------

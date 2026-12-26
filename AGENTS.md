@@ -891,7 +891,9 @@ These outlive the work that produced them. Each is a live constraint, not histor
     (`tests/validation/test_gs_spin_eedl.py`). It does not hold at Ca (EEDL 3-5 % above
     at 45-90 degrees) and not at all at W (EEDL's moment 1.11-1.26 of screened
     Rutherford's, the factor 1.04-1.05): a high-Z material needs a different shape
-    before it is used for electron dose on the tabulated set. Between EEDL's angular
+    before it is used for electron dose on the tabulated set; until then the source
+    warns when electrons scatter in a material whose `Zbar` is above iron's
+    (`SPIN_FACTOR_MAX_Z`; maintainer decision, 2026-12-26). Between EEDL's angular
     nodes (0.256 to 10 MeV) the factor is what carries the shape.
   - A compound's law is exact for the factor: nuclei with `R` at strength `n Z^2`,
     atomic electrons spin-free at `n Z` (as their moment is computed), which is one
