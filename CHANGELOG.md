@@ -34,6 +34,14 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **A warning when electrons scatter in a material heavier than iron on the EPICS set
+  (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
+  `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The
+  angular shape used does not hold there: against EEDL at 10 MeV it is within 9 % to 90
+  degrees up to iron, but about 20 % too low at 45 degrees and half at 90 degrees for
+  tungsten. The mean scattering strength is right. Doses are unchanged, and photon runs warn
+  too, because their electrons use the same tables. `SPIN_FACTOR_MAX_Z` holds the limit.
+
 - **`examples/vhee_dij_demo.py`**: a four-beam VHEE spot plan, from compact, masked influence
   matrices to optimized weights and dose-volume histograms. The user guide's VHEE section
   gives matrix sizes at the current truncation default, and the validation page states what
@@ -451,6 +459,14 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Fixed
 
+- **Warp scatters electrons in a transported air gap with air's own table (Warp only,
+  2026-12-26).** With `air_gap="transport"` the Goudsmit-Saunderson grid held the voxel
+  materials alone, so air outside a phantom without air read another material's table. The
+  first moment was right, the shape was not: with the EPICS set, the angles over 5 cm of air
+  were at most 0.1 % too small above 3 MeV next to water, lung or adipose tissue, 0.4 % next
+  to cortical bone, and off by about 1 % at 1 MeV and below. Runs whose voxels include air,
+  the analytic crossing (the Dij default), vacuum and the reference are unchanged. A run
+  with transported air builds one more table block, once per energy window.
 - **The spin factor's scattering tables no longer depend on the SciPy version (2026-12-25).**
   They used `scipy.special.itj0y0`, which returns values of order 1e10 in SciPy 1.13 to 1.16
   above an argument of 20. That is every installation on Python 3.10, and newer ones with an

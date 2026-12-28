@@ -15,7 +15,8 @@ against ``R`` per angle, and the transport moment on the tabulated range.
 Bands, declared from the reading that motivated the change (docs/decisions.md,
 "Spin factor in the tabulated GS shape"): 1 % per angle to 90 degrees, 4 % at 150,
 0.3 % on the moment. Not claimed: Ca and heavier (EEDL is 3-5 % above the formula
-at 45-90 degrees for Ca, and the formula does not hold for W at all), and EEDL's
+at 45-90 degrees for Ca, and the formula does not hold for W at all; the source warns
+above iron, and the last test here pins that limit), and EEDL's
 0.256 MeV node, whose screening is not Moliere's.
 """
 
@@ -92,3 +93,28 @@ def test_the_transport_moment_is_the_spin_factors(distributions, z: int) -> None
             return float(np.trapezoid((1.0 - mu) * f, mu) / np.trapezoid(f, mu))
 
         assert moment(p) == pytest.approx(moment(law), rel=3.0e-3), (z, energy)
+
+
+@pytest.mark.parametrize(("z", "described"), [(20, True), (26, True), (74, False)])
+def test_the_shape_holds_to_ten_percent_up_to_the_warning_limit(
+    distributions,  # type: ignore[no-untyped-def]
+    z: int,
+    described: bool,
+) -> None:
+    """The source warns above iron: there the factor leaves EEDL by over 10 % by 90 degrees.
+
+    Largest deviation to 90 degrees at 10 MeV: Ca 5 %, Fe 9 %, W 95 %.
+    """
+    from pyradmc.data.tabulated.source import SPIN_FACTOR_MAX_Z
+
+    assert (z <= SPIN_FACTOR_MAX_Z) is described
+    energy, mu, p = next(
+        (e * 1.0e-6, mu, p) for e, mu, p in distributions[100 * z] if 9.0 < e * 1.0e-6 < 11.0
+    )
+    eta = moliere_screening(((z, 1.0),), energy)
+    law = _spin_factor(z, energy, mu) / (1.0 - mu + 2.0 * eta) ** 2
+    angles = _ANGLES_DEG[_ANGLES_DEG <= 90.0]
+    probe = np.cos(np.radians(angles))[::-1]
+    ratio = np.exp(np.interp(probe, mu, np.log(p / law)))[::-1]
+    deviation = float(np.max(np.abs(ratio / ratio[0] - 1.0)))
+    assert (deviation <= 0.10) is described, (z, deviation)
