@@ -83,10 +83,10 @@ class TestDefaultSampleBatch:
         assert batch["x"][0] == pytest.approx(source.emit(rng.init_state(SEED, 100)).x, rel=1e-6)
 
     def test_particle_type_follows_the_primary_kind(self) -> None:
-        """kind='electron' -> IAEA code 2; the beam sources' None -> photon (1)."""
+        """kind='electron' -> IAEA code 2; the beam sources' None -> unset (0)."""
         assert np.all(JitterElectronSource().sample_batch(SEED, 0, 16)["particle_type"] == 2)
         parallel = ParallelBeamSource(6.0, -1.0, (0.0, 1.0), (0.0, 1.0))
-        assert np.all(parallel.sample_batch(SEED, 0, 16)["particle_type"] == 1)
+        assert np.all(parallel.sample_batch(SEED, 0, 16)["particle_type"] == 0)
 
     def test_batch_has_all_upload_columns_as_float32(self) -> None:
         batch = JitterElectronSource().sample_batch(SEED, 0, 4)

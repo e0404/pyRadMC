@@ -32,6 +32,7 @@ from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.data.goudsmit_saunderson import (
     build_gs_grid,
     gs_scaled_deflection_table,
+    gs_widest_bin_tail,
     gs_window_from_tables,
 )
 from pyradmc.data.materials import WATER
@@ -62,7 +63,8 @@ def tables(xs: AnalyticCrossSections):
 
 class TestGridConstruction:
     def test_node_values_match_the_lazy_reference_construction(self, small_grid) -> None:
-        """Grid entries equal direct ``gs_scaled_deflection_table`` calls exactly.
+        """Grid rows equal direct ``gs_scaled_deflection_table`` calls exactly,
+        followed by the node's widest-bin parameter.
 
         Bit-equality is the right oracle here (AGENTS.md 2.3 forbids it across
         *targets*, not within one host build): the eager builder must call the
@@ -78,7 +80,10 @@ class TestGridConstruction:
                 math.exp(i / bins), math.exp(j / bins), n_u=small_grid.n_u
             )
             got = small_grid.values[i - small_grid.ix0, j - small_grid.iy0]
-            np.testing.assert_array_equal(got, expected)
+            np.testing.assert_array_equal(got[:-1], expected)
+            assert got[-1] == gs_widest_bin_tail(
+                math.exp(i / bins), math.exp(j / bins), n_u=small_grid.n_u
+            )
 
     def test_window_brackets_every_key_in_the_requested_ranges(self, small_grid) -> None:
         """Any (log eta, log theta2) inside the request has all four bracketing nodes.
@@ -105,22 +110,17 @@ class TestGridConstruction:
         stays the caller's exact ``<1 - cos>`` wherever the lookup lands.
         """
         assert np.isfinite(small_grid.values).all()
-        means = small_grid.values.mean(axis=2)
-        degenerate = np.all(small_grid.values == 0.0, axis=2)
+        tables = small_grid.values[:, :, : small_grid.n_u]
+        means = tables.mean(axis=2)
+        degenerate = np.all(tables == 0.0, axis=2)
         np.testing.assert_allclose(means[~degenerate], 1.0, rtol=1e-12)
 
-    def test_floor_rows_build_zero_and_finite(self, tmp_path) -> None:
-        """At the production theta2 floor the rows are the degenerate forward table.
-
-        Mirrors the reference sampler's NaN-guard pin (test_gs_sampler): near the
-        floored key no build sample scatters, and the correct limit is w = 0,
-        never NaN — ``max(-1, nan)`` is silent certain backscatter on device.
-        (``cache_dir`` keeps a default-constants unit build out of the user's
-        real grid cache.)
-        """
+    def test_floor_rows_are_finite_and_preserve_the_tiny_mean(self, tmp_path) -> None:
+        """Planar floor rows carry their tiny mean in one bin, never NaNs."""
         grid = build_gs_grid(LOG_ETA, LOG_ETA, 2.0e-12, cache_dir=tmp_path)
         assert np.isfinite(grid.values).all()
-        assert np.all(grid.values[:, 0, :] == 0.0)
+        np.testing.assert_array_equal(grid.values[:, 0, 0], grid.n_u)
+        np.testing.assert_array_equal(grid.values[:, 0, 1:], 0.0)
 
     def test_parallel_build_is_identical_to_serial(self) -> None:
         """Worker count can never change a value, only the wall clock.

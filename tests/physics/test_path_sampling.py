@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats
 
-from pyradmc.physics.path import sample_path_length
+from pyradmc.physics.path import sample_mean_free_paths, sample_path_length
 from pyradmc.rng.host import HostRNG
 from tests.conftest import SEED
 
@@ -61,3 +61,19 @@ def test_path_length_scales_inversely_with_mu() -> None:
         s1 = sample_path_length(0.02, state_a)
         s2 = sample_path_length(0.08, state_b)
         assert abs(s1 - 4.0 * s2) < 1e-9 * max(s1, 1.0)
+
+
+def test_mean_free_paths_are_the_unit_free_path() -> None:
+    """The number of mean free paths to the next event is the free path at mu = 1.
+
+    It is what the electron loop carries across substeps and spends at each
+    substep's own cross-section; the same uniform must give the same number.
+    """
+    rng = HostRNG()
+    state_a = rng.init_state(SEED, 23)
+    state_b = rng.init_state(SEED, 23)
+    for _ in range(1_000):
+        n = sample_mean_free_paths(state_a)
+        s = sample_path_length(0.25, state_b)
+        assert n >= 0.0
+        assert abs(n - 0.25 * s) < 1e-12 * max(n, 1.0)

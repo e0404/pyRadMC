@@ -1162,6 +1162,15 @@ class _FactorWrappedBeamletSource(BeamletSource):
         """The inner source's beamlet count."""
         return self._inner.n_beamlets
 
+    @property
+    def particle_kinds(self) -> frozenset[str] | None:
+        """The inner source's declared kinds (a weight factor never changes a kind)."""
+        return self._inner.particle_kinds
+
+    def primary_kinds(self, fallback: str) -> frozenset[str]:
+        """Return the inner source's run kinds."""
+        return self._inner.primary_kinds(fallback)
+
     def emit(self, beamlet: int, rng_state: RNGState) -> Primary:
         """Emit the inner beamlet primary with its weight rescaled."""
         primary = self._inner.emit(beamlet, rng_state)

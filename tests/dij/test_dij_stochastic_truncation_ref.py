@@ -35,7 +35,6 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
@@ -44,6 +43,9 @@ from pyradmc.rng.host import HostRNG
 from pyradmc.scoring.dij import DijResult
 from tests.conftest import SEED
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 N = 2_000
 # Two-sided normal false-alarm probability of 6.3e-5 per z-score assertion.
 K_SIGMA = 4.0
@@ -68,6 +70,7 @@ def _beamlet(n_x: int = 1, n_y: int = 1) -> BeamletGridSource:
 
 
 def _run(n: int, source: BeamletGridSource | None = None, **kwargs: object) -> DijResult:
+    kwargs.setdefault("truncation", THRESHOLD)
     return _engine().run_dij(
         _beamlet() if source is None else source,
         n_histories_per_beamlet=n,
@@ -81,7 +84,7 @@ def _run(n: int, source: BeamletGridSource | None = None, **kwargs: object) -> D
 def _roulette_variance(full: DijResult, j: int) -> tuple[float, int]:
     """Variance of column ``j``'s stochastic sum about the full sum, and the tail size."""
     m = full.column_dense(j).ravel()
-    t = DIJ_TRUNCATION_RELATIVE * m.max()
+    t = THRESHOLD * m.max()
     tail = m[(m > 0.0) & (m < t)]
     return float(np.sum(tail * (t - tail))), int(tail.size)
 
@@ -103,7 +106,7 @@ class TestColumnSum:
     ) -> None:
         full, sto = runs[n, "full"], runs[n, "stochastic"]
         assert sto.truncation_mode == "stochastic"
-        assert sto.truncation == DIJ_TRUNCATION_RELATIVE
+        assert sto.truncation == THRESHOLD
         variance, n_tail = _roulette_variance(full, 0)
         assert n_tail > 50, "the tail must hold sub-threshold entries"
         assert sto.indices.size < full.indices.size, "the mode must sparsify"
@@ -158,7 +161,7 @@ class TestColumnSum:
                 n_beamlets=full.n_beamlets,
                 n_histories_per_beamlet=full.n_histories_per_beamlet,
                 n_batches=full.n_batches,
-                truncation=DIJ_TRUNCATION_RELATIVE,
+                truncation=THRESHOLD,
                 truncation_mode="stochastic",
                 seed=seed,
             )
@@ -205,7 +208,7 @@ def plans() -> _Plans:
     reach = np.zeros(full.n_voxels)
     for j in range(source.n_beamlets):
         m = full.column_dense(j).ravel()
-        t = DIJ_TRUNCATION_RELATIVE * m.max()
+        t = THRESHOLD * m.max()
         tail = (m > 0.0) & (m < t)
         variance += np.where(tail, w[j] ** 2 * m * (t - m), 0.0)
         reach += np.where(tail, w[j] * np.maximum(m, t - m), 0.0)

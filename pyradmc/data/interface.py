@@ -7,7 +7,7 @@ Two implementations are planned:
 
 ``analytic``
     Closed-form parameterizations. Fast to stand up, adequate for development and
-    for water-only work, insufficient for final accuracy.
+    for the low-Z media, insufficient for final accuracy.
 
 ``tabulated``
     Interpolated tables (e.g. EPDL/EEDL-derived, or NIST XCOM/ESTAR-derived). Must
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from pyradmc.data.bethe_heitler import BremsScreening
+    from pyradmc.data.goudsmit_saunderson import McKinleyFeshbachLaw
     from pyradmc.data.pair import PairScreening
     from pyradmc.data.tables import CrossSectionTables
 
@@ -120,7 +121,7 @@ class CrossSectionSource(ABC):
         silently answering for a material it has no data for is a silent transport
         bias. The default — the full registry — is for material-*independent*
         sources (test instruments); a calibrated source overrides it with its real
-        coverage (the analytic source: water only; the tabulated source: the
+        coverage (the analytic source: the low-Z registry media; the tabulated source: the
         compiled row count).
         """
         from pyradmc.data.materials import MATERIALS
@@ -141,7 +142,7 @@ class CrossSectionSource(ABC):
 
         The default — unbounded — is for material- and energy-independent test
         instruments. A calibrated source overrides it with what its data actually
-        covers: the analytic source its 20 MeV calibration range, the tabulated
+        covers: the analytic source its 1 GeV calibration range, the tabulated
         source its compiled grid top.
         """
         return math.inf
@@ -306,6 +307,25 @@ class CrossSectionSource(ABC):
             raise ValueError(f"material index {material} beyond this source")
         return moliere_screening(MATERIALS[material].composition, energy)
 
+    def elastic_spin_factor(self, material: int) -> McKinleyFeshbachLaw | None:
+        r"""Return the spin factor of the elastic single-scattering shape, or ``None``.
+
+        :meth:`elastic_screening` gives the screened-Rutherford shape; a source
+        whose elastic data carries the Mott (spin) reduction of large angles
+        returns the :class:`~pyradmc.data.goudsmit_saunderson.McKinleyFeshbachLaw`
+        that multiplies it. The Goudsmit-Saunderson tables are then built with
+        that law, and :meth:`scattering_power` stays the transport moment they are
+        anchored to: the law sets only the shape at a given moment, so a source's
+        shape and moment must come from the same data (``docs/decisions.md``,
+        "Spin factor in the tabulated GS shape").
+
+        ``None`` here: screened Rutherford, the shape whose moment the analytic
+        source computes. A source carrying elastic data with spin overrides it.
+        """
+        if not 0 <= material < self.n_materials:
+            raise ValueError(f"material index {material} beyond this source")
+        return None
+
     def sample_gs_cos_theta(
         self, mean_square_angle: float, energy: float, material: int, rng_state: object
     ) -> float:
@@ -329,7 +349,8 @@ class CrossSectionSource(ABC):
         moment exactly, so the grid resolution perturbs only the shape.
         Missing rows consult the persistent GS grid shared with Warp; a cold
         cache grows to the rectangle of requested nodes without eagerly
-        constructing the full transport window.
+        constructing the full transport window. A material with a spin law
+        (:meth:`elastic_spin_factor`) reads its own law's grid.
         """
         from pyradmc.data.goudsmit_saunderson import gs_grid_nodes
         from pyradmc.physics.gs import sample_gs_cos_theta_bilinear
@@ -337,8 +358,12 @@ class CrossSectionSource(ABC):
         if mean_square_angle <= 0.0:
             return 1.0
         eta = self.elastic_screening(energy, material)
+        law = self.elastic_spin_factor(material)
+        # Screened-Rutherford rows are shared by every material; a law's rows are
+        # the material's own (keyed by material: cheaper to hash than the law).
+        prefix: tuple[int, ...] = () if law is None else (material,)
 
-        cache: dict[tuple[int, int], npt.NDArray[np.float64]] | None = getattr(
+        cache: dict[tuple[int, ...], npt.NDArray[np.float64]] | None = getattr(
             self, "_gs_table_cache", None
         )
         if cache is None:
@@ -356,16 +381,16 @@ class CrossSectionSource(ABC):
         ix, iy = math.floor(fx), math.floor(fy)
 
         def row(i: int, j: int) -> npt.NDArray[np.float64]:
-            table = cache.get((i, j))
+            table = cache.get((*prefix, i, j))
             if table is None:
-                rows = gs_grid_nodes(ix, iy)
+                rows = gs_grid_nodes(ix, iy, law)
                 (
-                    cache[(ix, iy)],
-                    cache[(ix + 1, iy)],
-                    cache[(ix, iy + 1)],
-                    cache[(ix + 1, iy + 1)],
+                    cache[(*prefix, ix, iy)],
+                    cache[(*prefix, ix + 1, iy)],
+                    cache[(*prefix, ix, iy + 1)],
+                    cache[(*prefix, ix + 1, iy + 1)],
                 ) = rows
-                table = cache[(i, j)]
+                table = cache[(*prefix, i, j)]
             return table
 
         return sample_gs_cos_theta_bilinear(

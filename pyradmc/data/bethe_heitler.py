@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -87,6 +88,9 @@ __all__ = [
 _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 _PANELS_PER_DECADE: int = 4
 _PANEL_DECADES: int = 12
+# Integrals kept per process: about four full table builds (seven materials on 1024 nodes).
+# A build takes seconds, and every engine and every beam energy builds its own tables.
+_INTEGRALS_CACHED: int = 32_768
 
 
 class BremsScreening(NamedTuple):
@@ -297,6 +301,7 @@ def _quadrature(
     return nodes, weights
 
 
+@lru_cache(maxsize=_INTEGRALS_CACHED)
 def shape_integrals(
     energy: float, k_cut: float, screening: BremsScreening
 ) -> tuple[float, float, float]:
@@ -313,7 +318,7 @@ def shape_integrals(
     in MeV, MeV and dimensionless; ``above`` and ``count`` are zero for
     ``T <= k_cut``. ``below + above`` is the full radiated-energy integral, so the
     split of the stopping power is exact by construction rather than to
-    quadrature accuracy.
+    quadrature accuracy. A pure function of its arguments, cached per process.
 
     Parameters
     ----------

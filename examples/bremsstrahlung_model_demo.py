@@ -3,9 +3,9 @@
 Two bremsstrahlung models are registered (``PhysicsOptions(bremsstrahlung=...)``):
 
 - ``"thin-target"``: a ``1/k`` photon spectrum, photons emitted along the electron.
-  What ``"auto"`` selects up to ``HIGH_ENERGY_PHYSICS_THRESHOLD_MEV``.
+  An explicit choice only (``"auto"`` selected it at clinical energies until 2026-12-22).
 - ``"bethe-heitler"``: the screened Bethe-Heitler spectrum, photons emitted at an
-  angle of order ``1/gamma``. What ``"auto"`` selects above the threshold.
+  angle of order ``1/gamma``. What ``"auto"`` selects at every energy.
 
 Both are normalized to the same radiative stopping power, so they radiate the same
 energy and differ in how it is shared among photons: the screened spectrum emits more
@@ -19,11 +19,12 @@ cross-section is the central-axis depth dose of a broad beam):
   energy domain: the falloff and the bremsstrahlung tail beyond the practical range.
 - **18 MeV photons**: the bremsstrahlung of the secondary electrons.
 
-All three are below the threshold, so ``"auto"`` runs ``thin-target`` for each of them
-and the ``bethe-heitler`` curves are an explicit choice. The comparison above the
-threshold needs cross-section data that reaches there — the analytic source used here
-ends at 20 MeV and the engines refuse a source beyond it — and is measured, on a
-tabulated compile, in ``tests/validation/test_bethe_heitler_high_energy.py``.
+``"auto"`` runs ``bethe-heitler`` for each of them and the ``thin-target`` curves are an
+explicit choice. Which is closer to TOPAS is tested in
+``tests/validation/test_electron_depth_dose_topas.py``. The comparison above
+``HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`` needs cross-section data that reaches there — the
+analytic source used here ends at 20 MeV and the engines refuse a source beyond it —
+and is measured, on a tabulated compile, in ``tests/validation/test_bethe_heitler_high_energy.py``.
 
 Renders ``bremsstrahlung_model_demo.png`` beside this script and prints the measured
 numbers. Top row: depth dose under both models. Bottom row: their difference in percent

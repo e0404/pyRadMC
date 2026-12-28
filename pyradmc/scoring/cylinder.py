@@ -143,12 +143,16 @@ def common_bin_divisor(widths: np.ndarray, floor: float) -> float:
     """Largest length that divides every width in ``widths``, or ``floor`` if none does.
 
     Why divisibility matters: sub-substep deposits are laid at a *fixed* spacing from
-    the step start, and step starts are pinned to transport voxel faces, so the whole
-    point set is locked to the voxel lattice. If the spacing does not divide the
-    scoring bin width, the two beat against each other and the fixed phase turns that
-    beat into a standing ripple rather than noise. Measured on a 6 / 15 MeV pencil
-    beam over 0.025 cm bins: a 0.010 cm spacing (ratio 2.5) leaves 5.7 / 12.7 percent
-    peak-to-trough, while 0.005 cm (ratio 5) leaves 1.3 / 1.7 percent.
+    the step start (:func:`pyradmc.transport.electron.substep_piece_bounds`), and
+    step starts are pinned to transport voxel faces, so the whole point set is locked
+    to the voxel lattice. If the spacing does not divide the scoring bin width, the
+    two beat against each other and the fixed phase turns that beat into a standing
+    ripple rather than noise. Measured on a 6 / 15 MeV pencil beam over 0.025 cm
+    bins, unpaired: a 0.010 cm spacing (ratio 2.5) leaves 5.7 / 12.7 percent
+    peak-to-trough. A divisor leaves what the angle of the step does: paired against
+    0.0025 cm on the same histories, 0.0125 cm (half a bin, the suggested value)
+    leaves 1.6 / 1.4 percent and 0.005 cm 0.6 / 0.5 percent (docs/decisions.md,
+    "Voxel-lattice artefacts under coarse transport voxels").
 
     Euclid on floats, with a relative tolerance, because bin schedules are built from
     decimal step sizes and their exact float representations are not commensurate.

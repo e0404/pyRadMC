@@ -94,8 +94,8 @@ Stated approximations
   no recoil-electron ejection.
 - **No electron deflection on emission** (the photon's transverse momentum is not
   balanced on the electron) and **no polarization**.
-- **Emission angle to leading order, independent of** :math:`k`:
-  :func:`sample_bremsstrahlung_one_minus_cos_theta`.
+- **Emission angle from formula 2BS** (:func:`sample_bremsstrahlung_2bs_one_minus_cos_theta`):
+  small-angle, extreme-relativistic and Born, with one screening constant per material.
 
 Stated validity: 0.2-300 MeV kinetic energy for the sampling machinery (bounded
 rejection efficiency, test-pinned); the physical accuracy of the *shape* is that of
@@ -113,7 +113,11 @@ __all__ = [
     "bethe_heitler_rejection_bound",
     "bethe_heitler_screening_terms",
     "bethe_heitler_shape",
+    "bremsstrahlung_2bs_bound",
+    "bremsstrahlung_2bs_screening",
+    "bremsstrahlung_2bs_shape",
     "sample_bethe_heitler_photon_energy",
+    "sample_bremsstrahlung_2bs_one_minus_cos_theta",
     "sample_bremsstrahlung_cos_theta",
     "sample_bremsstrahlung_one_minus_cos_theta",
 ]
@@ -298,10 +302,11 @@ def sample_bethe_heitler_photon_energy(
 
 
 def sample_bremsstrahlung_one_minus_cos_theta(energy: float, rng_state: RNGState) -> float:
-    r"""Sample ``1 - cos(theta)`` of the photon relative to the electron direction.
+    r"""Sample ``1 - cos(theta)`` from the leading-order law, independent of ``k``.
 
-    Leading-order angular law: emission isotropic in the electron rest frame,
-    Lorentz-transformed to the laboratory,
+    The proposal distribution of :func:`sample_bremsstrahlung_2bs_one_minus_cos_theta`,
+    which the transport uses. Leading-order angular law: emission isotropic in the
+    electron rest frame, Lorentz-transformed to the laboratory,
 
     .. math::
 
@@ -358,3 +363,133 @@ def sample_bremsstrahlung_cos_theta(energy: float, rng_state: RNGState) -> float
         Per-history RNG state; consumes one uniform.
     """
     return 1.0 - sample_bremsstrahlung_one_minus_cos_theta(energy, rng_state)
+
+
+def bremsstrahlung_2bs_screening(z_ratio: float, g_nuc: float) -> float:
+    r"""Screening constant ``[Z (Z + 1)]^(1/3) / 111^2`` of the 2BS angular law.
+
+    From the material's shape parameters, :math:`g_n^{-2} (1 + r)^{1/3} / 111^2`. Exact
+    for an element (:math:`g_n = Z^{-1/3}`, :math:`r = 1/Z`). For a compound it is the
+    ``Z^2``-weighted geometric mean over the elements, i.e. the mean of the logarithm
+    this constant enters by, weighted by who radiates: the angular CDF is within 0.002
+    of the sum over elements in every registry material (test-pinned).
+
+    Parameters
+    ----------
+    z_ratio, g_nuc
+        See :class:`pyradmc.data.bethe_heitler.BremsScreening`.
+    """
+    return math.pow(1.0 + z_ratio, 1.0 / 3.0) / (12321.0 * g_nuc * g_nuc)
+
+
+def bremsstrahlung_2bs_shape(
+    energy: float, photon_energy: float, y: float, screening: float
+) -> float:
+    r"""Factor of formula 2BS that multiplies the leading-order law :math:`(1 + y)^{-2}`.
+
+    .. math::
+
+        R(y) = 4 x - (1 + \rho)^2 - (1 + \rho^2 - x)
+               \ln\!\left[\left(\frac{k\, m_e c^2}{2 E E'}\right)^2
+                         + \frac{s}{(1 + y)^2}\right],
+        \qquad x = \frac{4 \rho y}{(1 + y)^2}, \quad \rho = E'/E,
+
+    with :math:`y = (\gamma\theta)^2` and :math:`s` from
+    :func:`bremsstrahlung_2bs_screening`. Positive for every photon energy (test-pinned).
+
+    Parameters
+    ----------
+    energy
+        Electron kinetic energy T in MeV.
+    photon_energy
+        Photon energy k in MeV, in (0, T].
+    y
+        Reduced angle squared.
+    screening
+        Screening constant ``s``.
+    """
+    total = energy + ELECTRON_MASS_MEV
+    ratio = (total - photon_energy) / total
+    recoil = 0.5 * photon_energy * ELECTRON_MASS_MEV / (total * (total - photon_energy))
+    inverse = 1.0 / (1.0 + y)
+    x = 4.0 * ratio * (y * inverse) * inverse
+    screened = screening * inverse * inverse
+    return (
+        4.0 * x
+        - (1.0 + ratio) * (1.0 + ratio)
+        - (1.0 + ratio * ratio - x) * math.log(recoil * recoil + screened)
+    )
+
+
+def bremsstrahlung_2bs_bound(
+    energy: float, photon_energy: float, y_max: float, screening: float
+) -> float:
+    r"""Upper bound of :func:`bremsstrahlung_2bs_shape` on ``[0, y_max]``.
+
+    The largest of the values at 0, 1 and ``y_max``, plus half a percent. For soft
+    photons the shape rises towards ``y_max``; near the photon tip, where the recoil
+    term cuts the logarithm off, its maximum is close to ``y = 1`` and exceeds the
+    larger end value by up to 1.86. The three values miss the maximum by at most
+    0.17 percent for Z = 1 to 82 up to 1 GeV (test-pinned on a dense grid).
+
+    Parameters
+    ----------
+    energy, photon_energy, screening
+        See :func:`bremsstrahlung_2bs_shape`.
+    y_max
+        ``y`` of backward emission.
+    """
+    middle = min(1.0, y_max)
+    forward = bremsstrahlung_2bs_shape(energy, photon_energy, 0.0, screening)
+    inner = bremsstrahlung_2bs_shape(energy, photon_energy, middle, screening)
+    backward = bremsstrahlung_2bs_shape(energy, photon_energy, y_max, screening)
+    return 1.005 * max(max(forward, inner), backward)
+
+
+def sample_bremsstrahlung_2bs_one_minus_cos_theta(
+    energy: float, photon_energy: float, z_ratio: float, g_nuc: float, rng_state: RNGState
+) -> float:
+    r"""Sample ``1 - cos(theta)`` of a photon of energy ``k`` from formula 2BS.
+
+    Koch & Motz, Rev. Mod. Phys. 31, 920 (1959), doi:10.1103/RevModPhys.31.920,
+    formula 2BS, differential in photon energy and angle, in the sampling form of
+    Bielajew, Mohan & Chui, NRC report PIRS-0203 (1989):
+
+    .. math::
+
+        p(y) \propto \frac{R(y)}{(1 + y)^2}, \qquad
+        y = \beta (1 + \beta) \gamma^2 (1 - \cos\theta) \ge 0,
+
+    with :math:`R` from :func:`bremsstrahlung_2bs_shape`. The factor
+    :math:`(1 + y)^{-2}` is exactly the law of
+    :func:`sample_bremsstrahlung_one_minus_cos_theta`, which is drawn first and
+    accepted with probability :math:`R / R_{max}`. Averaged over a ``1/k`` spectrum in
+    water-like media that takes 1.2 rounds at 0.2 MeV, 2.0 at 15 MeV and 3.1 at
+    200 MeV, of two uniforms each.
+
+    Stated approximations: 2BS is a Born, extreme-relativistic, small-angle formula. Here
+    it is used at every energy and, through :math:`y`, continued to all angles; below a
+    few MeV it is a reasonable shape rather than an accurate one. EGSnrc and Geant4's
+    option 4 use it over the same range. A compound has one screening constant.
+
+    Parameters
+    ----------
+    energy
+        Electron kinetic energy T in MeV before the emission.
+    photon_energy
+        Photon energy k in MeV, in (0, T].
+    z_ratio, g_nuc
+        Per-material parameters; see :func:`bremsstrahlung_2bs_screening`.
+    rng_state
+        Per-history RNG state.
+    """
+    gamma = (energy + ELECTRON_MASS_MEV) / ELECTRON_MASS_MEV
+    beta = math.sqrt(energy * (energy + 2.0 * ELECTRON_MASS_MEV)) / (energy + ELECTRON_MASS_MEV)
+    scale = beta * (1.0 + beta) * gamma * gamma
+    screening = bremsstrahlung_2bs_screening(z_ratio, g_nuc)
+    bound = bremsstrahlung_2bs_bound(energy, photon_energy, 2.0 * scale, screening)
+    while True:
+        one_minus_cos = sample_bremsstrahlung_one_minus_cos_theta(energy, rng_state)
+        shape = bremsstrahlung_2bs_shape(energy, photon_energy, scale * one_minus_cos, screening)
+        if uniform(rng_state) * bound <= shape:
+            return one_minus_cos

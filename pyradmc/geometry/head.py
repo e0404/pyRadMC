@@ -79,7 +79,7 @@ from pyradmc.geometry.phasespace import (
     IAEA_PHOTON,
     InMemoryPhaseSpaceSource,
 )
-from pyradmc.geometry.source import Source
+from pyradmc.geometry.source import Source, resolve_unset_kinds
 
 __all__ = ["AirColumn", "presolve_head"]
 
@@ -425,7 +425,8 @@ def presolve_head(
     resolved, frame = resolve_presolve(stack, frame, air, exit_z, mode)
 
     columns = source.sample_batch(seed, 0, n_histories)
-    if not np.all(columns["particle_type"] == IAEA_PHOTON):
+    # The pre-solve has no primary_kind: an unset kind (code 0) is a photon here.
+    if not np.all(resolve_unset_kinds(columns["particle_type"], "photon") == IAEA_PHOTON):
         raise ValueError("the pre-solve transports photon sources only")
     energy = columns["energy"].astype(np.float64)
     points = np.stack([columns["x"], columns["y"], columns["z"]], axis=1).astype(np.float64)

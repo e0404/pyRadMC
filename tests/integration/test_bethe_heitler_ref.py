@@ -54,8 +54,10 @@ from pyradmc.rng.host import HostRNG
 from pyradmc.transport.electron import electron_steps
 from pyradmc.transport.particles import ELECTRON, PHOTON, StackEntry
 from tests.conftest import SEED
+from tests.physics.test_bethe_heitler_sampling import effective_charge, two_bs_cdf
 
 BETHE_HEITLER = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
+THIN_TARGET = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="thin-target")
 ENERGY_MEV = 15.0
 SLAB_CM = 0.5
 N_ELECTRONS = 12_000
@@ -64,10 +66,9 @@ N_ELECTRONS = 12_000
 class _WideAnalyticWater(AnalyticCrossSections):
     """Test instrument: analytic water declaring a 250 MeV energy domain.
 
-    The analytic source ends at 20 MeV (its pair and radiative calibration), so no
-    shipped analytic run reaches the 30 MeV threshold of ``"auto"``. This instrument
-    declares the wider domain the way ``tests/unit/test_energy_domain.py`` does, to
-    exercise the *mechanics* above the threshold without the EPICS libraries: the
+    The analytic source now reaches 1 GeV; this instrument keeps the declared domain
+    at 250 MeV so the grids these mechanics tests build stay small. It exercises the
+    *mechanics* above the 30 MeV threshold of ``"auto"`` without the EPICS libraries: the
     restricted-range and bremsstrahlung grids extend to the declared domain, the
     collision stopping power is Berger-Seltzer and the radiative stopping power
     follows ESTAR to 1 GeV, both valid there. Its photon data is the analytic fit
@@ -176,7 +177,7 @@ def bethe_heitler() -> _SlabTally:
 
 @pytest.fixture(scope="module")
 def thin_target() -> _SlabTally:
-    return _cross_slab(CLINICAL_PHYSICS, stream=2)
+    return _cross_slab(THIN_TARGET, stream=2)
 
 
 # -- analytic expectations along the slab ------------------------------------------
@@ -471,25 +472,34 @@ class TestRadiativeStraggling:
 
 
 class TestEmissionAngle:
-    def test_half_the_photons_leave_inside_the_one_over_gamma_cone(
-        self, bethe_heitler: _SlabTally
-    ) -> None:
-        """The median of the angular law is cos(theta) = beta, exactly.
+    def test_photons_leave_at_the_2bs_angle(self, bethe_heitler: _SlabTally) -> None:
+        """The fraction inside the ``1/gamma`` cone (cos(theta) > beta) is formula 2BS's.
 
         Photons of electrons that have thrown no delta ray, in water that does not
-        scatter: the angle to the beam axis is the emission angle. The cone is
-        evaluated at the mid-slab energy; across the slab it moves by 7 percent,
-        which shifts the inside fraction by under one percent.
+        scatter: the angle to the beam axis is the emission angle. The leading-order
+        law would put exactly half inside; 2BS, averaged over the photon spectrum,
+        puts 0.43. Evaluated at the mid-slab energy; across the slab the cone moves by
+        7 percent, which shifts the inside fraction by under one percent.
         """
         xs = AnalyticCrossSections()
-        total = _energy_at_depth(xs, 0.5 * SLAB_CM) + ELECTRON_MASS_MEV
+        energy = _energy_at_depth(xs, 0.5 * SLAB_CM)
+        total = energy + ELECTRON_MASS_MEV
         one_minus_beta = (ELECTRON_MASS_MEV / total) ** 2 / (
             1.0 + math.sqrt(1.0 - (ELECTRON_MASS_MEV / total) ** 2)
         )
+        screening = xs.bremsstrahlung_screening(WATER)[:5]
+        k = np.geomspace(PCUT_MEV, energy, 60)
+        weight = np.array([bethe_heitler_shape(energy, float(v), *screening) for v in k])
+        charge = ((effective_charge(WATER), 1.0),)
+        cone = np.array([one_minus_beta])
+        inside_at_k = [two_bs_cdf(cone, energy, float(v), charge)[0] for v in k]
+        expected = float(np.average(inside_at_k, weights=weight))
+
         x = bethe_heitler.axis_one_minus_cos
         assert x.size > 500
         inside = int(np.count_nonzero(x < one_minus_beta))
-        assert stats.binomtest(inside, x.size, 0.5).pvalue > 0.01
+        assert expected == pytest.approx(0.43, abs=0.02)
+        assert stats.binomtest(inside, x.size, expected).pvalue > 0.01
 
     def test_thin_target_photons_are_collinear(self, thin_target: _SlabTally) -> None:
         """The thin-target model emits along the electron: nothing leaves the axis."""
@@ -556,9 +566,9 @@ def test_auto_selects_the_model_above_the_threshold_end_to_end(
     assert balance == pytest.approx(result.energy_emitted, rel=1.0e-9)
 
 
-@pytest.mark.parametrize("energy", [40.0, 80.0, 200.0])
+@pytest.mark.parametrize("energy", [1100.0, 2000.0])
 def test_the_analytic_source_refuses_a_run_above_its_domain(energy: float) -> None:
-    """Fail closed: no model choice makes analytic data answer above 20 MeV."""
+    """Fail closed: no model choice makes analytic data answer above its 1 GeV top."""
     grid = VoxelGrid.uniform_water(shape=(1, 1, 8), spacing=(20.0, 20.0, 0.5))
     engine = ReferenceEngine(
         grid=grid,

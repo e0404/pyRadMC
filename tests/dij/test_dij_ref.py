@@ -14,13 +14,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource, ParallelBeamSource
 from pyradmc.rng.host import HostRNG
 from tests.conftest import SEED, assert_chi2_consistent_batched
+
+FORMER_DEFAULT = 1.0e-3  # the photon Dij default until 2026-12-10
 
 FIELD_X = (2.0, 14.0)
 FIELD_Y = (2.0, 14.0)
@@ -183,7 +184,7 @@ class TestBookkeeping:
         )
         assert dij.energy_emitted == pytest.approx(600 * ENERGY, rel=1.0e-12)
 
-    def test_default_truncation_sparsifies_but_keeps_the_high_dose_region(self) -> None:
+    def test_truncation_sparsifies_but_keeps_the_high_dose_region(self) -> None:
         # Runs under the shipped correlated default: truncation logic is
         # mapping-independent, so it is certified where it lives. The scatter
         # tail the non-vacuity guard needs is realization-dependent, though,
@@ -198,8 +199,10 @@ class TestBookkeeping:
             transport_electrons=False,
         )
         full = engine.run_dij(truncation=0.0, **kwargs)
-        cut = engine.run_dij(**kwargs)  # default DIJ_TRUNCATION_RELATIVE
-        assert cut.truncation == DIJ_TRUNCATION_RELATIVE
+        # 1e-3, the photon default until 2026-12-10: this case's tail is sized for it
+        # (at the 1e-4 default, 800 histories leave nothing below the threshold).
+        cut = engine.run_dij(truncation=FORMER_DEFAULT, **kwargs)
+        assert cut.truncation == FORMER_DEFAULT
         assert cut.indices.size < full.indices.size
         for j in range(4):
             col_full = full.column_dense(j)

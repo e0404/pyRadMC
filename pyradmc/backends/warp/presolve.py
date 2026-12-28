@@ -31,7 +31,7 @@ from pyradmc.backends.warp.physics import warp_physics
 from pyradmc.geometry.collimation import BeamLimitingStack, CompiledStack
 from pyradmc.geometry.head import AirColumn, _MuTables, mu_tables, resolve_presolve
 from pyradmc.geometry.phasespace import IAEA_ELECTRON, IAEA_PHOTON, InMemoryPhaseSpaceSource
-from pyradmc.geometry.source import Source
+from pyradmc.geometry.source import Source, resolve_unset_kinds
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform
 
 __all__ = [
@@ -665,7 +665,8 @@ def presolve_head_device(
     resolved, _frame = resolve_presolve(stack, None, air, exit_z, mode)
 
     columns = source.sample_batch(seed, 0, n_histories)
-    if not np.all(columns["particle_type"] == IAEA_PHOTON):
+    # The pre-solve has no primary_kind: an unset kind (code 0) is a photon here.
+    if not np.all(resolve_unset_kinds(columns["particle_type"], "photon") == IAEA_PHOTON):
         raise ValueError("the pre-solve transports photon sources only")
 
     pairs: tuple[tuple[int, float], ...] = tuple(

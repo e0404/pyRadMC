@@ -24,9 +24,16 @@ from pyradmc.backends.warp.engine import (  # noqa: E402
     _CHUNK_SIZE_FALLBACK,
     _GROUP_SIZE_CAP,
     _QUEUE_BYTES_PER_SLOT,
+    _QUEUE_FACTOR_BASELINE,
+    _QUEUE_FACTOR_MARGIN,
+    _QUEUE_MIN_HISTORIES,
+    _QUEUE_PEAK_PER_HISTORY,
     _auto_chunk_size,
     _auto_group_size,
+    _auto_queue_factor,
     _queue_bytes,
+    _queue_peak_per_history,
+    _QueueSizing,
     _upload_queue,
 )
 
@@ -108,6 +115,84 @@ class TestAutoChunkSize:
         if not wp.is_cuda_available():
             pytest.skip("no CUDA device")
         assert _auto_chunk_size("cuda:0", 64) <= _auto_chunk_size("cuda:0", 16)
+
+
+class TestAutoQueueFactor:
+    """The default capacity is derived from what the run's showers queue.
+
+    The table under it is a measurement (docs/decisions.md, 2026-12-04): the peak
+    occupancy of the fullest queue per chunk history, for showers fully contained
+    in water. These tests pin the policy's shape, not the numbers.
+    """
+
+    def test_photon_and_clinical_runs_keep_the_historic_factor(self) -> None:
+        """6 MV / 18 MV peak at about one queued particle per history: 16 is ample."""
+        for energy in (1.0, 6.0, 18.0, 20.0, 25.0):
+            assert _auto_queue_factor(energy) == _QUEUE_FACTOR_BASELINE
+
+    def test_monotone_in_energy(self) -> None:
+        energies = [1.0, 6.0, 20.0, 50.0, 80.0, 100.0, 150.0, 200.0, 250.0, 400.0, 1000.0]
+        factors = [_auto_queue_factor(e) for e in energies]
+        assert factors == sorted(factors)
+
+    def test_vhee_exceeds_the_measured_peak_by_the_margin(self) -> None:
+        for energy, peak in _QUEUE_PEAK_PER_HISTORY:
+            assert _auto_queue_factor(energy) >= _QUEUE_FACTOR_MARGIN * peak
+        assert _auto_queue_factor(200.0) > _QUEUE_FACTOR_BASELINE  # the bug: 16 overflowed
+
+    def test_beyond_the_table_it_grows_proportionally(self) -> None:
+        """The measured peak grows slower than the energy; extrapolating it
+        proportionally over-, never under-states it."""
+        top, peak = _QUEUE_PEAK_PER_HISTORY[-1]
+        assert _queue_peak_per_history(2 * top) == pytest.approx(2 * peak)
+
+    def test_a_lower_electron_cutoff_raises_the_factor(self) -> None:
+        """Delta rays are made above ECUT, about 1/ECUT of them; a raised cutoff
+        never lowers the factor below the default cutoff's."""
+        assert _auto_queue_factor(200.0, ecut_mev=0.05) > _auto_queue_factor(200.0)
+        assert _auto_queue_factor(200.0, ecut_mev=1.0) == _auto_queue_factor(200.0)
+
+
+class TestQueueSizing:
+    def test_an_explicit_factor_is_used_as_given(self) -> None:
+        sizing = _QueueSizing.resolve(7, energy_mev=200.0, ecut_mev=0.2)
+        assert sizing.factor == 7
+        assert sizing.capacity(100) == 700  # no floor: exactly chunk * factor, as before
+
+    def test_auto_takes_the_energy_rule_and_floors_small_chunks(self) -> None:
+        """A small chunk averages few showers; its peak per history scatters
+        widely (one 200 MeV history queued up to 62 measured), so the capacity is
+        never sized for fewer than ``_QUEUE_MIN_HISTORIES`` histories."""
+        sizing = _QueueSizing.resolve(None, energy_mev=200.0, ecut_mev=0.2)
+        assert sizing.factor == _auto_queue_factor(200.0)
+        assert sizing.capacity(1) == sizing.factor * _QUEUE_MIN_HISTORIES
+        big = 10 * _QUEUE_MIN_HISTORIES
+        assert sizing.capacity(big) == sizing.factor * big
+
+
+class TestAutoChunkCache:
+    def test_the_cache_is_keyed_on_the_factor(self, monkeypatch) -> None:
+        """A larger factor must re-size the chunk, not reuse the one sized for 16."""
+        import pyradmc.backends.warp.engine as engine_module
+        from pyradmc.data.analytic import AnalyticCrossSections
+        from pyradmc.geometry.grid import VoxelGrid
+
+        seen = []
+
+        def fake(device: str, queue_factor: int) -> int:
+            seen.append(queue_factor)
+            return 1_000_000 // queue_factor
+
+        monkeypatch.setattr(engine_module, "_auto_chunk_size", fake)
+        grid = VoxelGrid.uniform_water(shape=(2, 2, 2), spacing=(1.0, 1.0, 1.0))
+        engine = engine_module.WarpEngine(
+            grid=grid,
+            cross_sections=AnalyticCrossSections(geometry_densities=((0, 1.0),)),
+        )
+        assert engine._chunk_histories("cpu", 16) == 62_500
+        assert engine._chunk_histories("cpu", 40) == 25_000
+        assert engine._chunk_histories("cpu", 16) == 62_500
+        assert seen == [16, 40]
 
 
 class TestTruncationLayout:

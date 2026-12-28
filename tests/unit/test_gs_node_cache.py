@@ -17,6 +17,7 @@ def isolated_caches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gs, "_grid_cache", {})
     monkeypatch.setattr(gs, "_lazy_grid_cache", {})
     monkeypatch.setattr(gs, "_node_cache", {})
+    monkeypatch.setattr(gs, "_row_cache", {})
 
 
 SCRIPT = """
@@ -104,7 +105,7 @@ def test_lazy_extension_reuses_every_existing_node(
     assert not last.flags.writeable
     stored = gs._load_grid_cache(gs._grid_cache_file(tmp_path))
     assert stored is not None
-    assert stored.values.shape == (2, 2, 512)
+    assert stored.values.shape == (2, 2, 513)
     assert stored.values[0, 0].tobytes() == first.tobytes()
 
 
@@ -122,7 +123,7 @@ def test_threaded_reference_misses_share_the_grid(
     assert all(row.tobytes() == rows[0].tobytes() for row in rows)
     stored = gs._load_grid_cache(gs._grid_cache_file(tmp_path))
     assert stored is not None
-    assert stored.values.shape == (1, 1, 512)
+    assert stored.values.shape == (1, 1, 513)
     assert not list(tmp_path.glob("*.partial*"))
 
 
@@ -177,15 +178,13 @@ def test_nontrivial_stored_nodes_are_reused_bit_for_bit(
 
     monkeypatch.setattr(gs, "_GS_GRID_CACHE_DIR", tmp_path)
     values = np.stack(
-        [
-            [gs.gs_scaled_deflection_table(math.exp(i / 4), math.exp(j / 4)) for j in (-25, -24)]
-            for i in (-47, -46)
-        ]
+        [[gs.gs_node_row(math.exp(i / 4), math.exp(j / 4)) for j in (-25, -24)] for i in (-47, -46)]
     )
     assert np.any(values != 0)
     assert values[0, 0].tobytes() != values[1, 1].tobytes()
     gs._save_grid_cache(gs._grid_cache_file(tmp_path), gs.GSGridTables(values, -47, -25, 512, 4.0))
     gs._node_cache.clear()
+    gs._row_cache.clear()
 
     def refuse(*args: object, **kwargs: object) -> None:
         raise AssertionError("stored nontrivial nodes must not rebuild")
@@ -250,7 +249,7 @@ def test_sampler_saves_a_whole_bracket_once(
     rng = HostRNG().init_state(42, 0)
     xs.sample_gs_cos_theta(1e-12, 1.0, 0, rng)
     xs.sample_gs_cos_theta(1e-12, 1.0, 0, rng)
-    assert saves == [(2, 2, 512)]
+    assert saves == [(2, 2, 513)]
 
 
 def test_lazy_fill_uses_column_workers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,9 +289,8 @@ def test_mu_resolution_is_part_of_both_cache_keys(
     assert gs._grid_cache_file(tmp_path) != before
     monkeypatch.setattr(gs, "_GS_GRID_CACHE_DIR", tmp_path)
     row = gs.gs_grid_node(-46, -111)
-    assert (
-        gs._node_cache[(math.exp(-46 / 4), math.exp(-111 / 4), 512, 2048, gs._RAW_SAMPLES)] is row
-    )
+    assert gs._row_cache[(math.exp(-46 / 4), math.exp(-111 / 4), 512, 2048, gs._RAW_SAMPLES)] is row
+    assert not any(key[3] == 4096 for key in gs._row_cache)
     assert not any(key[3] == 4096 for key in gs._node_cache)
 
 
@@ -352,25 +350,26 @@ def test_failed_save_removes_partial_and_preserves_existing_file(
     assert not list(tmp_path.glob("*.partial*"))
 
 
-def test_legacy_default_mu_cache_is_reused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_version_one_grids_are_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Version-1 grids (512-entry rows, legacy VHEE nodes) are never reused.
+
+    Both version-1 identities are written: with the inverse-CDF resolution in the
+    key, and the older one without it. Version 2 rows carry the widest-bin
+    parameter and rebuilt VHEE nodes, so neither may be read.
+    """
     import hashlib
 
     import pyradmc.data.goudsmit_saunderson as gs
 
-    # Historical key: inverse-CDF resolution was implicitly fixed at 4096.
-    key = gs._grid_cache_key()[:-1]
-    path = tmp_path / f"gs-grid-{hashlib.sha256(repr(key).encode()).hexdigest()[:16]}.npz"
-    np.savez(path, values=np.ones((2, 2, 512)), ix0=-46, iy0=-111, key=repr(key))
+    key = gs._grid_cache_key()
+    for old in ((1, *key[1:12]), (1, *key[1:11])):
+        path = tmp_path / f"gs-grid-{hashlib.sha256(repr(old).encode()).hexdigest()[:16]}.npz"
+        np.savez(path, values=np.ones((2, 2, 512)), ix0=-46, iy0=-111, key=repr(old))
     monkeypatch.setattr(gs, "_GS_GRID_CACHE_DIR", tmp_path)
-
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the compatible legacy grid must be reused")
-
-    monkeypatch.setattr(gs, "_gs_raw_cosines", refuse)
-    rows = gs.gs_grid_nodes(-46, -111)
-    assert all(np.array_equal(row, np.ones(512)) for row in rows)
-    monkeypatch.setattr(gs, "_GS_TABLE_MU_BINS", 2048)
     assert gs._load_grid_cache(gs._grid_cache_file(tmp_path)) is None
+    rows = gs.gs_grid_nodes(-46, -111)
+    assert all(row.shape == (513,) for row in rows)
+    assert not any(np.array_equal(row[:512], np.ones(512)) for row in rows)
 
 
 def test_parallel_extension_rebuilds_identical_nontrivial_rows(

@@ -23,7 +23,7 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource, PencilBeamSource, Primary, Source
 from pyradmc.physics_options import CLINICAL_PHYSICS
 from pyradmc.rng import RNGState
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 from tests.integration.test_bethe_heitler_ref import _WideAnalyticWater
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
@@ -35,7 +35,12 @@ DEVICES = [
     pytest.param("cuda:0", marks=pytest.mark.gpu),
 ]
 BETHE_HEITLER = PhysicsOptions(pair="bethe-heitler")
+UNIFORM_SPLIT = PhysicsOptions(pair="uniform-split")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, pair="bethe-heitler")
+# The kernel and table tests isolate this model: with the 1/k spectrum the electron
+# kernel is the shared module's and takes no model data of its own.
+SIMPLE = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="thin-target")
+MODEL_ALONE = dataclasses.replace(SIMPLE, pair="bethe-heitler")
 ENERGY_MEV = 18.0
 
 
@@ -130,14 +135,14 @@ def test_device_dij_runs_the_model(device: str) -> None:
     common = dict(n_histories_per_beamlet=2_000, n_batches=4, seed=SEED)
     host = engine.run_dij(_beamlets(), **common, physics=BETHE_HEITLER)
     on_device = engine.run_dij_device(_beamlets(), **common, physics=BETHE_HEITLER).to_host()
-    default = engine.run_dij_device(_beamlets(), **common).to_host()
+    split = engine.run_dij_device(_beamlets(), **common, physics=UNIFORM_SPLIT).to_host()
 
     dose = on_device.dose_csc()
     assert dose.nnz > 0
     assert on_device.provenance is not None
     assert on_device.provenance.physics == RESOLVED
     assert (dose != host.dose_csc()).nnz == 0
-    assert (dose != default.dose_csc()).nnz > 0
+    assert (dose != split.dose_csc()).nnz > 0
     _closes(on_device)
 
 
@@ -156,16 +161,16 @@ def test_the_model_changes_the_transported_histories(device: str) -> None:
     engine = _engine(_phantom(), device)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED)
     default = engine.run(_beam(), **common)
-    split = engine.run(_beam(), **common, physics=PhysicsOptions(pair="uniform-split"))
+    split = engine.run(_beam(), **common, physics=UNIFORM_SPLIT)
     shared = engine.run(_beam(), **common, physics=BETHE_HEITLER)
-    assert split.dose.tobytes() == default.dose.tobytes()  # "auto" is the uniform split
-    assert shared.dose.tobytes() != default.dose.tobytes()
+    assert shared.dose.tobytes() == default.dose.tobytes()  # "auto" is bethe-heitler
+    assert split.dose.tobytes() != default.dose.tobytes()
 
 
 def test_kerma_mode_does_not_read_the_model(device: str) -> None:
     engine = _engine(_phantom(), device)
     common = dict(n_histories=4_000, n_batches=4, seed=SEED, transport_electrons=False)
-    split = engine.run(_beam(), **common)
+    split = engine.run(_beam(), **common, physics=UNIFORM_SPLIT)
     shared = engine.run(_beam(), **common, physics=BETHE_HEITLER)
     assert split.dose.tobytes() == shared.dose.tobytes()
 
@@ -213,16 +218,16 @@ class TestOneKernelPerModel:
         from pyradmc.backends.warp import kernels
 
         engine = _engine(_phantom())
-        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
-        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        default = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
+        model = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         assert default.pair_model == kernels.PAIR_UNIFORM_SPLIT
         assert model.pair_model == kernels.PAIR_BETHE_HEITLER
-        assert kernels.photon_kernel_for(default) is kernels.photon_kernel
-        assert kernels.photon_kernel_for(model) is kernels.make_photon_kernel(
-            kernels.PAIR_BETHE_HEITLER
-        )
+        assert kernels.photon_kernel_for(default, kernels.AIR_GAP_VACUUM) is kernels.photon_kernel
+        assert kernels.photon_kernel_for(
+            model, kernels.AIR_GAP_VACUUM
+        ) is kernels.make_photon_kernel(kernels.PAIR_BETHE_HEITLER)
         # The pair model does not touch the electron kernel.
-        assert kernels.electron_kernel_for(model) is kernels.electron_kernel
+        assert kernels.electron_kernel_for(model, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
 
     def test_concurrent_lanes_run_the_model(self, device: str) -> None:
         """Lanes launch from host threads; the model's module is loaded before them."""
@@ -246,7 +251,7 @@ class TestOneKernelPerModel:
 class TestModelData:
     def test_the_screening_scalars_are_the_interface_values(self) -> None:
         engine = _engine(_phantom())
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
         model = engine._photon_model_tables_for(tab, "cpu")
         screening = model.pair_screening.numpy()
         assert screening.shape == (engine.cross_sections.n_materials, 3)
@@ -260,7 +265,7 @@ class TestModelData:
 
         assert "pair_screening" not in kernels.Tables.vars
         engine = _engine(_phantom())
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=SIMPLE)
         assert engine._photon_model_tables_for(tab, "cpu") == 0
         with pytest.raises(RuntimeError, match="without model data"):
             engine._photon_model_tables_for(kernels.Tables(), "cpu")
@@ -280,8 +285,11 @@ def test_auto_above_the_threshold_runs_the_model(device: str, energy: float) -> 
     assert auto.provenance is not None
     assert auto.provenance.physics.pair == "bethe-heitler"
     _closes(auto)
-    with pytest.raises(ValueError, match="energy domain"):
-        _engine(grid, device).run(beam, **common)
+    above = PencilBeamSource(
+        energy=1000.0 + energy, position=(30.0, 30.0, -0.5), direction=(0, 0, 1.0)
+    )
+    with pytest.raises(ValueError, match="energy domain"):  # the analytic source ends at 1 GeV
+        _engine(grid, device).run(above, **common)
 
 
 # -- signed weights ------------------------------------------------------------------

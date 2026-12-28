@@ -50,7 +50,11 @@ _R50_REPLICATES = 8
 
 
 def _equilibrated_electron_beam(
-    energy: float, n_z: int, n_histories: int, seed: int = SEED
+    energy: float,
+    n_z: int,
+    n_histories: int,
+    seed: int = SEED,
+    tables: TabulatedData | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Broad-beam depth dose with lateral equilibrium: returns (depth, central dose).
 
@@ -59,11 +63,17 @@ def _equilibrated_electron_beam(
     10 MeV, so out-scatter across the beam edge is replaced from outside and the
     central depth dose is that of an infinitely broad beam. A beam filling the
     phantom face (the historic geometry) has no such replacement and reads R50 low.
+    ``tables`` transports through compiled EPICS tables instead of the analytic set.
     """
     r_csda = AnalyticCrossSections().csda_range(energy, WATER)
     dz = 1.5 * r_csda / n_z
     grid = VoxelGrid.uniform_water(shape=(12, 12, n_z), spacing=(2.0, 2.0, dz))
-    xs = AnalyticCrossSections(geometry_densities=grid.max_density_by_material())
+    densities = grid.max_density_by_material()
+    xs: AnalyticCrossSections | TabulatedCrossSections
+    if tables is None:
+        xs = AnalyticCrossSections(geometry_densities=densities)
+    else:
+        xs = TabulatedCrossSections(tables, geometry_densities=densities)
     source = ParallelBeamSource(energy=energy, z=-0.5, x_range=(4.0, 20.0), y_range=(4.0, 20.0))
     engine = ReferenceEngine(grid=grid, cross_sections=xs, rng=HostRNG())
     result = engine.run(
@@ -84,7 +94,11 @@ def _r50(depth: np.ndarray, dose_z: np.ndarray) -> float:
 
 
 def _r50_with_uncertainty(
-    energy: float, n_z: int, n_histories: int, n_replicates: int = _R50_REPLICATES
+    energy: float,
+    n_z: int,
+    n_histories: int,
+    n_replicates: int = _R50_REPLICATES,
+    tables: TabulatedData | None = None,
 ) -> tuple[float, float]:
     """R50 of the pooled depth dose and the standard error of that estimate, in cm.
 
@@ -103,7 +117,9 @@ def _r50_with_uncertainty(
     """
     per_replicate = n_histories // n_replicates
     curves = [
-        _equilibrated_electron_beam(energy, n_z=n_z, n_histories=per_replicate, seed=SEED + k)
+        _equilibrated_electron_beam(
+            energy, n_z=n_z, n_histories=per_replicate, seed=SEED + k, tables=tables
+        )
         for k in range(n_replicates)
     ]
     depth = curves[0][0]
@@ -145,6 +161,51 @@ def test_electron_r50_matches_egs4_broad_beam(energy: float) -> None:
     )
     assert abs(r50 / reference - 1.0) < _R50_TOLERANCE, (
         f"R50({energy} MeV) = {r50:.3f} +- {sem:.3f} cm vs EGS4 {reference:.3f} cm "
+        f"(ratio {r50 / reference:.3f}, deviation {abs(r50 - reference) / sem:.1f} "
+        f"sigma; RB86 Table III)"
+    )
+
+
+@pytest.fixture(scope="module")
+def epics_water_electrons() -> TabulatedData:
+    """Water compiled from EPICS to 12 MeV for the electron R50 gate; skip without data."""
+    epdl = os.environ.get("PYRADMC_EPDL_PATH")
+    eedl = os.environ.get("PYRADMC_EEDL_PATH")
+    if not (epdl and Path(epdl).is_file() and eedl and Path(eedl).is_file()):
+        pytest.skip("set PYRADMC_EPDL_PATH and PYRADMC_EEDL_PATH for the EPICS R50 gate")
+    return compile_water(
+        Path(epdl).read_text(encoding="latin-1"),
+        Path(eedl).read_text(encoding="latin-1"),
+        e_max=12.0,
+    )
+
+
+@pytest.mark.validation
+@pytest.mark.parametrize("energy", [3.0, 5.0, 8.0, 10.0])
+def test_epics_electron_r50_matches_egs4_broad_beam(
+    energy: float, epics_water_electrons: TabulatedData
+) -> None:
+    """The analytic R50 gate above, through the compiled EPICS tables.
+
+    The tables take their nuclear scattering power from EEDL, whose elastic angular
+    shape is tabulated at 0.256 MeV and next at 10 MeV; every clinical electron beam
+    ends its tracks in that gap. Until 2026-12-17 the gap's ``<1-mu>`` was
+    interpolated log-log and the scattering power read 1.1 to 1.27 times the anchor at
+    1 to 6 MeV: a 6 MeV pencil's R50 came out 1.3 mm short of TOPAS while the
+    analytic set, the only one this gate covered, read 0.2 mm short. Same reference,
+    estimator and 4 percent tolerance as the analytic gate.
+    """
+    r50, sem = _r50_with_uncertainty(
+        energy, n_z=60, n_histories=16_000, tables=epics_water_electrons
+    )
+    reference = _RB86_R50_CM[energy]
+    assert 2.0 * sem < _R50_TOLERANCE * reference, (
+        f"R50({energy} MeV) standard error {sem:.3f} cm is too large for a "
+        f"{_R50_TOLERANCE:.0%} gate on {reference:.3f} cm. Diagnose the added variance; "
+        f"do not open the tolerance."
+    )
+    assert abs(r50 / reference - 1.0) < _R50_TOLERANCE, (
+        f"EPICS R50({energy} MeV) = {r50:.3f} +- {sem:.3f} cm vs EGS4 {reference:.3f} cm "
         f"(ratio {r50 / reference:.3f}, deviation {abs(r50 - reference) / sem:.1f} "
         f"sigma; RB86 Table III)"
     )

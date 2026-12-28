@@ -190,11 +190,10 @@ class TestKernelShape:
 
 
 class TestElectronPrimaries:
-    """``primary_kind='electron'`` — the existing range-validation instrument.
+    """``primary_kind='electron'``, read out in depth-and-radius binning.
 
-    Electron *beams* as a clinical modality stay out of scope (AGENTS.md 6); this
-    exercises the same sanctioned instrument the engine already documents, now read
-    out in the depth-and-radius binning where an electron range is legible.
+    The depth-and-radius binning is where an electron range is legible. Electron
+    beams are in scope but not yet certified (AGENTS.md sections 1 and 8).
     """
 
     def test_electron_pencil_beam_stops_within_its_csda_range(self) -> None:

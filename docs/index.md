@@ -1,6 +1,7 @@
 # pyRadMC
 
-Fast photon Monte Carlo dose engine for radiotherapy treatment planning.
+Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
+very-high-energy electron (VHEE) beams.
 
 !!! warning "Pre-1.0 research software"
 
@@ -22,9 +23,10 @@ Because RNG streams are pure functions of `(seed, history)` and scoring is assoc
 fixed-point, *how* beamlets are scheduled — grouping, chunking, batch merging, which GPU
 gets which column — cannot change the matrix by one bit. That is test-pinned, along with
 per-column statistical equivalence to the reference oracle and DVH-endpoint tests of
-the column truncation. The default, hard truncation removes a dose that grows with the
-histories per beamlet; an opt-in stochastic mode removes that bias at the price of
-per-voxel noise ([validation status](validation.md) states both).
+the column truncation. The default, hard truncation (at 1e-4 of the column maximum)
+removes a dose that grows with the histories per beamlet, small at that threshold in
+the target and larger in the low-dose region; an opt-in stochastic mode removes that
+bias at the price of per-voxel noise ([validation status](validation.md) states both).
 
 Measured end to end on a laptop RTX 4070 at planning statistics: **~1.1e7 histories/s**,
 i.e. a 100-beamlet 6 MeV field at 2–3 % per-beamlet sigma in single-digit seconds.
@@ -40,8 +42,8 @@ enough for beamlet-resolved planning, and readable.
 
 - **DPM-class physics.** Macroscopic condensed-history electron transport with a random
   hinge and a Goudsmit-Saunderson multiple-scattering model (the shipped default);
-  Woodcock delta tracking for photons. Tuned for 1 to 20 MeV in low-Z media. It is not a
-  general-purpose Monte Carlo code.
+  Woodcock delta tracking for photons. Tuned for photon beams of 1 to 20 MeV and electron
+  beams up to VHEE energies in low-Z media. It is not a general-purpose Monte Carlo code.
 - **Single-source, dual-target.** Physics routines are pure, scalar, allocation-free
   functions compiled to CPU and CUDA through [Warp](https://github.com/NVIDIA/warp). A
   pure-NumPy reference backend is the correctness oracle and is never optimized.
@@ -61,7 +63,7 @@ enough for beamlet-resolved planning, and readable.
 - No denoising of the Dij. The optimizer exploits statistical noise; it exploits
   denoising bias too, and the latter is spatially correlated and therefore worse.
 - No general geometry. Rectilinear voxel grids only.
-- No non-photon primaries as a clinical modality.
+- No hadron or ion beams.
 - No treatment-planning system in the core.
 
 ## Two things to know before you trust a number

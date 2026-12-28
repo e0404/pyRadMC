@@ -51,15 +51,15 @@ from pyradmc.data.materials import WATER
 from pyradmc.data.positron import annihilation_dcs_per_electron, bhabha_dcs_per_electron
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import PencilBeamSource, Primary, Source
-from pyradmc.physics_options import CLINICAL_PHYSICS, ResolvedPhysics
+from pyradmc.physics_options import ResolvedPhysics
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
 from pyradmc.transport.electron import electron_steps
 from pyradmc.transport.particles import ELECTRON, PHOTON, StackEntry
-from tests.conftest import SEED
+from tests.conftest import SEED, SIMPLE_PHYSICS
 from tests.integration.test_bethe_heitler_ref import _StraightLineWater, _WideAnalyticWater
 
-IN_FLIGHT = dataclasses.replace(CLINICAL_PHYSICS, positron="bhabha-in-flight")
+IN_FLIGHT = dataclasses.replace(SIMPLE_PHYSICS, positron="bhabha-in-flight")
 TWO_M = 2.0 * ELECTRON_MASS_MEV
 BIG_CM = 1.0e4
 
@@ -197,7 +197,7 @@ def slab_in_flight() -> list[_History]:
 def slab_moller() -> list[_History]:
     grid = _slab(SLAB_CM)
     return _transport(
-        _xs(_StraightLineWater, grid), grid, CLINICAL_PHYSICS, SLAB_ENERGY_MEV, N_SLAB, 2
+        _xs(_StraightLineWater, grid), grid, SIMPLE_PHYSICS, SLAB_ENERGY_MEV, N_SLAB, 2
     )
 
 
@@ -250,7 +250,7 @@ class TestDeltaRays:
         mean, error = _delta_rate(slab_in_flight)
         assert abs(mean - expected) / error < 3.0
 
-    def test_clinical_rate_is_the_moller_cross_section(self, slab_moller: list[_History]) -> None:
+    def test_simple_rate_is_the_moller_cross_section(self, slab_moller: list[_History]) -> None:
         expected = _slab_integral(
             lambda xs, e: xs.moller_cross_section(e, WATER, ECUT_MEV), positron=False
         )
@@ -270,7 +270,7 @@ class TestDeltaRays:
     def test_spectrum_is_bhabha(self, slab_in_flight: list[_History]) -> None:
         assert _bhabha_spectrum_p_value(slab_in_flight) > 0.01
 
-    def test_the_clinical_models_spectrum_is_not(self, slab_moller: list[_History]) -> None:
+    def test_the_simple_models_spectrum_is_not(self, slab_moller: list[_History]) -> None:
         """Power: Moller deltas fail the Bhabha spectrum."""
         assert _bhabha_spectrum_p_value(slab_moller) < 1.0e-6
 
@@ -281,7 +281,7 @@ class TestDeltaRays:
         assert max(w for h in slab_in_flight for w in h.deltas) > 0.5 * SLAB_ENERGY_MEV
         assert max(w for h in slab_moller for w in h.deltas) <= 0.5 * SLAB_ENERGY_MEV
 
-    def test_the_clinical_model_never_annihilates_in_flight(
+    def test_the_simple_model_never_annihilates_in_flight(
         self, slab_moller: list[_History]
     ) -> None:
         assert all(h.end != IN_FLIGHT_END for h in slab_moller)
@@ -512,7 +512,7 @@ class TestStoppingDepth:
         assert 1.015 < expected < 1.03  # the positron loses 2 to 3 percent less per cm
 
         own = self._depths(IN_FLIGHT, 30)
-        electron_like = self._depths(CLINICAL_PHYSICS, 31)
+        electron_like = self._depths(SIMPLE_PHYSICS, 31)
         ratio = own.mean() / electron_like.mean()
         error = (
             ratio
@@ -566,8 +566,8 @@ class TestThroughTheEngine:
         default = engine.run(beam, **common)
         named = engine.run(beam, **common, physics=PhysicsOptions(positron="moller-at-rest"))
         own = engine.run(beam, **common, physics=PhysicsOptions(positron="bhabha-in-flight"))
-        assert named.dose.tobytes() == default.dose.tobytes()  # "auto" is moller-at-rest
-        assert own.dose.tobytes() != default.dose.tobytes()
+        assert own.dose.tobytes() == default.dose.tobytes()  # "auto" is bhabha-in-flight
+        assert named.dose.tobytes() != default.dose.tobytes()
 
     def test_an_electron_beam_without_pairs_does_not_read_the_model(self) -> None:
         """Below the pair threshold there is no positron for the model to act on."""
@@ -576,9 +576,9 @@ class TestThroughTheEngine:
             n_histories=80, n_batches=4, seed=SEED, msc_model="gaussian", primary_kind="electron"
         )
         engine = _engine()
-        default = engine.run(beam, **common)
+        simple = engine.run(beam, **common, physics=PhysicsOptions(positron="moller-at-rest"))
         own = engine.run(beam, **common, physics=PhysicsOptions(positron="bhabha-in-flight"))
-        assert own.dose.tobytes() == default.dose.tobytes()
+        assert own.dose.tobytes() == simple.dose.tobytes()
 
     def test_auto_selects_the_model_above_the_threshold(
         self, caplog: pytest.LogCaptureFixture

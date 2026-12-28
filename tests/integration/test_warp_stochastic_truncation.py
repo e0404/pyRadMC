@@ -30,13 +30,15 @@ wp = pytest.importorskip("warp", reason="warp-lang optional dependency not insta
 
 pytestmark = pytest.mark.warp
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE  # noqa: E402
 from pyradmc.backends.warp import kernels, sparsify  # noqa: E402
 from pyradmc.physics.roulette import roulette_dij_entry  # noqa: E402
 from pyradmc.rng.warp_shim import keyed_uniform  # noqa: E402
 from pyradmc.scoring.dij import DIJ_ROULETTE_SALT  # noqa: E402
 from tests.conftest import SEED  # noqa: E402
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 DEVICES = ["cpu", pytest.param("cuda:0", marks=pytest.mark.gpu)]
 ROULETTE_SEED = SEED ^ DIJ_ROULETTE_SALT
 
@@ -177,7 +179,7 @@ def _assert_same(a, b) -> None:
 class TestPassesAndLayout:
     def test_count_pass_sizes_the_compaction_exactly(self, device: str) -> None:
         dose, sigma = _block()
-        counts, idx, val, sig = _sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE)
+        counts, idx, val, sig = _sweep(device, dose, sigma, THRESHOLD)
         assert np.all(idx >= 0), "the compaction left entries the count pass reserved"
         assert np.all(val > 0.0) and np.all(sig >= 0.0)
         start = 0
@@ -188,15 +190,15 @@ class TestPassesAndLayout:
     @pytest.mark.parametrize("n_chunks", [1, 7, 64, 3_000])
     def test_chunk_layout_is_inert(self, device: str, n_chunks: int) -> None:
         dose, sigma = _block(n_cols=6)
-        want = _sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE)
-        _assert_same(_sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE, n_chunks=n_chunks), want)
+        want = _sweep(device, dose, sigma, THRESHOLD)
+        _assert_same(_sweep(device, dose, sigma, THRESHOLD, n_chunks=n_chunks), want)
 
     def test_splitting_columns_into_launches_is_inert(self, device: str) -> None:
         """Columns 2..5 launched alone at offset 2 equal columns 2..5 of the whole block."""
         dose, sigma = _block(n_cols=6)
-        whole = _sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE)
-        head = _sweep(device, dose[:2], sigma[:2], DIJ_TRUNCATION_RELATIVE)
-        tail = _sweep(device, dose[2:], sigma[2:], DIJ_TRUNCATION_RELATIVE, column_offset=2)
+        whole = _sweep(device, dose, sigma, THRESHOLD)
+        head = _sweep(device, dose[:2], sigma[:2], THRESHOLD)
+        tail = _sweep(device, dose[2:], sigma[2:], THRESHOLD, column_offset=2)
         joined = (
             np.concatenate([head[0], tail[0]]),
             *(np.concatenate([h, t]) for h, t in zip(head[1:], tail[1:], strict=True)),
@@ -211,8 +213,8 @@ class TestPassesAndLayout:
 
     def test_a_different_seed_changes_the_kept_tail(self, device: str) -> None:
         dose, sigma = _block(n_cols=6)
-        a = _sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE)
-        b = _sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE, roulette_seed=ROULETTE_SEED + 1)
+        a = _sweep(device, dose, sigma, THRESHOLD)
+        b = _sweep(device, dose, sigma, THRESHOLD, roulette_seed=ROULETTE_SEED + 1)
         assert not np.array_equal(a[1], b[1])
 
 
@@ -229,9 +231,7 @@ class TestTheRule:
         dose, sigma = _block(n_cols=6)
         offset = 11
         group, n_voxels = dose.shape
-        counts, idx, val, sig = _sweep(
-            device, dose, sigma, DIJ_TRUNCATION_RELATIVE, column_offset=offset
-        )
+        counts, idx, val, sig = _sweep(device, dose, sigma, THRESHOLD, column_offset=offset)
         got_v, got_s = _columns(counts, idx, val, sig, n_voxels)
         u_dev = wp.zeros(group * n_voxels, dtype=float, device=device)
         wp.launch(
@@ -242,7 +242,7 @@ class TestTheRule:
         )
         u = u_dev.numpy().reshape(group, n_voxels).astype(np.float64)
         for j in range(group):
-            t = DIJ_TRUNCATION_RELATIVE * float(dose[j].max())
+            t = THRESHOLD * float(dose[j].max())
             for v in range(n_voxels):
                 want_v, want_s = roulette_dij_entry(
                     float(dose[j, v]), float(sigma[j, v]), t, float(u[j, v])
@@ -261,9 +261,9 @@ class TestExactStatistics:
     def test_column_sums_are_unbiased_with_the_bernoulli_variance(self, device: str) -> None:
         dose, sigma = _block()
         n_cols, n_voxels = dose.shape
-        sto_v, _ = _columns(*_sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE), n_voxels)
+        sto_v, _ = _columns(*_sweep(device, dose, sigma, THRESHOLD), n_voxels)
         full_v, _ = _columns(*_sweep(device, dose, sigma, 0.0), n_voxels)
-        t = DIJ_TRUNCATION_RELATIVE * dose.max(axis=1, keepdims=True)
+        t = THRESHOLD * dose.max(axis=1, keepdims=True)
         tail = (dose > 0.0) & (dose < t)
         variance = np.where(tail, dose * (t - dose), 0.0).sum(axis=1)
         diff = sto_v.sum(axis=1) - full_v.sum(axis=1)
@@ -276,8 +276,8 @@ class TestExactStatistics:
     def test_expected_stored_variance_is_the_total_variance(self, device: str) -> None:
         dose, sigma = _block()
         _, n_voxels = dose.shape
-        _, sto_s = _columns(*_sweep(device, dose, sigma, DIJ_TRUNCATION_RELATIVE), n_voxels)
-        t = np.broadcast_to(DIJ_TRUNCATION_RELATIVE * dose.max(axis=1, keepdims=True), dose.shape)
+        _, sto_s = _columns(*_sweep(device, dose, sigma, THRESHOLD), n_voxels)
+        t = np.broadcast_to(THRESHOLD * dose.max(axis=1, keepdims=True), dose.shape)
         tail = (dose > 0.0) & (dose < t)
         m, s, tt = dose[tail], sigma[tail], t[tail]
         var_kept = s**2 * tt / m + tt * (tt - m)
@@ -302,9 +302,7 @@ def test_stored_quadrature_is_the_plan_variance(device: str) -> None:
     weights = np.random.default_rng(SEED).uniform(0.5, 2.0, 8)
     plans, quads = [], []
     for r in range(400):
-        swept = _sweep(
-            device, dose, sigma, DIJ_TRUNCATION_RELATIVE, roulette_seed=ROULETTE_SEED + r
-        )
+        swept = _sweep(device, dose, sigma, THRESHOLD, roulette_seed=ROULETTE_SEED + r)
         value, stored = _columns(*swept, n_voxels)
         plans.append(weights @ value)
         quads.append(weights**2 @ stored**2)

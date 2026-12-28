@@ -58,7 +58,7 @@ from pyradmc.geometry.source import BeamletGridSource, PencilBeamSource, Primary
 from pyradmc.physics_options import CLINICAL_PHYSICS
 from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
-from tests.conftest import SEED, assert_chi2_consistent_batched
+from tests.conftest import SEED, SIMPLE_PHYSICS, assert_chi2_consistent_batched
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -70,6 +70,9 @@ DEVICES = [
 ]
 BETHE_HEITLER = PhysicsOptions(bremsstrahlung="bethe-heitler")
 RESOLVED = dataclasses.replace(CLINICAL_PHYSICS, bremsstrahlung="bethe-heitler")
+# The kernel and table tests isolate this model: the simple pair and positron.
+THIN_TARGET = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="thin-target")
+MODEL_ALONE = dataclasses.replace(SIMPLE_PHYSICS, bremsstrahlung="bethe-heitler")
 
 COLUMN_SHAPE = (1, 1, 24)
 COLUMN_SPACING = (10.0, 10.0, 0.5)
@@ -117,10 +120,10 @@ def _warp_engine(grid: VoxelGrid, device: str = "cpu", wide: bool = False):  # t
 class _WideAnalyticWater(AnalyticCrossSections):
     """Test instrument: analytic water declaring a 250 MeV energy domain.
 
-    The analytic source ends at 20 MeV, so no shipped analytic run reaches the
-    30 MeV threshold of ``"auto"``. This instrument declares the wider domain the
-    way ``tests/unit/test_energy_domain.py`` does, to exercise the *mechanics*
-    above the threshold without the EPICS libraries: range, table and
+    The analytic source now reaches 1 GeV; this instrument keeps the declared
+    domain at 250 MeV so the grids these mechanics tests build stay small. It
+    exercises the *mechanics* above the 30 MeV threshold of ``"auto"`` without the
+    EPICS libraries: range, table and
     bremsstrahlung grids extend to the declared domain; the collision stopping
     power is Berger-Seltzer and the radiative stopping power follows ESTAR to
     1 GeV, both valid there. Its photon data is the analytic fit extrapolated, so
@@ -354,12 +357,12 @@ class TestOneKernelPerModel:
         from pyradmc.backends.warp import kernels
 
         engine = _warp_engine(_phantom())
-        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
-        screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
-        assert kernels.electron_kernel_for(thin) is kernels.electron_kernel
-        assert kernels.electron_kernel_for(screened) is kernels.make_electron_kernel(
-            kernels.BREMS_BETHE_HEITLER
-        )
+        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
+        screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=MODEL_ALONE)
+        assert kernels.electron_kernel_for(thin, kernels.AIR_GAP_VACUUM) is kernels.electron_kernel
+        assert kernels.electron_kernel_for(
+            screened, kernels.AIR_GAP_VACUUM
+        ) is kernels.make_electron_kernel(kernels.BREMS_BETHE_HEITLER)
 
     def test_concurrent_lanes_run_the_model(self, device: str) -> None:
         """Lanes launch from host threads; the model's module is loaded before them."""
@@ -397,9 +400,10 @@ class TestTables:
         model = engine._model_tables_for(tab, "cpu")
 
         assert tab.brems_model == KERNEL_PHYSICS_CODES["bremsstrahlung"]["bethe-heitler"]
-        assert model.brems_cross_section.shape == (1, tab.n_points)
-        assert model.stopping_radiative_restricted.shape == (1, tab.n_points)
-        assert model.brems_screening.shape == (1, 5)
+        rows = engine.cross_sections.n_materials
+        assert model.brems_cross_section.shape == (rows, tab.n_points)
+        assert model.stopping_radiative_restricted.shape == (rows, tab.n_points)
+        assert model.brems_screening.shape == (rows, 5)
 
     def test_device_tables_are_the_host_queries(self) -> None:
         """On the kernel's electron grid: node j is the interface's answer at E_j."""
@@ -436,7 +440,7 @@ class TestTables:
         monkeypatch.setattr(bethe_heitler_data, "build_bethe_heitler_tables", counting)
         engine = _warp_engine(_phantom())
 
-        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        tab = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
         assert calls == []
         assert engine._model_tables_for(tab, "cpu") == 0  # the default kernel's placeholder
 
@@ -461,11 +465,11 @@ class TestTables:
             "brems_screening",
         } & set(kernels.Tables.vars)
         engine = _warp_engine(_phantom())
-        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=CLINICAL_PHYSICS)
+        thin = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=THIN_TARGET)
         screened = engine._upload_tables(ENERGY_MEV, 0.05, 0.2, "cpu", physics=RESOLVED)
         assert engine._model_tables_for(thin, "cpu") == 0
         model = engine._model_tables_for(screened, "cpu")
-        assert model.brems_screening.shape == (1, 5)
+        assert model.brems_screening.shape == (engine.cross_sections.n_materials, 5)
         with pytest.raises(RuntimeError, match="without model data"):
             engine._model_tables_for(kernels.Tables(), "cpu")
 
@@ -514,9 +518,10 @@ class TestAutoAboveTheThreshold:
         )
 
     def test_the_analytic_source_refuses_the_run(self, device: str, energy: float) -> None:
+        """Above its 1 GeV top; ``energy`` scales past it so each case stays distinct."""
         for physics in ("auto", BETHE_HEITLER):
             with pytest.raises(ValueError, match="energy domain"):
-                self._run(device, physics, energy, wide=False)
+                self._run(device, physics, 1000.0 + energy, wide=False)
 
     def test_auto_runs_the_model_and_the_books_close(self, device: str, energy: float) -> None:
         result = self._run(device, "auto", energy)

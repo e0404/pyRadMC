@@ -65,6 +65,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
     "pyradmc.physics.rayleigh": None,
     "pyradmc.physics.roulette": None,
     "pyradmc.physics.lorentz": None,
+    "pyradmc.physics.air": None,  # after physics.direction, whose frame it calls
     "pyradmc.data.tables": ("lookup_loglinear_1d", "lookup_loglinear_2d"),
     "pyradmc.geometry.grid": (
         "point_inside",
@@ -73,14 +74,25 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "distance_to_voxel_boundary",
         "voxel_face_axis",
         "nudge_across_face",
+        "voxels_match",
+        "chord_voxel_step",
+        "chord_face_cut",
     ),
     "pyradmc.geometry.field": ("_lower_cell", "_lerp", "field_at"),
+    "pyradmc.geometry.air_gap": (  # after geometry.grid, whose slab clipping it calls
+        "air_path_length",
+        "box_exit_distance",
+        "box_exit_axis",
+        "slab_entry_axis",
+        "air_region_distance",
+        "air_region_face_axis",
+    ),
     "pyradmc.geometry.cylinder": (
         "cylinder_contains",
         "cylinder_radius_squared",
         "edge_bin_index",
     ),
-    "pyradmc.transport.electron": ("substep_pieces",),
+    "pyradmc.transport.electron": ("substep_pieces", "substep_piece_bounds"),
     "pyradmc.geometry.fan": None,
     "pyradmc.geometry.collimation": (
         "_clip_len",
@@ -142,6 +154,8 @@ def _make_handles_shim() -> types.ModuleType:
     shim.Table2D = wp.array2d(dtype=float)
     shim.Table3D = wp.array3d(dtype=float)
     shim.Vector3Field = wp.array3d(dtype=wp.vec3)
+    shim.DensityMap = wp.array3d(dtype=float)
+    shim.MaterialMap = wp.array3d(dtype=wp.uint8)
     return shim
 
 

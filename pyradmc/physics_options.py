@@ -11,6 +11,10 @@ Three processes have a model that a run may choose:
     How a positron differs from an electron in flight, and where it annihilates.
     One option, because the discrete cross-section and the annihilation channel
     are only consistent together.
+``air_gap``
+    How a particle crosses the air outside the transport grid. Meaningful only for
+    an engine built with an :class:`~pyradmc.geometry.air_gap.AirGap`; without
+    one the space outside the grid is vacuum and that is the only model.
 
 A run names its choice with :class:`PhysicsOptions`. Every field defaults to
 ``"auto"``, which :func:`resolve_physics` turns into a concrete model from the run
@@ -43,11 +47,13 @@ from pyradmc import ELECTRON_MASS_MEV, HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
 __all__ = [
     "AUTO",
     "CLINICAL_PHYSICS",
+    "ENTRY_POINTS",
     "PHYSICS_MODELS",
     "PRIMARY_KINDS",
     "PhysicsOptions",
     "ProcessModels",
     "ResolvedPhysics",
+    "above_high_energy_threshold",
     "require_implemented",
     "resolve_physics",
     "run_energy_ceiling",
@@ -69,17 +75,28 @@ class ProcessModels:
     is what ``"auto"`` resolves to when the run's maximum energy is at or below
     :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, ``auto_high_energy`` what it
     resolves to above it. Both must be registered names.
+
+    Two optional rules, for a process that depends on more than the energy:
+    ``auto_dij``, when set, is what ``"auto"`` resolves to in a ``run_dij``
+    whatever the energy; ``world_absent``, when set, is the only model available
+    when the engine lacks the process's world data (the process name is then
+    absent from ``resolve_physics``'s ``world``), and what ``"auto"`` resolves to
+    there.
     """
 
     models: tuple[str, ...]
     auto_clinical: str
     auto_high_energy: str
+    auto_dij: str | None = None
+    world_absent: str | None = None
 
     def __post_init__(self) -> None:
         """Refuse a row whose ``"auto"`` choices could not be selected by name."""
         if AUTO in self.models:
             raise ValueError(f"{AUTO!r} is reserved and cannot be a model name")
-        for choice in (self.auto_clinical, self.auto_high_energy):
+        choices = [self.auto_clinical, self.auto_high_energy]
+        choices += [c for c in (self.auto_dij, self.world_absent) if c is not None]
+        for choice in choices:
             if choice not in self.models:
                 raise ValueError(
                     f"auto choice {choice!r} is not a registered model; "
@@ -94,7 +111,7 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # (pyradmc.physics.brems_bh). Both carry the same radiative stopping power.
         "bremsstrahlung": ProcessModels(
             models=("thin-target", "bethe-heitler"),
-            auto_clinical="thin-target",
+            auto_clinical="bethe-heitler",
             auto_high_energy="bethe-heitler",
         ),
         # "uniform-split": kinetic energy shared uniformly, both leptons forward
@@ -103,7 +120,7 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # (pyradmc.physics.pair). The pair cross-section is the same for both.
         "pair": ProcessModels(
             models=("uniform-split", "bethe-heitler"),
-            auto_clinical="uniform-split",
+            auto_clinical="bethe-heitler",
             auto_high_energy="bethe-heitler",
         ),
         # "moller-at-rest": transported as an electron (Moller, no Bhabha),
@@ -114,8 +131,24 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
         # cross-sections are only consistent together (AGENTS.md 2.10).
         "positron": ProcessModels(
             models=("moller-at-rest", "bhabha-in-flight"),
-            auto_clinical="moller-at-rest",
+            auto_clinical="bhabha-in-flight",
             auto_high_energy="bhabha-in-flight",
+        ),
+        # "vacuum": outside the grid is vacuum (no AirGap, or the air ignored).
+        # "analytic": a charged particle starting in the air crosses it in one
+        # sampled Fermi-Eyges step to the grid (pyradmc.physics.air).
+        # "transport": every particle is transported through the air with the
+        # voxels' physics until it enters the grid or leaves the box, and may come
+        # back (pyradmc.transport.electron, pyradmc.transport.photon). The choice
+        # keys on the world (an AirGap) and the entry point, not on energy: the
+        # maintainer's split is the transported air for a forward run and the
+        # analytic crossing for a Dij.
+        "air_gap": ProcessModels(
+            models=("vacuum", "analytic", "transport"),
+            auto_clinical="transport",
+            auto_high_energy="transport",
+            auto_dij="analytic",
+            world_absent="vacuum",
         ),
     }
 )
@@ -124,11 +157,15 @@ PHYSICS_MODELS: Mapping[str, ProcessModels] = MappingProxyType(
 The keys are the field names of :class:`PhysicsOptions` and
 :class:`ResolvedPhysics`, in the same order.
 
-Every process has two models: the one every clinical run has always computed, which
-``"auto"`` keeps at or below the threshold, and a more detailed one that ``"auto"``
-takes above it. Adding a model appends its name to ``models``; making it the
-above-threshold default changes ``auto_high_energy``. Changing ``auto_clinical``
-changes what every clinical run computes: that is replacing a default, and needs
+Every energy-keyed process has two models, a simple one and a more detailed one, and
+``"auto"`` takes the detailed one on both sides of the threshold (external benchmarks
+decided it, docs/decisions.md). The simple ones remain as explicit choices; for photon
+beams below about 10 MV the simple pair and positron change little and run a few per
+cent faster (:class:`PhysicsOptions`). ``air_gap`` keys on
+the world and the entry point instead (see :class:`ProcessModels`). Adding a model
+appends its name to ``models``; making it the above-threshold default changes
+``auto_high_energy``. Changing ``auto_clinical`` changes what every clinical run
+computes: that is replacing a default, and needs
 the dosimetric evidence AGENTS.md 2.8 asks for.
 """
 
@@ -154,25 +191,36 @@ class PhysicsOptions:
     model from the run. Naming a model pins that process whatever the run looks
     like, and leaves the others on ``"auto"``.
 
+    **Turning the detailed pair and positron models off.** For photon beams below about
+    10 MV, ``PhysicsOptions(pair="uniform-split", positron="moller-at-rest")`` is a
+    reasonable choice where speed matters: at 6 MV it lowers the dose by at most 0.14 %
+    of the maximum, in the first centimetre, and runs about 4 % faster on CUDA. The
+    difference grows with energy (0.31 % at 10 MV, 0.39 % at 18 MV), and it is an
+    explicit choice like any other: the validation tier certifies ``"auto"``. Turn both
+    off or neither: they act in opposite directions, and one alone is further from
+    TOPAS than both.
+
     Registered models (:data:`PHYSICS_MODELS`):
 
     ``bremsstrahlung``
         ``"thin-target"`` — a ``1/k`` photon spectrum, emitted along the electron's
-        direction (:mod:`pyradmc.physics.brems`). What ``"auto"`` selects at or
-        below the high-energy threshold.
+        direction (:mod:`pyradmc.physics.brems`). What ``"auto"`` selected at or
+        below the high-energy threshold until 2026-12-22; only an explicit choice
+        now.
 
         ``"bethe-heitler"`` — the screened Bethe-Heitler photon spectrum with the
         Coulomb correction, emitted at an angle of order ``1/gamma`` to the
         electron (:mod:`pyradmc.physics.brems_bh`, which lists its
         approximations). Normalized to the same radiative stopping power as
         ``"thin-target"``: the two differ in how the radiated energy is shared
-        among photons, not in how much is radiated. What ``"auto"`` selects above
-        the threshold.
+        among photons, not in how much is radiated. What ``"auto"`` selects at
+        every energy: it reproduces the TOPAS depth dose of 15 MeV electrons,
+        which the ``1/k`` spectrum misses by 0.6 mm in R50.
     ``pair``
         ``"uniform-split"`` — the kinetic energy is shared uniformly between the
         electron and the positron, both emitted forward
-        (:mod:`pyradmc.transport.photon`). What ``"auto"`` selects at or below
-        the high-energy threshold.
+        (:mod:`pyradmc.transport.photon`). What ``"auto"`` selected at or below
+        the high-energy threshold until 2026-12-23; only an explicit choice now.
 
         ``"bethe-heitler"`` — the sharing follows the screened Bethe-Heitler
         differential cross-section (uniform below 2 MeV, where that expression
@@ -181,12 +229,14 @@ class PhysicsOptions:
         approximations in :mod:`pyradmc.data.pair`). The pair cross-section is
         the source's either way: the two differ in how a pair's energy and
         direction are distributed, not in how often a pair is made. What
-        ``"auto"`` selects above the threshold.
+        ``"auto"`` selects at every energy: with the ``"bhabha-in-flight"``
+        positron it reproduces the TOPAS depth dose of 18 MeV photons, whose
+        build-up the simple pair and positron miss by 1.6 %.
     ``positron``
         ``"moller-at-rest"`` — a positron is transported as an electron (Moller
         scattering, no Bhabha distinction) and annihilates at rest
-        (:mod:`pyradmc.transport.electron`). What ``"auto"`` selects at or below
-        the high-energy threshold.
+        (:mod:`pyradmc.transport.electron`). What ``"auto"`` selected at or below
+        the high-energy threshold until 2026-12-23; only an explicit choice now.
 
         ``"bhabha-in-flight"`` — a positron loses energy by its own restricted
         collision stopping power, throws Bhabha delta rays (up to its whole
@@ -195,7 +245,32 @@ class PhysicsOptions:
         still annihilates at rest (:mod:`pyradmc.physics.bhabha`,
         :mod:`pyradmc.physics.annihilation`; what remains the electron's is
         listed in :mod:`pyradmc.transport.electron`). What ``"auto"`` selects
-        above the threshold.
+        at every energy.
+
+    ``air_gap``
+        ``"vacuum"`` — the space outside the transport grid is vacuum: a particle
+        born there flies straight to the grid, one that leaves escapes. The only
+        model, and what ``"auto"`` resolves to, for an engine without an
+        :class:`~pyradmc.geometry.air_gap.AirGap`; naming it on an engine with
+        one ignores the air.
+
+        ``"analytic"`` — a charged particle that starts in the air crosses it to
+        the grid in one sampled step: Fermi-Eyges position and angle offsets and
+        the mean CSDA energy loss (:mod:`pyradmc.physics.air`, which names the
+        approximations). Photons fly the air as vacuum, and a particle leaving the
+        grid escapes. What ``"auto"`` resolves to with an air gap in ``run_dij``.
+
+        ``"transport"`` — photons, electrons and positrons are transported through
+        the air with the physics of the voxels, in a homogeneous medium of the air
+        gap's material and density that is never voxelized. A particle leaving the
+        grid into the air box is followed until it comes back into the grid or
+        leaves the box, and the secondaries it makes there are transported too.
+        Energy left in the air is booked as escaped. Its approximations (the air
+        is field-free, and a substep there ends only on the grid or box surface)
+        are named in :mod:`pyradmc.transport.electron`. What ``"auto"`` resolves
+        to with an air gap in a forward ``run``: a plan optimized on a Dij and
+        recalculated forward therefore differs by what the analytic crossing
+        leaves out.
 
     An unknown name raises ``ValueError`` listing the valid ones.
     """
@@ -203,6 +278,7 @@ class PhysicsOptions:
     bremsstrahlung: str = AUTO
     pair: str = AUTO
     positron: str = AUTO
+    air_gap: str = AUTO
 
     def __post_init__(self) -> None:
         """Refuse a name that is not ``"auto"`` or registered for its process."""
@@ -224,6 +300,7 @@ class ResolvedPhysics:
     bremsstrahlung: str
     pair: str
     positron: str
+    air_gap: str = "vacuum"
     reason: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
@@ -237,8 +314,12 @@ class ResolvedPhysics:
 
 
 CLINICAL_PHYSICS = ResolvedPhysics(
-    **{process: row.auto_clinical for process, row in PHYSICS_MODELS.items()},
-    reason="the at-or-below-threshold models, taken without a run configuration",
+    **{
+        process: row.world_absent if row.world_absent is not None else row.auto_clinical
+        for process, row in PHYSICS_MODELS.items()
+    },
+    reason="the at-or-below-threshold models of a world without optional data, taken "
+    "without a run configuration",
 )
 """What ``"auto"`` resolves to at or below the high-energy threshold.
 
@@ -269,11 +350,30 @@ def _coerce(physics: PhysicsOptions | str) -> PhysicsOptions:
     )
 
 
+ENTRY_POINTS: tuple[str, ...] = ("run", "dij")
+"""The engine entry points ``resolve_physics`` distinguishes: a forward ``run`` and a
+``run_dij``."""
+
+
+def above_high_energy_threshold(max_energy_mev: float) -> bool:
+    """Whether a run with this maximum source energy is above the high-energy threshold.
+
+    The one energy test every ``"auto"`` rule takes: strictly above
+    :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`, so a source that reaches the
+    threshold exactly is still clinical. :func:`resolve_physics` reads it, and so does
+    :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`, so the two
+    cannot place one run on different sides.
+    """
+    return max_energy_mev > HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
+
+
 def resolve_physics(
     physics: PhysicsOptions | str = AUTO,
     *,
     max_energy_mev: float,
     primary_kinds: Collection[str],
+    world: Collection[str] = (),
+    entry: str = "run",
 ) -> ResolvedPhysics:
     """Resolve every ``"auto"`` field from the run configuration.
 
@@ -298,8 +398,12 @@ def resolve_physics(
     ``primary_kinds`` is part of the configuration and is named in the reason, but
     today's rule keys on energy alone: a secondary of any kind can reach an energy
     near the primary's, so the kind a history starts as does not bound the regime
-    its family explores. A rule that reads it belongs here, next to the energy
-    test, and nowhere else.
+    its family explores. A model rule that reads it belongs here, next to the
+    energy test, and nowhere else. The one run default that does read it is not a
+    model: the matching-voxel rule's ``"auto"``
+    (:func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`, beside
+    its constants), which takes the same energy test,
+    :func:`above_high_energy_threshold`.
 
     Parameters
     ----------
@@ -312,6 +416,14 @@ def resolve_physics(
     primary_kinds
         The kinds of particle the run starts: any of ``"photon"``,
         ``"electron"``, ``"positron"``; see :func:`run_primary_kinds`.
+    world
+        The processes whose world data the engine holds: ``"air_gap"`` for an
+        engine built with an :class:`~pyradmc.geometry.air_gap.AirGap`. A process
+        with a ``world_absent`` model that is not listed resolves to that model,
+        and naming another model for it raises.
+    entry
+        ``"run"`` or ``"dij"``: which entry point is resolving. A process with an
+        ``auto_dij`` choice takes it in a Dij.
 
     Raises
     ------
@@ -332,14 +444,34 @@ def resolve_physics(
         raise ValueError(
             f"unknown primary kind(s) {_quoted(unknown)}; expected any of {_quoted(PRIMARY_KINDS)}"
         )
+    if entry not in ENTRY_POINTS:
+        raise ValueError(f"unknown entry {entry!r}; expected one of {_quoted(ENTRY_POINTS)}")
+    held = frozenset(world)
+    worldly = {p for p, row in PHYSICS_MODELS.items() if row.world_absent is not None}
+    stray = sorted(held - worldly)
+    if stray:
+        raise ValueError(
+            f"unknown world data {_quoted(stray)}; expected any of {_quoted(sorted(worldly))}"
+        )
 
-    high_energy = max_energy_mev > HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
+    high_energy = above_high_energy_threshold(max_energy_mev)
     models: dict[str, str] = {}
     explicit: list[str] = []
     for process, row in PHYSICS_MODELS.items():
         requested = getattr(options, process)
+        absent = row.world_absent is not None and process not in held
+        if absent and requested not in (AUTO, row.world_absent):
+            raise ValueError(
+                f"{process}={requested!r} needs world data the engine does not have; "
+                f"build the engine with an AirGap, or leave {process} on {AUTO!r}"
+            )
         if requested == AUTO:
-            models[process] = row.auto_high_energy if high_energy else row.auto_clinical
+            if absent:
+                models[process] = str(row.world_absent)
+            elif entry == "dij" and row.auto_dij is not None:
+                models[process] = row.auto_dij
+            else:
+                models[process] = row.auto_high_energy if high_energy else row.auto_clinical
         else:
             models[process] = requested
             explicit.append(f"{process}={requested}")
@@ -350,6 +482,9 @@ def resolve_physics(
         f"{started} primaries up to {max_energy_mev:g} MeV, {side} the "
         f"{HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV high-energy threshold"
     )
+    if held:
+        kind_of_run = "a Dij" if entry == "dij" else "a forward run"
+        reason += f"; {kind_of_run} with {', '.join(sorted(held))}"
     if explicit:
         reason += "; " + ", ".join(explicit) + " set explicitly"
     return ResolvedPhysics(**models, reason=reason)
@@ -414,7 +549,7 @@ def run_energy_ceiling(
     only a positron *the source starts* can exceed the source's maximum. So the
     ceiling is :math:`k_{max}` of the source's maximum energy when the run starts
     positrons under that model, and exactly ``max_energy_mev`` otherwise (the same
-    float: no clinical run's tables move).
+    float).
 
     Annihilation *at rest* emits 511 keV photons whatever the model, which a
     positron source softer than that also exceeds; that is the behaviour of the

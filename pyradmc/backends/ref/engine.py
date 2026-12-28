@@ -13,6 +13,8 @@ itself (launch and memory management only, AGENTS.md section 3).
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -20,14 +22,16 @@ import numpy as np
 import numpy.typing as npt
 
 from pyradmc import (
-    DIJ_TRUNCATION_RELATIVE,
     ECUT_MEV,
     ELECTRON_MASS_MEV,
     PCUT_MEV,
     __version__,
 )
+from pyradmc.backends.extension import covering_engine
 from pyradmc.backends.results import RunProvenance, TransportResult
-from pyradmc.data.interface import CrossSectionSource, require_energy_domain
+from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.tabulated.extension import check_launch_domain
+from pyradmc.geometry.air_gap import AirGap, check_air_gap
 from pyradmc.geometry.exterior import (
     EXTERIOR_AUTO,
     ExteriorAirChoice,
@@ -35,7 +39,7 @@ from pyradmc.geometry.exterior import (
     resolve_exterior_air,
     warn_exterior_air,
 )
-from pyradmc.geometry.field import MagneticField
+from pyradmc.geometry.field import MagneticField, field_is_nonzero
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletSource, Source
 from pyradmc.physics_options import (
@@ -47,11 +51,27 @@ from pyradmc.physics_options import (
 )
 from pyradmc.progress import ProgressCallback, ProgressEmitter
 from pyradmc.rng.interface import RNG
-from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult, TruncationMode
+from pyradmc.scoring.dij import (
+    BatchedBeamletScorer,
+    DijAssembler,
+    DijResult,
+    DijStorage,
+    TruncationMode,
+    check_storage,
+    dij_voxel_mask,
+    region_voxel_indices,
+    resolve_truncation,
+)
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
 from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.electron import default_step_energy_fraction
+from pyradmc.transport.electron import (
+    MATCHING_VOXEL_TOLERANCE,
+    MatchingVoxelTolerance,
+    check_matching_voxel_tolerance,
+    default_step_energy_fraction,
+    resolve_matching_voxel_tolerance,
+)
 from pyradmc.transport.history import transport_history
 from pyradmc.transport.particles import (
     ELECTRON,
@@ -90,7 +110,7 @@ def _deposit_weight_for(
 
 @dataclass(frozen=True)
 class ReferenceEngine:
-    """Single-threaded reference photon engine over a voxel grid."""
+    """Single-threaded reference photon and electron engine over a voxel grid."""
 
     grid: VoxelGrid
     cross_sections: CrossSectionSource
@@ -107,10 +127,26 @@ class ReferenceEngine:
     as given, and refused if derived from another grid. Inert without a uniform non-zero
     field or without usable exterior air. An engine that uses it warns once, at
     construction: a named approximation (AGENTS.md section 8)."""
+    air_gap: AirGap | None = None
+    """The air outside the transport grid, or ``None`` for vacuum there. World data:
+    the box must contain the grid and the cross-section source must answer for its
+    material, both checked here once. How the air is crossed is the run's
+    ``physics.air_gap`` (:mod:`pyradmc.physics_options`)."""
     _exterior: ExteriorAirMap | None = field(default=None, init=False, repr=False, compare=False)
+    # Widened compiled tables (pyradmc.backends.extension): one sibling engine per
+    # widened top, and, on a sibling, the note its results record.
+    _extensions: dict[float, ReferenceEngine] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _extension_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Refuse a field map missing the grid or a foreign map; resolve the exterior air."""
+        if self.air_gap is not None:
+            check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if isinstance(self.exterior_air, ExteriorAirMap) and not self.exterior_air.matches(
             self.grid
         ):
@@ -137,12 +173,14 @@ class ReferenceEngine:
         step_energy_fraction: float | None,
         deposit_resolution_cm: float | None,
         physics: ResolvedPhysics,
+        matching: tuple[float | None, str],
     ) -> RunProvenance:
         """Record the configuration this run actually used.
 
         ``step_energy_fraction`` is resolved here rather than stored as the caller's
         ``None``: the whole point of the record is to say what ran, and the default
-        follows ``msc_model``.
+        follows ``msc_model``. ``matching`` is the resolved matching-voxel tolerance
+        and its reason (:meth:`_matching`).
         """
         return RunProvenance(
             version=__version__,
@@ -159,12 +197,37 @@ class ReferenceEngine:
             ),
             cross_sections=self.cross_sections.provenance,
             deposit_resolution_cm=deposit_resolution_cm,
+            matching_voxel_tolerance=matching[0],
+            matching_voxel_reason=matching[1],
             magnetic_field=(
                 None if self.magnetic_field is None else self.magnetic_field.provenance
             ),
             exterior_air=None if self._exterior is None else self._exterior.provenance,
+            air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
+            cross_section_extension=self._extension_note,
         )
+
+    def _world(self) -> tuple[str, ...]:
+        """Return the world data this engine holds, for :func:`resolve_physics`."""
+        return ("air_gap",) if self.air_gap is not None else ()
+
+    def _matching(
+        self, requested: MatchingVoxelTolerance, max_energy_mev: float, kinds: frozenset[str]
+    ) -> tuple[float | None, str]:
+        """Resolve a run's ``matching_voxel_tolerance``, as the Warp engine does.
+
+        :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance` with the
+        run's configuration and this engine's field; logged once at INFO.
+        """
+        matching = resolve_matching_voxel_tolerance(
+            requested,
+            max_energy_mev=max_energy_mev,
+            primary_kinds=kinds,
+            field=field_is_nonzero(self.magnetic_field),
+        )
+        logger.info("matching-voxel tolerance: %s (%s)", matching[0], matching[1])
+        return matching
 
     def _exterior_safety(self) -> npt.NDArray[np.float64] | None:
         """Return the safety array this engine's runs step by, or ``None``."""
@@ -184,6 +247,7 @@ class ReferenceEngine:
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         concurrent_batches: int = 1,
@@ -215,9 +279,8 @@ class ReferenceEngine:
             ``"photon"`` (default) or ``"electron"``: the fallback kind for sources
             whose emitted :class:`~pyradmc.geometry.source.Primary` leaves ``kind``
             unset (the monoenergetic beam sources). A phase-space source overrides
-            it per record, so this argument is ignored for that source. The electron
-            option exists for validating electron transport against ranges; electron
-            *beams* as a clinical modality remain out of scope (AGENTS.md 6).
+            it per record, so this argument is ignored for that source. Electron
+            beams are in scope but not yet certified (AGENTS.md sections 1 and 8).
         scoring_grid
             Scoring geometry to accumulate dose on (decoupled scoring). ``None``
             (default) scores on the transport grid — byte-identical to the
@@ -257,6 +320,26 @@ class ReferenceEngine:
             It moves no energy and changes no trajectory or random stream — only
             where a deposit is filed — so the energy books and the transported
             histories are identical either way.
+        matching_voxel_tolerance
+            The matching-voxel rule
+            (:data:`~pyradmc.transport.electron.MATCHING_VOXEL_TOLERANCE`).
+            ``"auto"``, the default, is resolved once per run, before the first
+            history, by
+            :func:`~pyradmc.transport.electron.resolve_matching_voxel_tolerance`:
+            0.05 when every primary kind is an electron or a positron, the
+            source's maximum energy is at or below
+            :data:`pyradmc.HIGH_ENERGY_PHYSICS_THRESHOLD_MEV` and the engine's
+            field is zero or absent; ``None`` otherwise (maintainer decision
+            2026-12-21). ``None`` is the rule off: every electron hinge chord is
+            cut at the first voxel face it reaches, the code before the rule. A
+            tolerance ``>= 0`` switches it on: a chord is not cut at a face into
+            a voxel of the same material whose density is within that fraction of
+            the substep's (0: identical voxels only, which removes the
+            voxel-lattice bias in homogeneous regions exactly), and its deposit is
+            split at that face. Negative values and any other string are refused.
+            The resolved tolerance and the reason are logged once at INFO and
+            recorded in the provenance. Accuracy-defining (AGENTS.md 2.8); on
+            CUDA the rule costs about twice the run time.
         step_energy_fraction
             Maximum fraction of CSDA range per electron substep; ``None``
             (default) resolves to the selected ``msc_model``'s validated
@@ -287,7 +370,8 @@ class ReferenceEngine:
             is the caller's responsibility. The resolved choice and its reason
             are logged once at INFO and recorded in the result's provenance.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
         if n_histories < 1:
             raise ValueError(f"need at least one history, got {n_histories}")
         if concurrent_batches < 1:
@@ -303,13 +387,39 @@ class ReferenceEngine:
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
         kinds = run_primary_kinds(source, primary_kind)
-        resolved = resolve_physics(physics, max_energy_mev=source.max_energy, primary_kinds=kinds)
-        # A source positron annihilating in flight can make a photon harder than
-        # the source's maximum energy; the data must reach that too.
-        require_energy_domain(
-            self.cross_sections, run_energy_ceiling(source.max_energy, kinds, resolved)
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="run",
         )
+        # A source positron annihilating in flight can make a photon harder than
+        # the source's maximum energy; the data must reach that too. A compiled
+        # table that does not is run widened, by a sibling engine over it.
+        widened = covering_engine(self, run_energy_ceiling(source.max_energy, kinds, resolved))
+        if widened is not None:
+            return widened.run(
+                source,
+                n_histories,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                primary_kind=primary_kind,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
+                msc_model=msc_model,
+                progress=progress,
+                concurrent_batches=concurrent_batches,
+                physics=physics,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
 
         scorer = BatchedDoseScorer(
             scoring_grid if scoring_grid is not None else self.grid, n_batches
@@ -355,9 +465,11 @@ class ReferenceEngine:
                     deposit_weight=deposit_weight,
                     step_energy_fraction=step_energy_fraction,
                     deposit_resolution_cm=deposit_resolution_cm,
+                    matching_voxel_tolerance=matching[0],
                     msc_model=msc_model,
                     field=self.magnetic_field,
                     exterior_safety=self._exterior_safety(),
+                    air_gap=self.air_gap,
                     physics=resolved,
                 )
             scorer.end_batch(per_batch)
@@ -375,7 +487,14 @@ class ReferenceEngine:
             n_batches=n_batches,
             scoring_mode=scoring_mode,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching,
             ),
         )
 
@@ -388,16 +507,20 @@ class ReferenceEngine:
         pcut: float = PCUT_MEV,
         ecut: float = ECUT_MEV,
         transport_electrons: bool = True,
-        truncation: float = DIJ_TRUNCATION_RELATIVE,
+        truncation: float | None = None,
         correlated: bool = True,
         scoring_grid: ScoringGrid | None = None,
         scoring_mode: str = "dose_to_medium",
         step_energy_fraction: float | None = None,
         deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
         msc_model: str = "gs",
         progress: ProgressCallback | None = None,
         physics: PhysicsOptions | str = "auto",
         truncation_mode: TruncationMode = "hard",
+        region_masks: Mapping[str, npt.ArrayLike] | None = None,
+        voxel_mask: npt.ArrayLike | None = None,
+        storage: DijStorage = "full",
     ) -> DijResult:
         """Compute the beamlet-resolved dose influence matrix over the lattice.
 
@@ -433,8 +556,12 @@ class ReferenceEngine:
             must be divisible by ``n_batches``.
         truncation
             Per-column relative truncation threshold. Accuracy-defining
-            (AGENTS.md 2.8): the default is :data:`pyradmc.DIJ_TRUNCATION_RELATIVE`
-            and a different value in a call is a visible, greppable decision.
+            (AGENTS.md 2.8): the default ``None`` resolves from the source's
+            primary kinds (:func:`~pyradmc.scoring.dij.resolve_truncation`):
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE` (1e-4) for photon beamlets,
+            :data:`pyradmc.DIJ_TRUNCATION_RELATIVE_CHARGED` (also 1e-4) when they
+            start electrons or positrons. A value in a call is a visible, greppable
+            decision; the result records the one used.
         truncation_mode
             What happens to the entries below the threshold (see
             :class:`~pyradmc.scoring.dij.DijAssembler`): ``"hard"`` (default, the
@@ -477,6 +604,8 @@ class ReferenceEngine:
             ``scoring_grid`` is finer than the transport grid, which for a Dij is
             unusual — the dose grid is normally the memory lever and therefore
             coarser, where the default ``None`` is both correct and cheaper.
+        matching_voxel_tolerance
+            When a chord crosses a face uncut, as in :meth:`run`.
         progress
             Optional callback, as in :meth:`run`. Ticks once per completed batch
             (``n_batches`` ticks total), each covering
@@ -488,10 +617,35 @@ class ReferenceEngine:
             backends. Treat ``histories_done / histories_total`` as the portable
             signal (see :mod:`pyradmc.progress`).
         physics
-            The physics model per process, as in :meth:`run`. A Dij starts
-            photons only, so ``"auto"`` is resolved from ``source.max_energy``.
+            The physics model per process, as in :meth:`run`, resolved from
+            ``source.max_energy`` and the kinds the source declares
+            (:attr:`~pyradmc.geometry.source.BeamletSource.particle_kinds`; an
+            undeclared source starts photons). Each primary is transported as
+            the kind it carries.
+        region_masks
+            Optional ``{name: boolean mask}`` on the scoring grid. For each region the
+            result's ``region_tallies`` keeps every column's per-batch dose summed
+            over the region (:class:`~pyradmc.scoring.dij.RegionTally`), scored
+            from the untruncated batch doses, from which
+            :meth:`~pyradmc.scoring.dij.DijResult.region_dose` gives a plan's region
+            mean or sum with its exact batch sigma in either sampling mode. ``None``
+            (default) tallies nothing and costs nothing.
+        voxel_mask
+            Optional boolean mask on the scoring grid (a body contour, say): only voxels
+            inside it are stored. The result is the unmasked matrix with the other rows
+            removed, bit for bit, because the truncation threshold stays relative to the
+            whole column's maximum. It saves memory, not transport time. The energy books
+            and ``region_masks`` still cover the whole grid. Recorded in
+            ``DijResult.voxel_mask``.
+        storage
+            ``"full"`` (default) stores an entry in 24 bytes: int64 voxel index, float64
+            dose and sigma. ``"compact"`` takes 12: int32, float32 and float32, which
+            rounds each dose and sigma by at most 6e-8 of itself. Recorded in
+            ``DijResult.storage``.
         """
-        require_energy_domain(self.cross_sections, source.max_energy)
+        check_launch_domain(self.cross_sections, source.max_energy)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        truncation = resolve_truncation(truncation, run_primary_kinds(source, "photon"))
         if n_histories_per_beamlet < 1:
             raise ValueError(
                 f"need at least one history per beamlet, got {n_histories_per_beamlet}"
@@ -505,14 +659,47 @@ class ReferenceEngine:
         deposit_weight = _deposit_weight_for(
             scoring_mode, self.cross_sections, ecut, transport_electrons
         )
+        kinds = run_primary_kinds(source, "photon")
         resolved = resolve_physics(
-            physics, max_energy_mev=source.max_energy, primary_kinds=("photon",)
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="dij",
         )
+        widened = covering_engine(self, run_energy_ceiling(source.max_energy, kinds, resolved))
+        if widened is not None:
+            return widened.run_dij(
+                source,
+                n_histories_per_beamlet,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                truncation=truncation,
+                correlated=correlated,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
+                msc_model=msc_model,
+                progress=progress,
+                physics=physics,
+                truncation_mode=truncation_mode,
+                region_masks=region_masks,
+                voxel_mask=voxel_mask,
+                storage=storage,
+            )
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
         n_beamlets = source.n_beamlets
         per_batch = n_histories_per_beamlet // n_batches
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
-        scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets)
+        regions = region_voxel_indices(region_masks, scoring.shape)
+        check_storage(storage)
+        scorer = BatchedBeamletScorer(scoring, n_batches, n_beamlets, regions)
         # Built before transport so a bad truncation argument fails before the run.
         assembler = DijAssembler(
             grid_shape=scoring.shape,
@@ -523,9 +710,18 @@ class ReferenceEngine:
             correlated=correlated,
             scoring_mode=scoring_mode,
             truncation_mode=truncation_mode,
+            voxel_mask=dij_voxel_mask(voxel_mask, scoring.shape),
+            storage=storage,
             seed=seed,
             provenance=self._provenance(
-                seed, pcut, ecut, msc_model, step_energy_fraction, deposit_resolution_cm, resolved
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching,
             ),
         )
         energy_emitted = 0.0
@@ -540,9 +736,12 @@ class ReferenceEngine:
                     h = beamlet * n_histories_per_beamlet + rw
                     state = self.rng.init_state(seed, rw if correlated else h)
                     primary = source.emit(beamlet, state)
-                    energy_emitted += primary.weight * primary.energy
+                    kind = _KIND_TO_PARTICLE[primary.kind if primary.kind is not None else "photon"]
+                    # A source positron brings 2 m_e c^2 of rest mass; see run().
+                    rest_mass = 2.0 * ELECTRON_MASS_MEV if kind == POSITRON else 0.0
+                    energy_emitted += primary.weight * (primary.energy + rest_mass)
                     energy_escaped += transport_history(
-                        PHOTON,
+                        kind,
                         primary.energy,
                         primary.x,
                         primary.y,
@@ -561,15 +760,18 @@ class ReferenceEngine:
                         deposit_weight=deposit_weight,
                         step_energy_fraction=step_energy_fraction,
                         deposit_resolution_cm=deposit_resolution_cm,
+                        matching_voxel_tolerance=matching[0],
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),
+                        air_gap=self.air_gap,
                         physics=resolved,
                     )
             scorer.end_batch(per_batch)
             emitter.tick(n_beamlets * per_batch)
 
         block = scorer.finalize()
+        assembler.region_tallies = block.region_tallies
         assembler.add_block(0, block.dose, block.sigma)
         return assembler.finalize(
             energy_emitted=energy_emitted,

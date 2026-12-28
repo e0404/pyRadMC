@@ -182,9 +182,11 @@ class CrossSectionTables:
         (:meth:`~pyradmc.data.interface.CrossSectionSource.restricted_range`).
     energy_of_restricted_range
         The inverse map on a *shared* log-range grid, ``(n_materials, n_points)``:
-        the energy whose restricted range equals the node, clamped into each
-        material's own ``[ecut, e_max]``. ``range_log_r_min``/``range_inv_dlog``
-        are its lookup metadata (same log-linear scheme as the energy grids).
+        the energy whose restricted range equals the node, clamped at ``ecut``
+        below; above a material's own top range the row continues its last chord
+        (:func:`_continue_above_own_top`; values there exceed ``e_max`` and are
+        never reached). ``range_log_r_min``/``range_inv_dlog`` are its lookup
+        metadata (same log-linear scheme as the energy grids).
     """
 
     n_points: int
@@ -217,6 +219,50 @@ class CrossSectionTables:
     coherent_x: npt.NDArray[np.float64]
     coherent_cumulative: npt.NDArray[np.float64]
     n_coherent: int
+
+
+def _continue_above_own_top(
+    row: npt.NDArray[np.float64],
+    range_nodes: npt.NDArray[np.float64],
+    r_top: float,
+    e_top: float,
+) -> None:
+    """Fill one material's inverse-range row above its own top range, in place.
+
+    The inverse tables share one log-range grid for every material, whose top node
+    is the *longest* material's range at ``e_top``. Any other material's own top
+    range ``r_top`` falls inside a bin ``[r_j, r_{j+1}]``, and a particle at
+    ``e_top`` (every primary of a monoenergetic beam) starts exactly there. The
+    lookup interpolates linearly in ``ln r`` between the two nodes, so the node
+    above ``r_top`` sets the slope over the reachable part ``[r_j, r_top]``.
+    Holding it at ``e_top`` (the host query's clamp, which the builders used to
+    store) made that slope the fraction ``(ln r_top - ln r_j) / (ln r_{j+1} -
+    ln r_j)`` of the true one, and a substep from ``e_top`` lost that fraction of
+    its restricted collision loss over the bin: 0.43 of it in the first 2.5 mm of
+    water at 200 MeV, 0.97 at 15 MeV (docs/decisions.md, 2026-12-07).
+
+    Instead, every node above ``r_top`` continues the straight line in ``ln r``
+    through ``(r_j, row[j])`` and ``(r_top, e_top)``. Inside ``[r_j, r_top]`` the
+    lookup is then the chord between two exact host values, as in every other bin:
+    the node above enters only through that line, whatever its own value. No
+    physics is extrapolated (no stopping power is read), and the nodes beyond hold
+    none: a particle at or below ``e_top`` never reaches them, and rounding past
+    ``r_top`` reads the same line, without a kink. The row stays monotone. A row
+    whose own top is the grid's top has no node above it and is left bit for bit as
+    it was, as is every node at or below ``r_top``, so a lookup outside the top bin
+    returns what it returned before.
+    """
+    above = np.flatnonzero(range_nodes > r_top)
+    if above.size == 0:
+        return
+    below = np.flatnonzero(range_nodes < r_top)
+    if below.size == 0:
+        raise ValueError(f"range {r_top} g/cm^2 lies below every node of the range grid")
+    j = int(below[-1])
+    log_r_top = math.log(r_top)
+    slope = (e_top - float(row[j])) / (log_r_top - math.log(float(range_nodes[j])))
+    for i in above:
+        row[i] = e_top + slope * (math.log(float(range_nodes[i])) - log_r_top)
 
 
 def build_cross_section_tables(
@@ -303,8 +349,9 @@ def build_cross_section_tables(
 
     # Restricted-range forward map on the electron grid, plus its inverse on one
     # shared log-range grid (a common axis keeps the kernel lookup's scalar
-    # metadata; per-material values clamp into their own [ecut, e_max], which the
-    # interface's energy_after_mass_path already guarantees).
+    # metadata). Up to each material's own top range the nodes are the interface's
+    # energy_after_mass_path; above it the row continues its last chord, never
+    # the clamp at e_max (_continue_above_own_top).
     restricted_range = np.empty((n_materials, n_points))
     for material in range(n_materials):
         for j, energy in enumerate(electron_energies):
@@ -319,6 +366,7 @@ def build_cross_section_tables(
             energy_of_restricted_range[material, j] = source.energy_after_mass_path(
                 e_top, material, ecut, r_top_mat - float(r)
             )
+        _continue_above_own_top(energy_of_restricted_range[material], range_nodes, r_top_mat, e_top)
 
     def grid_metadata(energies: npt.NDArray[np.float64]) -> tuple[float, float]:
         log_min = float(np.log(energies[0]))

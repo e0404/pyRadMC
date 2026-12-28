@@ -5,8 +5,8 @@ Renders one figure (``dij_demo.png``, saved beside this script):
 - **Left**: the dose column of one central beamlet, side view through its axis on a
   log scale. It reads like a pencil beam: a sharp core under the 2 x 2 cm beamlet
   (edges marked), buildup over the secondary-electron range, and a scatter halo
-  that fades into white where the default Dij truncation (1e-3 of the column
-  maximum, AGENTS.md 2.8) cuts the tail.
+  that fades into white where the default Dij truncation (1e-4 of the column
+  maximum for photon beamlets, AGENTS.md 2.8) cuts the tail.
 - **Middle**: the fluence-sum identity. The open field is recombined from the Dij
   columns at uniform weights and overlaid on a *directly simulated* open-field run
   of independent histories; the lateral profiles at 5 cm depth agree within the
@@ -36,6 +36,7 @@ import warp as wp
 from matplotlib.axes import Axes
 from matplotlib.colors import LogNorm
 
+from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.backends.warp.engine import WarpEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
@@ -123,7 +124,7 @@ def column_panel(ax: Axes, data: dict) -> None:
         extent=extent,
         aspect="auto",
         cmap="magma",
-        norm=LogNorm(vmin=peak * 1.0e-3, vmax=peak),
+        norm=LogNorm(vmin=peak * DIJ_TRUNCATION_RELATIVE, vmax=peak),
     )
     image.cmap.set_bad(SURFACE)
     for edge in (x_lo, x_hi):

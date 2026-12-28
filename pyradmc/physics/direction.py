@@ -10,7 +10,12 @@ import math
 
 from pyradmc.rng import RNGState, uniform
 
-__all__ = ["rotate_direction", "rotate_direction_one_minus_cos", "sample_isotropic_direction"]
+__all__ = [
+    "perpendicular_frame",
+    "rotate_direction",
+    "rotate_direction_one_minus_cos",
+    "sample_isotropic_direction",
+]
 
 # Below this transverse magnitude squared the local-frame construction divides by ~0;
 # the direction is then treated as exactly polar. sqrt(1e-20) = 1e-10 bounds the
@@ -127,3 +132,34 @@ def rotate_direction_one_minus_cos(
     # Travelling (anti)parallel to z: rotate about the axis directly.
     sign = 1.0 if uz > 0.0 else -1.0
     return (sin_theta * cos_phi, sign * sin_theta * sin_phi, sign * cos_theta)
+
+
+def perpendicular_frame(
+    ux: float, uy: float, uz: float
+) -> tuple[float, float, float, float, float, float]:
+    """Return two unit vectors ``e1, e2`` with ``(e1, e2, u)`` right-handed orthonormal.
+
+    ``e1`` is the normalized cross product of ``u`` with the coordinate axis least
+    aligned with it (``z`` unless ``|uz| >= 0.9``, then ``x``), and ``e2 = u x e1``.
+    Deterministic and continuous away from that switch, so a caller that samples
+    offsets in ``(e1, e2)`` gets a fixed frame per direction. Returns
+    ``(e1x, e1y, e1z, e2x, e2y, e2z)``.
+    """
+    ax = 0.0
+    az = 1.0
+    if abs(uz) >= 0.9:
+        ax = 1.0
+        az = 0.0
+    # e1 = u x a, with a = (ax, 0, az)
+    cx = uy * az
+    cy = uz * ax - ux * az
+    cz = -uy * ax
+    norm = math.sqrt(cx * cx + cy * cy + cz * cz)
+    e1x = cx / norm
+    e1y = cy / norm
+    e1z = cz / norm
+    # e2 = u x e1
+    e2x = uy * e1z - uz * e1y
+    e2y = uz * e1x - ux * e1z
+    e2z = ux * e1y - uy * e1x
+    return (e1x, e1y, e1z, e2x, e2y, e2z)

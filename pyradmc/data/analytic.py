@@ -1,40 +1,50 @@
-"""Analytic closed-form photon cross-section parameterization.
+r"""Analytic photon and electron data for the low-Z registry media, from 25 keV to 1 GeV.
 
 One implementation of :class:`pyradmc.data.interface.CrossSectionSource`. Its job is to
-stand up the reference transport loop with smooth, closed-form cross-sections that are
-correct to a few percent for water between 0.05 and 20 MeV. It is *not* final-accuracy
-data; the tabulated backend replaces it wherever accuracy matters.
+stand up the transport loops with smooth, closed-form or anchored data that needs no
+library file: correct to a few percent in the soft spectrum and to about one percent
+above 150 keV. It answers for the registry's low-Z prefix (water, air, lung, adipose
+tissue, cortical bone), every material that carries the NIST anchors below. It is *not*
+final-accuracy data; the tabulated backend replaces it wherever accuracy matters, and is
+the only source for tungsten, whose K edge lies above PCUT where no smooth law follows.
 
-Channels and their parameterizations:
+Photon channels, each calibrated against NIST XCOM's coherent-free decomposition
+(Berger et al., doi:10.18434/T48G6X), one consistent decomposition for every material
+(AGENTS.md section 8):
 
 Compton (incoherent)
     Klein-Nishina total cross-section per electron on free electrons at rest, times the
     material electron density. Klein & Nishina, Z. Phys. 52, 853 (1929),
-    doi:10.1007/BF01366453. Electron binding is neglected; for water this overestimates
-    the incoherent cross-section by a few percent at 50 keV and is negligible above
-    ~200 keV.
+    doi:10.1007/BF01366453. Electron binding is neglected, a stated approximation: the
+    incoherent channel is high by 9 to 13 percent at 30 keV, 1 to 2 percent at 100 keV,
+    and below 0.1 percent above 1 MeV.
 
 Photoelectric
-    A crude ``E^-3`` power law anchored at 50 keV, the photon transport cutoff. The
-    approximate ``tau proportional to Z^4 / E^3`` scaling is standard; see Attix,
-    *Introduction to Radiological Physics*, ch. 7 (1986), doi:10.1002/9783527617135.
-    Above 1 MeV the photoelectric channel in water is below 1e-5 of the total, so the
-    crudeness is irrelevant to the MeV transport this backend serves.
+    A power law per material, :math:`\\tau = \\tau_1 (E_1/E)^n`, through the XCOM
+    photoelectric anchors at 50 and 150 keV (``MaterialData.photoelectric_anchors``);
+    :math:`n` is 3.15 (cortical bone) to 3.30 (adipose), the usual ``Z^4 / E^3``
+    behaviour of Attix, *Introduction to Radiological Physics*, ch. 7 (1986),
+    doi:10.1002/9783527617135. Above 1 MeV the channel is below 1e-4 of the total.
 
-Pair production
-    Near-threshold shape ``(1 - E_th/E)^3`` (Motz, Olsen & Koch, Rev. Mod. Phys. 41,
-    581 (1969), doi:10.1103/RevModPhys.41.581) times a quadratic polynomial in
-    ``ln(E/E_th)``, least-squares calibrated at construction so that the *total*
-    attenuation coefficient reproduces the NIST/XCOM water table (Hubbell & Seltzer,
-    NISTIR 5632 (1995), doi:10.18434/T4D01F) at the anchor energies. Nuclear and
-    electron (triplet) pair production are not distinguished.
+Pair production (nuclear plus electron field)
+    The complete-screening limit :math:`(7/9)/X_0` of the material, with Tsai's
+    radiation length from its composition (:func:`radiation_length`; Tsai, Rev. Mod.
+    Phys. 46, 815 (1974), doi:10.1103/RevModPhys.46.815), times the threshold shape
+    :math:`(1 - 2 m c^2 / E)^3` (Motz, Olsen & Koch, Rev. Mod. Phys. 41, 581 (1969),
+    doi:10.1103/RevModPhys.41.581), times a ratio interpolated monotonically (PCHIP in
+    :math:`\\ln E`) through the XCOM pair anchors from 1.25 MeV to 1 GeV
+    (``MaterialData.pair_anchors``) and held at its first anchor's value below it.
+    Within 0.15 percent of XCOM between the anchors. Nuclear and electron-field (triplet)
+    production are one channel.
 
 Rayleigh (coherent)
-    Excluded, deliberately: **no Rayleigh by default** (AGENTS.md section 2.9). Because
-    the pair channel is calibrated against totals that *include* coherent scattering,
-    above 2 MeV the pair channel silently absorbs the coherent contribution. This keeps
-    the total correct and misassigns less than 0.5 percent of the total to the wrong
-    channel, which is acceptable for interaction branching.
+    Excluded: **no Rayleigh by default** (AGENTS.md section 2.9). Every channel above is
+    calibrated without it, so enabling a coherent channel would add to the totals rather
+    than double-count.
+
+Electron quantities are per material too, through :mod:`pyradmc.data.berger_seltzer`
+(collision and radiative stopping, Moller), the composition (scattering power) and a
+CSDA range table built per material to the domain top.
 
 All energies in MeV, mass attenuation coefficients in cm^2/g, macroscopic quantities in
 1/cm (see :mod:`pyradmc.data.interface`).
@@ -45,6 +55,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.interpolate import PchipInterpolator
 
 from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data import berger_seltzer
@@ -54,37 +65,61 @@ from pyradmc.data.berger_seltzer import (
 )
 from pyradmc.data.goudsmit_saunderson import transport_moment_scattering_power
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
-from pyradmc.data.materials import MATERIALS, WATER
+from pyradmc.data.materials import (
+    AVOGADRO,
+    MATERIALS,
+    STANDARD_ATOMIC_WEIGHT,
+    WATER,
+    MaterialData,
+)
+from pyradmc.data.screening import (
+    FINE_STRUCTURE_CONSTANT,
+    coulomb_correction,
+    radiation_logarithms,
+)
 
-__all__ = ["AnalyticCrossSections", "moller_dcs_per_electron"]
+__all__ = ["AnalyticCrossSections", "moller_dcs_per_electron", "radiation_length"]
 
 PAIR_THRESHOLD_MEV: float = 2.0 * ELECTRON_MASS_MEV
-"""Pair-production threshold, 2 m_e c^2. The (small) triplet threshold offset is ignored."""
+"""Pair-production threshold, 2 m_e c^2. The triplet threshold offset is in the anchors."""
 
-_PHOTOELECTRIC_ANCHOR_ENERGY_MEV = 0.050
-_PHOTOELECTRIC_ANCHOR_WATER = 0.030
-"""tau/rho for water at 50 keV in cm^2/g, NIST XCOM, one significant figure.
+ANALYTIC_ENERGY_MAX_MEV: float = 1000.0
+"""Top of the analytic source's domain: its last pair (XCOM) and radiative (ESTAR) anchor."""
 
-One significant figure is all the E^-3 power law deserves. Verify against
-https://physics.nist.gov/PhysRefData/Xcom/ before trusting it any further than this
-parameterization already does.
-"""
 
-# Total mass attenuation coefficients for liquid water, coherent scattering included,
-# cm^2/g. Hubbell & Seltzer, NISTIR 5632 (1995), doi:10.18434/T4D01F. Transcribed for
-# use as pair-production calibration anchors; the unit test pins an independent
-# transcription of the same table at 1, 2, 6, 10 and 15 MeV.
-_WATER_TOTAL_MU_OVER_RHO_ANCHORS: tuple[tuple[float, float], ...] = (
-    (2.0, 0.04942),
-    (3.0, 0.03969),
-    (4.0, 0.03403),
-    (5.0, 0.03031),
-    (6.0, 0.02770),
-    (8.0, 0.02429),
-    (10.0, 0.02219),
-    (15.0, 0.01941),
-    (20.0, 0.01813),
-)
+def _analytic_material_count() -> int:
+    """Count the registry prefix whose materials all carry the photon anchors."""
+    count = 0
+    for material in MATERIALS:
+        if not (material.photoelectric_anchors and material.pair_anchors):
+            break
+        count += 1
+    return count
+
+
+def radiation_length(material: MaterialData) -> float:
+    r"""Radiation length :math:`X_0` of ``material`` in g/cm^2, from its composition.
+
+    .. math::
+
+        \frac{1}{X_0} = 4 \alpha r_e^2 N_A \sum_i \frac{w_i}{A_i}
+            \left[ Z_i^2 \left(L_{rad} - f_c(Z_i)\right) + Z_i L'_{rad} \right]
+
+    with Tsai's radiation logarithms and the Davies-Bethe-Maximon Coulomb correction
+    (:mod:`pyradmc.data.screening`); Tsai, Rev. Mod. Phys. 46, 815 (1974), eq. 3.66,
+    doi:10.1103/RevModPhys.46.815. Water gives 36.08 g/cm^2, the PDG value.
+    """
+    total = 0.0
+    for z, weight in material.composition:
+        l_rad, l_rad_prime = radiation_logarithms(z)
+        total += (
+            weight
+            / STANDARD_ATOMIC_WEIGHT[z]
+            * (z * z * (l_rad - coulomb_correction(z)) + z * l_rad_prime)
+        )
+    return 1.0 / (
+        4.0 * FINE_STRUCTURE_CONSTANT * CLASSICAL_ELECTRON_RADIUS_CM**2 * AVOGADRO * total
+    )
 
 
 def _klein_nishina_total_cm2(energy_mev: float) -> float:
@@ -114,8 +149,41 @@ def _klein_nishina_total_cm2(energy_mev: float) -> float:
     return 2.0 * math.pi * CLASSICAL_ELECTRON_RADIUS_CM**2 * bracket
 
 
+def _threshold_shape(energy: float) -> float:
+    return (1.0 - PAIR_THRESHOLD_MEV / energy) ** 3
+
+
+class _PhotonModel:
+    """One material's photoelectric power law and pair interpolation; built once."""
+
+    def __init__(self, material: MaterialData) -> None:
+        (e1, t1), (e2, t2) = material.photoelectric_anchors
+        self.photo_energy = e1
+        self.photo_value = t1
+        self.photo_exponent = math.log(t1 / t2) / math.log(e2 / e1)
+        self.pair_limit = (7.0 / 9.0) / radiation_length(material)
+        energies = np.array([e for e, _ in material.pair_anchors], dtype=np.float64)
+        values = np.array([k for _, k in material.pair_anchors], dtype=np.float64)
+        ratio = values / (self.pair_limit * np.array([_threshold_shape(e) for e in energies]))
+        self.pair_first = float(energies[0])
+        self.pair_ratio = PchipInterpolator(np.log(energies), ratio, extrapolate=False)
+        self.pair_ratio_first = float(ratio[0])
+
+    def photoelectric(self, energy: float) -> float:
+        return float(self.photo_value * (self.photo_energy / energy) ** self.photo_exponent)
+
+    def pair(self, energy: float) -> float:
+        if energy <= PAIR_THRESHOLD_MEV:
+            return 0.0
+        if energy < self.pair_first:
+            ratio = self.pair_ratio_first
+        else:
+            ratio = float(self.pair_ratio(math.log(energy)))
+        return self.pair_limit * ratio * _threshold_shape(energy)
+
+
 class AnalyticCrossSections(CrossSectionSource):
-    """Closed-form photon cross-sections; see the module docstring.
+    """Analytic data for the low-Z registry media; see the module docstring.
 
     Parameters
     ----------
@@ -128,50 +196,40 @@ class AnalyticCrossSections(CrossSectionSource):
 
     def __init__(self, geometry_densities: tuple[tuple[int, float], ...] = ((WATER, 1.0),)) -> None:
         for material, density in geometry_densities:
-            if not 0 <= material < self.n_materials:
-                raise ValueError(
-                    f"material index {material} beyond the analytic source (water only)"
-                )
+            self._check_material(material)
             if density <= 0.0:
                 raise ValueError(f"non-positive density {density} for material {material}")
         self._geometry_densities = geometry_densities
-        self._pair_coeffs = self._fit_pair_coefficients()
-        self._range_log_energies, self._range_values = berger_seltzer.csda_range_table(
-            MATERIALS[WATER]
-        )
+        self._photon: dict[int, _PhotonModel] = {}  # built per material on first use
+        self._ranges: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     @property
     def n_materials(self) -> int:
-        """Water only, permanently.
+        """The low-Z registry prefix: water, air, lung, adipose tissue, cortical bone.
 
-        The photoelectric anchor, pair calibration, I-value, density effect and
-        radiative fit are all water-specific. The registry may grow past water;
-        this source does not.
+        Every material up to the first without photon anchors; tungsten has none (its
+        K edge lies above PCUT), so the analytic source stops before it and a query for
+        it raises.
         """
-        return 1
+        return _analytic_material_count()
 
     @property
     def energy_max(self) -> float:
-        """20 MeV: the top of the calibration, and the domain this source declares.
-
-        The pair channel is least-squares calibrated to NIST/XCOM water totals at
-        anchors ending at 20 MeV, and the radiative fit's top ESTAR anchor is 20 MeV.
-        Above that both are extrapolations of fitted polynomials in ``ln E``, which
-        this source refuses rather than answers.
-        """
-        return _WATER_TOTAL_MU_OVER_RHO_ANCHORS[-1][0]
+        """1 GeV: the last pair anchor (XCOM) and the last radiative anchor (ESTAR)."""
+        return ANALYTIC_ENERGY_MAX_MEV
 
     @property
     def provenance(self) -> str:
         """Name the parameterization, so an archived dose is not mistaken for data.
 
-        These are closed-form fits with stated few-percent accuracy in the soft
-        spectrum, not measured cross-sections; a result built on them should say so
-        in the same place a tabulated result cites its library.
+        Closed forms and NIST anchors with stated few-percent accuracy in the soft
+        spectrum, not a library; a result built on them should say so in the same
+        place a tabulated result cites its library.
         """
         return (
-            "analytic closed-form water (Klein-Nishina without binding, power-law "
-            "photoelectric, fitted pair, Berger-Seltzer ICRU-37 stopping)"
+            "analytic low-Z media (Klein-Nishina without binding, XCOM-anchored "
+            "power-law photoelectric and screened pair, Berger-Seltzer ICRU-37 stopping, "
+            "ESTAR radiative)"
         )
 
     # -- photons ------------------------------------------------------------
@@ -180,16 +238,13 @@ class AnalyticCrossSections(CrossSectionSource):
         """Mass attenuation coefficient for one channel, in cm^2/g."""
         if energy <= 0.0:
             raise ValueError(f"non-positive photon energy {energy} MeV")
-        if not 0 <= material < self.n_materials:
-            raise ValueError(f"material index {material} beyond the analytic source (water only)")
-
+        self._check_material(material)
         if process == PhotonProcess.COMPTON:
-            electrons = MATERIALS[material].electrons_per_gram
-            return electrons * _klein_nishina_total_cm2(energy)
+            return MATERIALS[material].electrons_per_gram * _klein_nishina_total_cm2(energy)
         if process == PhotonProcess.PHOTOELECTRIC:
-            return self._photoelectric(energy)
+            return self._photon_model(material).photoelectric(energy)
         if process == PhotonProcess.PAIR:
-            return self._pair(energy)
+            return self._photon_model(material).pair(energy)
         if process == PhotonProcess.RAYLEIGH:
             # No Rayleigh by default; see the module docstring.
             return 0.0
@@ -214,15 +269,14 @@ class AnalyticCrossSections(CrossSectionSource):
             for material, density in self._geometry_densities
         )
 
-    # -- electrons (water-only, like the photon channels) -----------
+    # -- electrons ----------------------------------------------------------
 
     def restricted_stopping_power(self, energy: float, material: int, delta_cut: float) -> float:
         """Restricted collision stopping power, Berger-Seltzer form, in MeV cm^2/g.
 
         Delegates to :func:`pyradmc.data.berger_seltzer.restricted_collision_stopping`
-        (governing equation, citations and stated approximations there) with the water
-        registry entry — whose I-value and Sternheimer coefficients are the constants
-        this backend evaluated inline before the multi-material work moved them.
+        (governing equation, citations and stated approximations there) with the
+        material's registry entry: its I-value and Sternheimer coefficients.
         """
         self._check_electron_args(energy, material)
         return berger_seltzer.restricted_collision_stopping(energy, MATERIALS[material], delta_cut)
@@ -230,13 +284,11 @@ class AnalyticCrossSections(CrossSectionSource):
     def radiative_stopping_power(self, energy: float, material: int) -> float:
         """Radiative stopping power, in MeV cm^2/g: a calibration to ESTAR.
 
-        Like the pair channel, this is a calibration, not a theory: within this
-        source's 20 MeV domain it is the exact log-quadratic
-        (:func:`pyradmc.data.berger_seltzer.radiative_stopping`) through the
-        material's transcribed NIST ESTAR anchors at 1, 10 and 20 MeV (Berger &
-        Seltzer's data behind ESTAR; ICRU Report 37 (1984)). Delegates to
-        :func:`pyradmc.data.berger_seltzer.radiative_stopping_power`, whose
-        high-energy piece is unreachable here while the domain ends at 20 MeV.
+        Like the pair channel, a calibration, not a theory: the exact log-quadratic
+        through the material's ESTAR anchors at 1, 10 and 20 MeV, and above 20 MeV the
+        interpolated ESTAR ratio of
+        :func:`pyradmc.data.berger_seltzer.radiative_stopping_power` to 1 GeV (Berger &
+        Seltzer's data behind ESTAR; ICRU Report 37 (1984)).
         """
         self._check_electron_args(energy, material)
         return berger_seltzer.radiative_stopping_power(energy, MATERIALS[material])
@@ -253,19 +305,23 @@ class AnalyticCrossSections(CrossSectionSource):
         )
 
     def csda_range(self, energy: float, material: int) -> float:
-        """CSDA range in g/cm^2: the range integral of the total stopping power.
+        """CSDA range in g/cm^2: the range integral of the material's total stopping power.
 
-        Precomputed at construction (:func:`pyradmc.data.berger_seltzer.csda_range_table`)
-        and interpolated in log energy. Errs on the *under*-estimating side for range
-        rejection (the table's grid starts above zero, truncating the sub-keV tail) by
-        well under 1e-4 g/cm^2 — the safe side is documented in the interface as the
-        *over*-estimate, so range rejection (when it arrives) must add its own safety
-        margin anyway; the truncation here is orders of magnitude below any voxel
-        dimension this engine will see.
+        Built per material on first use, to the domain top
+        (:func:`pyradmc.data.berger_seltzer.csda_range_table`, whose 1 keV - 30 MeV
+        nodes are the historical ones), and interpolated in log energy. Errs on the
+        *under*-estimating side for range rejection (the table's grid starts above
+        zero, truncating the sub-keV tail) by well under 1e-4 g/cm^2.
         """
         self._check_electron_args(energy, material)
-        log_e = math.log(energy)
-        return float(np.interp(log_e, self._range_log_energies, self._range_values))
+        table = self._ranges.get(material)
+        if table is None:
+            table = berger_seltzer.csda_range_table(
+                MATERIALS[material], e_top=ANALYTIC_ENERGY_MAX_MEV
+            )
+            self._ranges[material] = table
+        log_energies, ranges = table
+        return float(np.interp(math.log(energy), log_energies, ranges))
 
     def scattering_power(self, energy: float, material: int, delta_cut: float) -> float:
         r"""Mass angular scattering power, in rad^2 cm^2/g.
@@ -286,47 +342,23 @@ class AnalyticCrossSections(CrossSectionSource):
             raise ValueError(f"non-positive delta_cut {delta_cut} MeV")
         return transport_moment_scattering_power(MATERIALS[material].composition, energy, delta_cut)
 
+    def _photon_model(self, material: int) -> _PhotonModel:
+        model = self._photon.get(material)
+        if model is None:
+            model = _PhotonModel(MATERIALS[material])
+            self._photon[material] = model
+        return model
+
+    def _check_material(self, material: int) -> None:
+        if not 0 <= material < self.n_materials:
+            names = ", ".join(m.name for m in MATERIALS[: self.n_materials])
+            raise ValueError(
+                f"material index {material} beyond the analytic source ({names}); "
+                "use a tabulated source for it"
+            )
+
     def _check_electron_args(self, energy: float, material: int) -> None:
         """Shared validation for the electron accessors."""
         if energy <= 0.0:
             raise ValueError(f"non-positive electron kinetic energy {energy} MeV")
-        if not 0 <= material < self.n_materials:
-            raise ValueError(f"material index {material} beyond the analytic source (water only)")
-
-    # -- internals ------------------------------------------------------------
-
-    def _photoelectric(self, energy: float) -> float:
-        """Photoelectric tau/rho for water, E^-3 anchored at 50 keV. See module docstring."""
-        return _PHOTOELECTRIC_ANCHOR_WATER * (_PHOTOELECTRIC_ANCHOR_ENERGY_MEV / energy) ** 3
-
-    def _pair(self, energy: float) -> float:
-        """Pair kappa/rho for water: threshold shape times a calibrated log-polynomial."""
-        if energy <= PAIR_THRESHOLD_MEV:
-            return 0.0
-        shape = (1.0 - PAIR_THRESHOLD_MEV / energy) ** 3
-        log_e = math.log(energy / PAIR_THRESHOLD_MEV)
-        c0, c1, c2 = self._pair_coeffs
-        # The fit is constrained by physical anchors, but extrapolation just above
-        # threshold could dip negative; a negative cross-section is never acceptable.
-        return max(0.0, shape * (c0 + c1 * log_e + c2 * log_e**2))
-
-    def _fit_pair_coefficients(self) -> tuple[float, float, float]:
-        """Least-squares calibrate the pair channel against the NIST water totals.
-
-        Solves ``kappa_anchor(E) / shape(E) = c0 + c1 ln(E/E_th) + c2 ln^2(E/E_th)``
-        where ``kappa_anchor = mu_total_NIST - mu_KN - tau``. See the module docstring
-        for why this includes the (excluded) coherent channel above 2 MeV.
-        """
-        energies = np.array([e for e, _ in _WATER_TOTAL_MU_OVER_RHO_ANCHORS])
-        totals = np.array([t for _, t in _WATER_TOTAL_MU_OVER_RHO_ANCHORS])
-        electrons = MATERIALS[WATER].electrons_per_gram
-
-        kn = np.array([electrons * _klein_nishina_total_cm2(float(e)) for e in energies])
-        tau = np.array([self._photoelectric(float(e)) for e in energies])
-        shape = (1.0 - PAIR_THRESHOLD_MEV / energies) ** 3
-        target = (totals - kn - tau) / shape
-
-        log_e = np.log(energies / PAIR_THRESHOLD_MEV)
-        design = np.stack([np.ones_like(log_e), log_e, log_e**2], axis=1)
-        coeffs, *_ = np.linalg.lstsq(design, target, rcond=None)
-        return float(coeffs[0]), float(coeffs[1]), float(coeffs[2])
+        self._check_material(material)

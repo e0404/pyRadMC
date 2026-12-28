@@ -10,9 +10,8 @@ Pair production and the positron each have two registered models
   annihilates where it stops. ``positron="bhabha-in-flight"``: its own collision
   stopping power, Bhabha delta rays, and two-photon annihilation in flight.
 
-``"auto"`` selects the first of each up to ``HIGH_ENERGY_PHYSICS_THRESHOLD_MEV`` and
-the second above it, so every beam here runs the first two by default and the others
-are an explicit choice. This script measures what each choice does to depth dose in a
+``"auto"`` selects the second of each at every energy; the first two are an explicit
+choice. This script measures what each detailed model does to depth dose in a
 column wide enough to collect everything laterally (a pencil beam scored over the
 whole cross-section is the central-axis depth dose of a broad beam):
 
@@ -23,8 +22,8 @@ whole cross-section is the central-axis depth dose of a broad beam):
   the positron-sensitive case, with a re-build-up behind the lung.
 
 Renders ``pair_positron_model_demo.png`` beside this script and prints the measured
-numbers. Top row: depth dose under the clinical models. Bottom row: the change each
-alternative makes, in percent of the maximum dose, with its one-sigma band.
+numbers. Top row: depth dose under the simple models. Bottom row: the change each
+detailed model makes, in percent of the maximum dose, with its one-sigma band.
 
 What it shows (GPU run, eight replicates of 3 to 4 million photons per model set; the
 numbers are printed). The Bethe-Heitler pair model raises the build-up, by up to
@@ -62,7 +61,7 @@ import numpy as np
 import warp as wp
 from matplotlib.axes import Axes
 
-from pyradmc import HIGH_ENERGY_PHYSICS_THRESHOLD_MEV, PhysicsOptions
+from pyradmc import PhysicsOptions
 from pyradmc.backends.warp.engine import WarpEngine
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.geometry.grid import VoxelGrid
@@ -71,11 +70,11 @@ from pyradmc.geometry.source import PencilBeamSource
 SEED = 20260711
 REPLICATES = 8
 COLUMN_WIDTH_CM = 60.0
-CLINICAL = "clinical models"
+SIMPLE = "simple models"
 MODEL_SETS = {
-    CLINICAL: PhysicsOptions(pair="uniform-split", positron="moller-at-rest"),
-    "pair: bethe-heitler": PhysicsOptions(pair="bethe-heitler"),
-    "positron: bhabha-in-flight": PhysicsOptions(positron="bhabha-in-flight"),
+    SIMPLE: PhysicsOptions(pair="uniform-split", positron="moller-at-rest"),
+    "pair: bethe-heitler": PhysicsOptions(pair="bethe-heitler", positron="moller-at-rest"),
+    "positron: bhabha-in-flight": PhysicsOptions(pair="uniform-split", positron="bhabha-in-flight"),
     "both": PhysicsOptions(pair="bethe-heitler", positron="bhabha-in-flight"),
 }
 
@@ -158,8 +157,8 @@ def mean_and_error(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def changes(doses: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Each alternative minus the clinical set, in percent of the clinical maximum."""
-    base, base_err = mean_and_error(doses[CLINICAL])
+    """Each detailed set minus the simple one, in percent of the simple maximum."""
+    base, base_err = mean_and_error(doses[SIMPLE])
     scale = 100.0 / base.max()
     out = {}
     for name in COLORS:
@@ -170,18 +169,18 @@ def changes(doses: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndar
 
 def report(case: Case, depth: np.ndarray, doses: dict[str, np.ndarray]) -> None:
     """Print the build-up and beyond-maximum changes with their replicate errors."""
-    base, _ = mean_and_error(doses[CLINICAL])
+    base, _ = mean_and_error(doses[SIMPLE])
     peak = int(np.argmax(base))
     print(f"{case.title}: maximum at {depth[peak]:.2f} cm")
     for name in COLORS:
-        delta = 100.0 * (doses[name] - doses[CLINICAL].mean(axis=0)) / base.max()
+        delta = 100.0 * (doses[name] - doses[SIMPLE].mean(axis=0)) / base.max()
         parts = []
         for label, region in (("build-up", slice(0, peak)), ("beyond", slice(peak, None))):
             if region == slice(0, 0):
                 continue
             per_replicate = delta[:, region].mean(axis=1)
             base_scatter = (
-                100.0 * (doses[CLINICAL] - doses[CLINICAL].mean(axis=0))[:, region] / base.max()
+                100.0 * (doses[SIMPLE] - doses[SIMPLE].mean(axis=0))[:, region] / base.max()
             ).mean(axis=1)
             error = np.hypot(per_replicate.std(ddof=1), base_scatter.std(ddof=1)) / np.sqrt(
                 REPLICATES
@@ -219,8 +218,8 @@ def main() -> None:
         depth, doses = depth_doses(case, device)
         report(case, depth, doses)
         top, bottom = axes[0, column], axes[1, column]
-        base, _ = mean_and_error(doses[CLINICAL])
-        top.plot(depth, base / base.max(), color=INK, linewidth=2.0, label=CLINICAL)
+        base, _ = mean_and_error(doses[SIMPLE])
+        top.plot(depth, base / base.max(), color=INK, linewidth=2.0, label=SIMPLE)
         if case.lung_cm is not None:
             for ax in (top, bottom):
                 ax.axvspan(*case.lung_cm, color=GRID_LINE, alpha=0.6, linewidth=0.0)
@@ -245,13 +244,12 @@ def main() -> None:
         bottom.set_xlabel("depth (cm)", color=INK_SECONDARY)
         for ax in (top, bottom):
             style(ax)
-    axes[0, 0].set_ylabel("dose / maximum, clinical models", color=INK_SECONDARY)
+    axes[0, 0].set_ylabel("dose / maximum, simple models", color=INK_SECONDARY)
     axes[1, 0].set_ylabel("change (% of maximum dose)", color=INK_SECONDARY)
     axes[0, 0].legend(frameon=False, labelcolor=INK, loc="lower right")
     axes[1, 0].legend(frameon=False, labelcolor=INK, loc="best", fontsize=9)
     fig.suptitle(
-        "Pair and positron models: what an explicit choice changes below the "
-        f"{HIGH_ENERGY_PHYSICS_THRESHOLD_MEV:g} MeV threshold of 'auto'",
+        "Pair and positron models: what each detailed model changes",
         color=INK,
         fontsize=12,
         x=0.01,

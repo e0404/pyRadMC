@@ -40,11 +40,12 @@ electron density; the range compounds the stopping the same way ESTAR does).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
 
 import numpy as np
 
-from pyradmc import ECUT_MEV, PCUT_MEV, RAYLEIGH_MOMENTUM_TRANSFER_PER_MEV
+from pyradmc import ECUT_MEV, PCUT_MEV, RAYLEIGH_MOMENTUM_TRANSFER_PER_MEV, __version__
 from pyradmc.data import berger_seltzer
 from pyradmc.data.goudsmit_saunderson import subthreshold_moller_scattering_power
 from pyradmc.data.grids import extendable_log_grid
@@ -52,6 +53,7 @@ from pyradmc.data.materials import MATERIALS, STANDARD_ATOMIC_WEIGHT, MaterialDa
 from pyradmc.data.tables import TABLE_POINTS
 from pyradmc.data.tabulated import eedl, epdl
 from pyradmc.data.tabulated.model import TabulatedData
+from pyradmc.data.tabulated.recipe import TableRecipe
 
 __all__ = [
     "COMPILED_GRID_E_REF",
@@ -59,6 +61,7 @@ __all__ = [
     "compile_materials",
     "compile_water",
     "compiled_grids",
+    "compiler_identity",
 ]
 
 _COHERENT_GRID_POINTS = 512  # momentum-transfer nodes for the coherent form-factor cumulative
@@ -70,6 +73,11 @@ With the cut-anchored bottom and ``n_points`` it fixes each grid's log spacing
 (:func:`~pyradmc.data.grids.extendable_log_grid`): a table compiled for a higher
 ``e_max`` appends nodes at that spacing and keeps every node of the 30 MeV table,
 so widening a table for a higher-energy source cannot move a lower-energy result."""
+
+
+def compiler_identity() -> str:
+    """Name the build that compiles a table, for its recipe: ``"pyradmc <version>"``."""
+    return f"pyradmc {__version__}"
 
 
 class ElectronStoppingStrategy(str, Enum):
@@ -90,6 +98,7 @@ def compile_materials(
     e_max: float = 30.0,
     n_points: int = TABLE_POINTS,
     delta_cut: float | None = None,
+    libraries: Mapping[str, str] | None = None,
 ) -> TabulatedData:
     """Compile the first ``n_materials`` registry materials from EPDL and EEDL text.
 
@@ -102,6 +111,14 @@ def compile_materials(
     at). ``n_materials`` defaults to the whole registry; the compiled rows are the
     registry prefix ``MATERIALS[:n_materials]``, aligned with geometry material
     indices.
+
+    The result carries its build recipe
+    (:class:`~pyradmc.data.tabulated.recipe.TableRecipe`): every argument above,
+    and ``libraries``, the SHA-256 of the ``"epdl"`` and ``"eedl"`` *files* the two
+    texts were read from. The texts cannot say which bytes they came from (reading
+    translates line endings), so the caller states it — the build tool passes the
+    digests it verified. A table compiled without it records none and cannot be
+    widened at launch (:mod:`~pyradmc.data.tabulated.extension`).
     """
     if e_max <= max(pcut, ecut):
         raise ValueError(f"e_max={e_max} MeV does not cover the transport range")
@@ -237,6 +254,19 @@ def compile_materials(
         ),
         coherent_x=coherent_x,
         coherent_cumulative=coherent_cumulative,
+        recipe=TableRecipe(
+            strategy=strategy.value,
+            pcut=pcut,
+            ecut=ecut,
+            delta_cut=cut,
+            n_points=n_points,
+            grid_e_ref=COMPILED_GRID_E_REF,
+            coherent_points=_COHERENT_GRID_POINTS,
+            e_max=e_max,
+            materials=tuple(m.name for m in materials),
+            libraries=tuple(sorted((libraries or {}).items())),
+            compiler=compiler_identity(),
+        ),
     )
 
 
@@ -250,6 +280,7 @@ def compile_water(
     e_max: float = 30.0,
     n_points: int = TABLE_POINTS,
     delta_cut: float | None = None,
+    libraries: Mapping[str, str] | None = None,
 ) -> TabulatedData:
     """Compile liquid-water-only :class:`TabulatedData`; see :func:`compile_materials`."""
     return compile_materials(
@@ -262,6 +293,7 @@ def compile_water(
         e_max=e_max,
         n_points=n_points,
         delta_cut=delta_cut,
+        libraries=libraries,
     )
 
 

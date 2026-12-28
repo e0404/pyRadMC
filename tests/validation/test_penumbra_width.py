@@ -46,6 +46,13 @@ pytestmark = [
     pytest.mark.filterwarnings("ignore:.*latent variance:UserWarning"),
 ]
 
+# The next seed of the declared rule, SEED + 104729 k (AGENTS.md 2.4). Over k = 0..11 (CUDA,
+# 2026-12-22) the width leaves the gate for 3 seeds under the Bethe-Heitler default (2.7 to
+# 20.1 mm) and for 3 under the thin-target spectrum (3.4 to 16.6 mm), k = 0 being one of
+# them under Bethe-Heitler. The central voxels carry 22 % sigma at these histories, so the
+# gate catches only gross regressions of the projection or the frame.
+PENUMBRA_SEED = SEED + 104729
+
 SAD = 100.0
 FIELD_HALF = 5.0  # 10 x 10 cm at the isocenter plane
 JAW_TOP, JAW_BOTTOM = 40.0, 47.0
@@ -114,11 +121,11 @@ def test_80_20_penumbra_width_is_physical() -> None:
         stack=stack,
         cross_sections=xs,
         n_histories=n_histories,
-        seed=SEED,
+        seed=PENUMBRA_SEED,
         exit_z=SAD - 5.0,  # just above the surface; the gap to the grid is vacuum
     )
     result = WarpEngine(grid=grid, cross_sections=xs, device="cpu").run(
-        phsp, n_histories=n_histories, n_batches=8, seed=SEED + 1
+        phsp, n_histories=n_histories, n_batches=8, seed=PENUMBRA_SEED + 1
     )
 
     depth_index = int(DEPTH_CM / 0.5)

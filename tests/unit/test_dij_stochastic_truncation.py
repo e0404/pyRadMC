@@ -21,7 +21,6 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE
 from pyradmc.physics.roulette import roulette_dij_entry
 from pyradmc.rng.host import HostRNG, uniform_block
 from pyradmc.scoring.dij import (
@@ -33,6 +32,9 @@ from pyradmc.scoring.dij import (
 )
 from tests.conftest import SEED
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 N_COLS = 48
 N_VOX = 3_000
 SHAPE = (10, 15, 20)
@@ -55,7 +57,7 @@ def _block(seed: int = SEED, n_cols: int = N_COLS) -> tuple[np.ndarray, np.ndarr
 def _assemble(
     dose: np.ndarray,
     sigma: np.ndarray,
-    truncation: float = DIJ_TRUNCATION_RELATIVE,
+    truncation: float = THRESHOLD,
     mode: str = "stochastic",
     seed: int | None = SEED,
     splits: tuple[int, ...] = (),
@@ -98,7 +100,7 @@ class TestExactStatistics:
     """
 
     def _tail(self, dose: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        t = DIJ_TRUNCATION_RELATIVE * dose.max(axis=1, keepdims=True)
+        t = THRESHOLD * dose.max(axis=1, keepdims=True)
         tail = (dose > 0.0) & (dose < t)
         return t, tail
 
@@ -154,7 +156,7 @@ def plan_quadrature_z(
     dose: np.ndarray,
     sigma: np.ndarray,
     weights: np.ndarray,
-    truncation: float = DIJ_TRUNCATION_RELATIVE,
+    truncation: float = THRESHOLD,
 ) -> tuple[float, float]:
     """z-scores of the plan-variance claim over ``R`` roulette draws of one matrix.
 
@@ -251,7 +253,7 @@ class TestReproducibility:
         dose, sigma = _block(n_cols=1)
         dose2, sigma2 = np.repeat(dose, 2, axis=0), np.repeat(sigma, 2, axis=0)
         sto = _assemble(dose2, sigma2)
-        t = DIJ_TRUNCATION_RELATIVE * dose[0].max()
+        t = THRESHOLD * dose[0].max()
         tail = (dose[0] > 0.0) & (dose[0] < t)
         k0 = sto.column_dense(0).ravel()[tail] > 0.0
         k1 = sto.column_dense(1).ravel()[tail] > 0.0
@@ -285,7 +287,7 @@ class TestHardModeAndNoOp:
             n_beamlets=N_COLS,
             n_histories_per_beamlet=10,
             n_batches=2,
-            truncation=DIJ_TRUNCATION_RELATIVE,
+            truncation=THRESHOLD,
         )
         asm.add_block(0, dose, sigma)
         default = asm.finalize(energy_emitted=1.0, energy_deposited=0.0, energy_escaped=0.0)
