@@ -19,17 +19,22 @@ excess in the last 0.5 mm of 0.42 / 0.63 / 0.50 / 0.29 at 0.2 / 0.75 / 1.5 / 3 T
 within 5-20 % of theirs with the same field-strength ratios (0.79 and 0.58 for
 1.5 / 0.75 T and 3 / 1.5 T against their 0.81 and 0.60); shifts of 15 / 7.5 / 2.5 mm
 (2.5 mm lateral bins); build-up 15.8 / 14.8 / 12.2 / 12.2 mm at 0 / 0.75 / 1.5 / 3 T.
-The 3 T build-up (theirs 7 mm) is the one quantity off by more than the gate; it is
+In that historical measurement, the 3 T build-up (theirs 7 mm) was off by more than the gate; it is
 outside the MR-linac range and recorded as a caveat in docs/validation.md.
 
 Gates are deliberately loose — a different spectrum, code and scoring — but tight
 enough that a lost factor in the gyroradius, the returned energy or its lateral
 displacement fails them: the excess within 30 % of the paper at 0.75, 1.5 and 3 T, the
 ordering 0.75 > 1.5 > 3 T, the shifts within 4 mm, and the 1.5 T build-up within 2 mm.
-CUDA only; four fields of 4e7 histories run in under a minute.
+CUDA only. Exit-dose and lateral-shift gates use four fields of 4e7 histories.
+The calibrated build-up gate uses two separate 4e7-history fields per attempt,
+with at most two predeclared attempts; it does not pool histories across attempts.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -39,7 +44,11 @@ from pyradmc.geometry.exterior import EXTERIOR_AUTO
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import SpectralBeamSource
 from pyradmc.geometry.spectrum import ali_rogers_mv
-from tests.conftest import SEED
+from tests.buildup import buildup_batch_seeds, buildup_boundary_slopes, buildup_peak_difference
+from tests.conftest import SEED, calibrated_retry
+
+if TYPE_CHECKING:
+    from pyradmc.backends.warp.engine import WarpEngine
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
@@ -164,16 +173,129 @@ def test_exit_ere_lateral_shift_matches_raaijmakers_2008(exit_curves) -> None:
         )
 
 
-def test_build_up_depth_shrinks_as_in_raaijmakers_2008(exit_curves) -> None:
-    zc, _yc, _water, curves = exit_curves
-    upstream = zc < 4.0
+@pytest.fixture(scope="module", params=[None, EXTERIOR_AUTO], ids=["current", "default"])
+def buildup_engines(request: pytest.FixtureRequest) -> Iterator[tuple[WarpEngine, WarpEngine]]:
+    """Same phantom and histories, with independent batches for spatial covariance.
 
-    def buildup_mm(axis) -> float:
-        smooth = np.convolve(axis[upstream], np.ones(5) / 5, mode="same")
-        return float(10.0 * zc[upstream][np.argmax(smooth)])
+    The exit-dose and lateral-shift fixtures above retain their original streams.
+    This fixture changes only the build-up measurement; it does not pool its
+    histories with those used by the other gates.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA required for the fixed build-up calibration")
+    from pyradmc.backends.warp.engine import WarpEngine
+    from pyradmc.data.tabulated import build
+    from pyradmc.data.tabulated.precompile import compile_materials
+    from pyradmc.data.tabulated.source import TabulatedCrossSections
 
-    d0, d15 = buildup_mm(curves[0.0][0]), buildup_mm(curves[1.5][0])
-    assert d15 < d0, f"build-up did not shrink: {d0:.1f} -> {d15:.1f} mm"
-    assert abs(d15 - PAPER_BUILDUP_MM[1.5]) < BUILDUP_TOLERANCE_MM, (
-        f"1.5 T build-up {d15:.1f} mm vs paper {PAPER_BUILDUP_MM[1.5]:.0f} mm"
+    epdl, eedl = build.library_path("epdl", None), build.library_path("eedl", None)
+    if not (epdl.is_file() and eedl.is_file()):
+        pytest.skip("EPICS libraries not cached")
+    data = compile_materials(
+        epdl.read_text(encoding="latin-1"), eedl.read_text(encoding="latin-1"), e_max=8.0
     )
+    grid = _phantom()
+    xs = TabulatedCrossSections(data, geometry_densities=grid.max_density_by_material())
+    zero = WarpEngine(grid=grid, cross_sections=xs, device="cuda:0", exterior_air=request.param)
+    field = MagneticField.uniform((1.5, 0.0, 0.0))
+    if request.param is None:
+        magnetic = WarpEngine(
+            grid=grid, cross_sections=xs, device="cuda:0", magnetic_field=field, exterior_air=None
+        )
+    else:
+        with pytest.warns(UserWarning, match="exterior-air"):
+            magnetic = WarpEngine(
+                grid=grid,
+                cross_sections=xs,
+                device="cuda:0",
+                magnetic_field=field,
+                exterior_air=request.param,
+            )
+    yield zero, magnetic
+    zero.release_device_memory()
+    magnetic.release_device_memory()
+
+
+@calibrated_retry(per_run_rate=0.08, retries=1)
+def test_build_up_depth_shrinks_as_in_raaijmakers_2008(
+    buildup_engines: tuple[WarpEngine, WarpEngine], *, attempt_seed: int
+) -> None:
+    """Calibrated derivative bracket, unchanged 2 mm physical bounds.
+
+    The old central-1-cm argmax crossed the absolute gate in 51/100 baseline
+    and 54/100 A+B runs. A fixed-window peak fit was rejected for hiding
+    injected shifts. The replacement averages the central 6 cm, checks rising
+    dose at 10 mm and falling dose at 14 mm with a local cubic (2 mm bandwidth),
+    and retains the original smoothed-argmax ordering against zero field.
+    It assumes the locally unimodal curve of this water benchmark.
+
+    Calibration 2026-12-11: 100 independent 40M-history replicates per path,
+    each ten 4M-history batches. The slope sigma / seed-scan comparison agrees
+    within 4%; Student intervals about the empirical means cover 95-98%.
+    Independent batch regrouping to this test's streams gives 2/100 joint
+    rejections on each path. Resampling 1000 measured batches 10000 times gives
+    joint rejection rates 0.0235 on the unchanged profile and 0.0733 on the
+    development waveform centered at 12 mm. Register 0.08 conservatively:
+    two independent attempts give an estimated effective rate of 0.0064.
+
+    Injection labels are nominal translations of the development waveform;
+    its sampled noiseless peak is 0.25 mm shallower on the 0.5 mm grid.
+    Measured per-attempt power for nominal -5/+5 mm peak shifts is
+    0.9965/1.0 (two attempts: 0.993/1.0); for -4/+4 mm it is 0.975/1.0
+    (0.951/1.0). Smaller shifts are harder: -3 mm falls from 0.807 to
+    0.652, and -2.5 mm from 0.590 to 0.349. These are conditional waveform
+    calibrations, not a uniform false-alarm guarantee throughout the allowed
+    interval or a claim of 2 mm detection resolution. The 13 mm in-bound
+    injected waveform rejects about 0.306 per attempt. Recalibrate when the
+    mean curve or geometry changes; do not extend retries to hide a bias.
+
+    Each attempt keeps 40M histories per field. Adjacent retry seeds differ
+    by 104729, while batches differ by 100*104729, so attempts share no stream.
+    No uncertainty allowance is added to either physical depth boundary.
+    See docs/decisions.md, "Magnetic build-up gate calibration, 2026-12-11".
+    """
+    from scipy import stats
+
+    half = 0.5 * NXY * DXY
+    source = SpectralBeamSource(
+        ali_rogers_mv("varian-6mv"),
+        focal_point=(half, half, -1000.0),
+        center=(half, half, 0.0),
+        width_u=10.0,
+        width_v=10.0,
+    )
+    core = slice(NXY // 2 - 12, NXY // 2 + 12)  # central 6 cm, 2 cm field margin
+    profiles = []
+    seeds = buildup_batch_seeds(attempt_seed)
+    for engine in buildup_engines:
+        batches = []
+        for seed in seeds:
+            result = engine.run(
+                source, n_histories=N_HISTORIES // len(seeds), n_batches=1, seed=seed
+            )
+            batches.append(result.dose[core, core, :].mean(axis=(0, 1)))
+        profiles.append(np.asarray(batches))
+    z_mm = 10.0 * (np.arange(NZ) + 0.5) * DZ
+    target = PAPER_BUILDUP_MM[1.5]
+    limits = (target - BUILDUP_TOLERANCE_MM, target + BUILDUP_TOLERANCE_MM)
+    slopes = buildup_boundary_slopes(z_mm, profiles[1], limits)
+    ordering = buildup_peak_difference(z_mm, profiles[0], profiles[1])
+    standardized = np.divide(
+        slopes.mean,
+        slopes.sigma,
+        out=np.copysign(np.full(2, np.inf), slopes.mean),
+        where=slopes.sigma > 0.0,
+    )
+    p_rising = float(stats.t.sf(standardized[0], len(seeds) - 1))
+    p_falling = float(stats.t.cdf(standardized[1], len(seeds) - 1))
+    dmax = float(profiles[1].mean(axis=0).max())
+    mean, sigma = 100.0 * slopes.mean / dmax, 100.0 * slopes.sigma / dmax
+    detail = (
+        f"slopes at {limits} mm: {mean} +/- {sigma} %Dmax/mm; "
+        f"one-sided flat-slope p-values rising={p_rising:.4g}, falling={p_falling:.4g}; "
+        f"smoothed peaks {ordering.first_mm:.2f} -> {ordering.second_mm:.2f} mm, "
+        f"paired bootstrap SD of difference {ordering.sigma_mm:.3f} mm"
+    )
+    print(detail)
+    assert ordering.difference_mm > 0.0, detail
+    assert slopes.mean[0] > 0.0 > slopes.mean[1], detail

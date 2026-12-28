@@ -19,7 +19,16 @@ from typing import TypeAlias
 import numpy as np
 import numpy.typing as npt
 
-__all__ = ["Table1D", "Table2D", "Table3D", "Vector3Field"]
+__all__ = ["DensityMap", "Float64", "MaterialMap", "Table1D", "Table2D", "Table3D", "Vector3Field"]
+
+Float64: TypeAlias = float
+"""A scalar a kernel must hold in double precision, used as annotation *and* as
+constructor (``Float64(0.0)``) by the few kernel-compiled functions that operate on
+float64 data (the Dij's float64 dose maps). On the host it is ``float``, which is
+float64 already, so ``Float64(x)`` is ``float(x)``. In kernels it is ``wp.float64``:
+Warp types a bare float literal as float32 and refuses to mix it with float64, so
+such a function writes every literal as ``Float64(...)``. Everything else in the
+physics stays plain ``float``, which kernels compile as float32."""
 
 Table1D: TypeAlias = npt.NDArray[np.floating]
 """One quantity on an energy grid, indexed ``[energy_node]``."""
@@ -40,3 +49,12 @@ indexing ``values[i, j, k]`` yields the vector on both targets (a length-3 NumPy
 view on the host, a ``vec3`` in kernels); components are then read as ``v[0]``,
 ``v[1]``, ``v[2]`` — never with a fourth subscript, which Warp rejects. Used by
 :func:`pyradmc.geometry.field.field_at`."""
+
+DensityMap: TypeAlias = npt.NDArray[np.floating]
+"""Mass density per voxel of a rectilinear grid, indexed ``[i, j, k]``: the grid's
+float64 array on the host, ``wp.array3d(dtype=float)`` (float32) in kernels."""
+
+MaterialMap: TypeAlias = npt.NDArray[np.integer]
+"""Material index per voxel of a rectilinear grid, indexed ``[i, j, k]``: the grid's
+integer array on the host, ``wp.array3d(dtype=wp.uint8)`` in kernels (the Warp
+backend's narrowed voxel map). Read through ``int(...)`` on both targets."""

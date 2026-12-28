@@ -73,7 +73,7 @@ def _selection(
             edge[lo] = np.flatnonzero(segment == c // 2)[0]
             continue
         picks = moved[start : start + count]
-        start += count
+        start += int(count)
         travel = np.abs(steps[picks])
         total = travel.sum()
         edge[lo : lo + count] = picks

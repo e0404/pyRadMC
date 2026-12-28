@@ -64,14 +64,29 @@ from pyradmc.transport.electron import (
 from pyradmc.transport.particles import ELECTRON, PHOTON, POSITRON
 
 __all__ = [
+    "AIR_GAP_ANALYTIC",
+    "AIR_GAP_TRANSPORT",
+    "AIR_GAP_VACUUM",
+    "BREMS_BETHE_HEITLER",
+    "BREMS_THIN_TARGET",
     "DRAIN_ELECTRON_COUNT",
     "DRAIN_LAST_BUSY_ROUND",
     "DRAIN_OVERFLOW",
     "DRAIN_PHOTON_COUNT",
     "DRAIN_STATUS_SLOTS",
     "ENERGY_QUANTUM_MEV",
+    "KERNEL_PHYSICS_CODES",
+    "LEPTONS_BOTH",
+    "LEPTONS_ELECTRONS",
+    "LEPTONS_POSITRONS",
+    "PAIR_BETHE_HEITLER",
+    "PAIR_UNIFORM_SPLIT",
+    "POSITRON_BHABHA_IN_FLIGHT",
+    "POSITRON_MOLLER_AT_REST",
     "TRUNCATION_TARGET_THREADS",
+    "ElectronModelTables",
     "GridInfo",
+    "PhotonModelTables",
     "Queue",
     "Tables",
     "accumulate_dij_batch",
@@ -82,6 +97,7 @@ __all__ = [
     "count_kept_per_chunk",
     "count_kept_per_column",
     "electron_kernel",
+    "electron_kernel_for",
     "fill_float64",
     "fill_int32",
     "fill_int64",
@@ -94,11 +110,16 @@ __all__ = [
     "generate_spectral_beam",
     "generate_spectral_beamlets",
     "generate_spectral_masked_beam",
+    "list_positrons",
     "make_beamlet_generator_kernel",
+    "make_electron_kernel",
     "make_generator_kernel",
+    "make_photon_kernel",
     "photon_kernel",
+    "photon_kernel_for",
     "retire_queue",
     "snapshot_drain_status",
+    "splits_positrons",
     "truncation_chunk_layout",
 ]
 
@@ -108,6 +129,56 @@ float64, so the per-deposit error is at most 5e-10 MeV — orders below the floa
 transport arithmetic. int64 headroom: ~9e18 quanta = 9e9 MeV per voxel per batch."""
 
 _INV_QUANTUM = 1.0 / ENERGY_QUANTUM_MEV
+
+# --- physics model codes -------------------------------------------------------
+# The run's resolved physics models (pyradmc.physics_options) reach the kernels as
+# ints on the ``Tables`` struct: ``tab.brems_model``, ``tab.pair_model`` and
+# ``tab.positron_model`` (the air-gap code travels beside the struct on the host,
+# see ``Tables``). These are the values those fields take. No kernel reads
+# them: the engine does, to pick the kernels compiled for those models
+# (``photon_kernel_for``, ``electron_kernel_for``), and inside a kernel the model
+# is a compile-time constant resolved at the sites marked "model dispatch"
+# (``make_photon_kernel`` for pair production, ``make_electron_kernel`` for
+# bremsstrahlung and the positron). Which *particle* a thread carries is run-time
+# data, so inside a kernel compiled for a positron model the positron's arm is
+# still guarded by ``is_positron``.
+BREMS_THIN_TARGET = 0
+BREMS_BETHE_HEITLER = 1
+PAIR_UNIFORM_SPLIT = 0
+PAIR_BETHE_HEITLER = 1
+POSITRON_MOLLER_AT_REST = 0
+POSITRON_BHABHA_IN_FLIGHT = 1
+
+# Which of the electron queue's particles a kernel transports (make_electron_kernel).
+LEPTONS_BOTH = 0
+LEPTONS_ELECTRONS = 1
+LEPTONS_POSITRONS = 2
+AIR_GAP_VACUUM = 0
+AIR_GAP_ANALYTIC = 1
+AIR_GAP_TRANSPORT = 2
+
+KERNEL_PHYSICS_CODES: dict[str, dict[str, int]] = {
+    "bremsstrahlung": {"thin-target": BREMS_THIN_TARGET, "bethe-heitler": BREMS_BETHE_HEITLER},
+    "pair": {"uniform-split": PAIR_UNIFORM_SPLIT, "bethe-heitler": PAIR_BETHE_HEITLER},
+    "positron": {
+        "moller-at-rest": POSITRON_MOLLER_AT_REST,
+        "bhabha-in-flight": POSITRON_BHABHA_IN_FLIGHT,
+    },
+    "air_gap": {
+        "vacuum": AIR_GAP_VACUUM,
+        "analytic": AIR_GAP_ANALYTIC,
+        "transport": AIR_GAP_TRANSPORT,
+    },
+}
+"""Process -> model name -> the code the kernels implement it under.
+
+The Warp side of the registration table: it must name exactly the registered
+models (``PHYSICS_MODELS``; test-pinned), and the engine refuses a resolved model
+that has no entry here before any launch, because a kernel cannot raise. A new
+model gets a constant above, an entry here, and its arm at the marked sites of the
+kernel, selected at compile time (:func:`make_photon_kernel`,
+:func:`make_electron_kernel`).
+"""
 
 _ENTRY_NUDGE_CM = 1.0e-4
 """float32 entry nudge; see the module docstring for why it exceeds the reference's."""
@@ -128,12 +199,14 @@ comparison against this finite bound classifies it without needing isinf in-kern
 # cross-target claim was always statistical-only, and the chi-squared and
 # energy-balance suites gate the equivalence. The pre-solve module must NOT take
 # this option: its attenuation mode is test-pinned float32-exact against the host.
-wp.set_module_options({"enable_backward": False, "fast_math": True})
+_MODULE_OPTIONS = {"enable_backward": False, "fast_math": True}
+wp.set_module_options(_MODULE_OPTIONS)
 
 _p = warp_physics()
 
 # Bound at module level so the kernel bodies below read like the reference loops.
 sample_path_length = _p.sample_path_length
+sample_mean_free_paths = _p.sample_mean_free_paths
 select_photon_process = _p.select_photon_process
 sample_compton_energy_ratio = _p.sample_compton_energy_ratio
 compton_cos_theta = _p.compton_cos_theta
@@ -141,6 +214,7 @@ compton_electron_cos_theta = _p.compton_electron_cos_theta
 sample_rayleigh_cos_theta = _p.sample_rayleigh_cos_theta
 sample_coherent_cos_theta_form_factor = _p.sample_coherent_cos_theta_form_factor
 rotate_direction = _p.rotate_direction
+rotate_direction_one_minus_cos = _p.rotate_direction_one_minus_cos
 sample_isotropic_direction = _p.sample_isotropic_direction
 sample_moller_delta_energy = _p.sample_moller_delta_energy
 moller_direction_cosines = _p.moller_direction_cosines
@@ -148,6 +222,15 @@ sample_hinge_cos_theta = _p.sample_hinge_cos_theta
 sample_gs_cos_theta_grid = _p.sample_gs_cos_theta_grid
 bremsstrahlung_step_parameters = _p.bremsstrahlung_step_parameters
 sample_bremsstrahlung_energy = _p.sample_bremsstrahlung_energy
+walked_emission_probability = _p.walked_emission_probability
+sample_bethe_heitler_photon_energy = _p.sample_bethe_heitler_photon_energy
+sample_bremsstrahlung_2bs_one_minus_cos_theta = _p.sample_bremsstrahlung_2bs_one_minus_cos_theta
+sample_bhabha_delta_energy = _p.sample_bhabha_delta_energy
+bhabha_direction_cosines = _p.bhabha_direction_cosines
+sample_annihilation_photon_energy = _p.sample_annihilation_photon_energy
+annihilation_direction_cosines = _p.annihilation_direction_cosines
+sample_pair_electron_energy = _p.sample_pair_electron_energy
+sample_pair_one_minus_cos_theta = _p.sample_pair_one_minus_cos_theta
 roulette_weight = _p.roulette_weight
 lookup_1d = _p.lookup_loglinear_1d
 lookup_2d = _p.lookup_loglinear_2d
@@ -157,15 +240,25 @@ cylinder_contains = _p.cylinder_contains
 cylinder_radius_squared = _p.cylinder_radius_squared
 edge_bin_index = _p.edge_bin_index
 substep_pieces = _p.substep_pieces
+substep_piece_bounds = _p.substep_piece_bounds
 field_at = _p.field_at
 gyroradius_cm = _p.gyroradius_cm
 helix_chord = _p.helix_chord
 lorentz_rotation_angle = _p.lorentz_rotation_angle
 rotate_about_axis = _p.rotate_about_axis
 slab_entry_distance = _p.slab_entry_distance
+air_path_length = _p.air_path_length
+sample_fermi_eyges_plane = _p.sample_fermi_eyges_plane
+air_passage = _p.air_passage
+air_region_distance = _p.air_region_distance
+air_region_face_axis = _p.air_region_face_axis
+box_exit_distance = _p.box_exit_distance
+box_exit_axis = _p.box_exit_axis
 distance_to_voxel_boundary = _p.distance_to_voxel_boundary
 voxel_face_axis = _p.voxel_face_axis
 nudge_across_face = _p.nudge_across_face
+chord_face_cut = _p.chord_face_cut
+chord_voxel_step = _p.chord_voxel_step
 fan_primary = _p.fan_primary
 
 
@@ -261,6 +354,23 @@ class Tables:
     asked for ``msc_model="gs"``; a Gaussian run uploads a 1-element placeholder
     the kernel never reads (the branch is on the launch parameter, not the
     data). ``log_eta`` is always present — it is part of the flattened source.
+    It is the GS grid's key and read by nothing else, so when the source gives
+    materials their own single-scattering laws it is uploaded shifted, each
+    material's row by a whole number of nodes into its law's block of the grid
+    (:func:`pyradmc.data.goudsmit_saunderson.build_gs_material_grid`).
+
+    ``brems_model``, ``pair_model`` and ``positron_model`` carry the run's
+    resolved physics models as the codes of :data:`KERNEL_PHYSICS_CODES`. They
+    ride here because this is the one per-run struct both transport kernels
+    already receive. A model's own *tables* do not ride here: three more array
+    fields on this struct cost every kernel that takes it 2.0 to 2.7 % on CUDA,
+    measured with nothing reading them (it is passed by value into the helper
+    functions). They travel in :class:`PhotonModelTables` and
+    :class:`ElectronModelTables`, which only a kernel compiled for a non-default
+    model takes. Nor does the air-gap model's code: one more ``int`` here cost
+    the default path 1.6 to 2.0 % (2026-12-04), so the engine keeps it beside the
+    resident struct on the host. The layout is pinned in
+    ``tests/unit/test_warp_tables_layout.py``.
     """
 
     mu_compton: wp.array2d(dtype=float)
@@ -292,6 +402,9 @@ class Tables:
     gs_n_eta: int
     gs_n_theta2: int
     gs_n_u: int
+    brems_model: int
+    pair_model: int
+    positron_model: int
 
 
 @wp.struct
@@ -311,7 +424,8 @@ class Queue:
 
     ``primary`` is 1 for a source photon and 0 for every secondary. Only a
     primary splits at its first Compton scatter (Compton splitting);
-    the generators set it, ``_queue_push`` always pushes 0.
+    the generators set it, ``_queue_push`` always pushes 0. In an electron queue
+    nothing reads it, and :func:`list_positrons` keeps its list there.
     """
 
     kind: wp.array(dtype=wp.int32)
@@ -797,21 +911,25 @@ def _deposit_spread(
     """File one half-substep's continuous loss along its path.
 
     Mirror of the reference loop's ``deposit_spread`` closure: ``(x, y, z)`` is the
-    half-step's *start*, ``length`` its length, and the loss splits into equal pieces
-    no longer than ``resolution``, an equal share deposited at each piece's midpoint.
+    half-step's *start*, ``length`` its length, and the loss splits into pieces laid
+    at ``resolution`` from the start, the last taking the remainder, each piece's
+    share (in proportion to its length) deposited at its midpoint.
     ``resolution <= 0`` is the single-midpoint sentinel, which reproduces the previous
-    deposit exactly (``length / 1.0`` is exact and ``0.5 * length`` equals
+    deposit exactly (the share is ``amount`` and ``0.5 * (0.0 + length)`` equals
     ``length / 2.0`` in IEEE arithmetic), so the default path is unchanged.
 
-    The piece count comes from the same transplanted
-    :func:`pyradmc.transport.electron.substep_pieces` the host calls, so the two
-    targets cannot split a step differently.
+    The piece count and layout come from the same transplanted
+    :func:`pyradmc.transport.electron.substep_pieces` and
+    :func:`pyradmc.transport.electron.substep_piece_bounds` the host calls, so the
+    two targets cannot split a step differently.
     """
     n = substep_pieces(length, resolution)
-    share = amount / float(n)
-    piece = length / float(n)
     for k in range(n):
-        t = (float(k) + 0.5) * piece
+        start, end = substep_piece_bounds(length, resolution, n, k)
+        share = amount
+        if n > 1:
+            share = amount * ((end - start) / length)
+        t = 0.5 * (start + end)
         _deposit_or_escape(
             edep,
             escaped,
@@ -828,6 +946,158 @@ def _deposit_spread(
             factor,
             dose_to_water,
         )
+
+
+@wp.func
+def _deposit_chord(
+    edep: wp.array(dtype=wp.int64),
+    escaped: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+    si: GridInfo,
+    base: int,
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    length: float,
+    amount: float,
+    weight: float,
+    factor: float,
+    dose_to_water: int,
+    resolution: float,
+    first: float,
+):
+    """File a chord's continuous loss voxel by voxel, split at the faces it crossed.
+
+    Mirror of :func:`pyradmc.transport.electron.deposit_chord` (with the reference
+    loop's ``deposit_walked``), statement for statement: a chord no longer than
+    ``first``, the distance to its first face, crossed none and is one
+    :func:`_deposit_spread`, exactly as before; a chord walked into matching voxels
+    is cut into pieces at the faces of :func:`chord_voxel_step`'s walk, each piece
+    taking its share of ``amount`` in proportion to its length and the last the
+    remainder, so no energy moves across a face.
+    """
+    # One _deposit_spread call site in one loop: the function is inlined per call
+    # site, and the earlier three-call form cost the kernel registers it spilled.
+    axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    ix = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    iy = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    iz = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    if length > first:
+        axis = voxel_face_axis(
+            x, y, z, ux, uy, uz,
+            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+        )  # fmt: skip
+        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+    left = amount
+    start = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
+    t = first
+    done = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+    while done == 0:
+        end = length
+        share = left
+        if t < length:
+            end = t
+            share = amount * ((t - start) / length)
+        else:
+            done = 1
+        _deposit_spread(
+            edep, escaped, deposited, unscored, gi, si, base,
+            x + ux * start, y + uy * start, z + uz * start, ux, uy, uz,
+            end - start, share, weight, factor, dose_to_water, resolution,
+        )  # fmt: skip
+        if done == 0:
+            left = left - share
+            start = t
+            ix, iy, iz, t, axis = chord_voxel_step(
+                x, y, z, ux, uy, uz, ix, iy, iz, axis,
+                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+            )  # fmt: skip
+
+
+@wp.func
+def _thin_target_photon(
+    q_photon: Queue,
+    beamlet: int,
+    edep: wp.array(dtype=wp.int64),
+    escaped: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+    si: GridInfo,
+    base: int,
+    tab: Tables,
+    dose_to_water: int,
+    ecut: float,
+    mat: int,
+    energy: float,
+    reserve: float,
+    pcut: float,
+    weight: float,
+    x: float,
+    y: float,
+    z: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    state: WarpRNGState,
+) -> float:
+    """Emit one thin-target photon at a point; returns its energy ``k``.
+
+    Mirror of the reference loop's ``thin_target_photon`` closure: 1/k energy from
+    the electron's ``energy``, one uniform, along ``(ux, uy, uz)``. ``reserve`` is
+    the continuous loss the substep still owes (the second chord's, at the hinge):
+    a photon that would overdraw it is capped, and a capped photon at or below PCUT
+    deposits at the point instead. The caller takes ``k`` from the electron.
+    """
+    k = sample_bremsstrahlung_energy(energy, pcut, state)
+    k = min(k, energy - reserve)
+    if k > pcut:
+        photon_w = weight
+        if k < PHOTON_ROULETTE_MEV and wp.abs(weight) < PHOTON_ROULETTE_WEIGHT_CAP:
+            # Basic VR, mirror of the reference loop: roulette the soft
+            # bremsstrahlung photon at birth; signed ledger keeps balance.
+            photon_w = roulette_weight(weight, PHOTON_ROULETTE_SURVIVAL, state)
+            _escape(escaped, (weight - photon_w) * k)
+        if photon_w != 0.0:
+            _queue_push(
+                q_photon,
+                PHOTON,
+                beamlet,
+                k,
+                photon_w,
+                x,
+                y,
+                z,
+                ux,
+                uy,
+                uz,
+                spawn_stream(state),
+            )
+    else:
+        _deposit_or_escape(
+            edep,
+            escaped,
+            deposited,
+            unscored,
+            gi,
+            si,
+            base,
+            x,
+            y,
+            z,
+            weight * k,
+            weight,
+            _spr_factor(tab, dose_to_water, k, mat, ecut),
+            dose_to_water,
+        )
+    return k
 
 
 @wp.func
@@ -899,6 +1169,104 @@ def _annihilate_at_rest(
         -az,
         spawn_stream(state),
     )
+
+
+# --- the transported air (air_gap="transport") --------------------------------------
+# A kernel compiled for the model may make a local deposit in the air outside the
+# grid, where nothing scores: these two book it as escaped there and act as their
+# grid-only counterparts in the grid. They take the counterparts' arguments first,
+# so a site reads the same in both arms of its wp.static switch. Only a kernel
+# compiled for the model calls them.
+
+
+@wp.func
+def _deposit_in_world(
+    edep: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    si: GridInfo,
+    base: int,
+    x: float,
+    y: float,
+    z: float,
+    energy: float,
+    factor: float,
+    dose_to_water: int,
+    escaped: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+):
+    """:func:`_deposit` inside the transport grid; escaped in the air outside it."""
+    if point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+        _deposit(edep, deposited, unscored, si, base, x, y, z, energy, factor, dose_to_water)
+    else:
+        _escape(escaped, energy)
+
+
+@wp.func
+def _annihilate_in_world(
+    x: float,
+    y: float,
+    z: float,
+    si: GridInfo,
+    state: WarpRNGState,
+    q_photon: Queue,
+    edep: wp.array(dtype=wp.int64),
+    deposited: wp.array(dtype=wp.int64),
+    unscored: wp.array(dtype=wp.int64),
+    pcut: float,
+    beamlet: int,
+    base: int,
+    weight: float,
+    factor: float,
+    dose_to_water: int,
+    escaped: wp.array(dtype=wp.int64),
+    gi: GridInfo,
+):
+    """:func:`_annihilate_at_rest`, whose photons are transported from the air too.
+
+    Only the deposit it makes when PCUT is at or above 511 keV depends on where it
+    happens: in the air it is escaped.
+    """
+    if pcut >= ELECTRON_MASS_MEV and not point_inside(
+        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+    ):
+        _escape(escaped, weight * 2.0 * ELECTRON_MASS_MEV)
+        return
+    _annihilate_at_rest(
+        x,
+        y,
+        z,
+        si,
+        state,
+        q_photon,
+        edep,
+        deposited,
+        unscored,
+        pcut,
+        beamlet,
+        base,
+        weight,
+        factor,
+        dose_to_water,
+    )
+
+
+@wp.func
+def _photon_coefficients(tab: Tables, mat: int, rho: float, e: float):
+    """Return the four linear attenuation coefficients of one medium (transported air).
+
+    Compton, photoelectric, pair and coherent, in the order and with the lookups of
+    the photon kernel's voxel branch.
+    """
+    mu_compton = rho * lookup_2d(
+        tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+    )
+    mu_photo = rho * lookup_2d(tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
+    mu_pair = rho * lookup_2d(tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
+    mu_rayleigh = rho * lookup_2d(
+        tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+    )
+    return mu_compton, mu_photo, mu_pair, mu_rayleigh
 
 
 # --- batch reduction: fixed-point energy maps -> per-voxel dose mean & sigma ------
@@ -1392,6 +1760,25 @@ def retire_queue(
 
 
 @wp.kernel
+def list_positrons(q: Queue, positron_count: wp.array(dtype=wp.int32)):
+    """List the queue slots holding positrons, for the launch that transports them alone.
+
+    Launched before the electron and the positron kernel consume ``q``
+    (:func:`splits_positrons`). Positrons are a few per cent of the queue, so their
+    kernel runs over this packed list and not over the queue: one positron among 31
+    idle threads would cost its warp a whole history. The list is written into the
+    queue's ``primary`` column, which only the photon kernel reads and every push
+    and generator writes anew, so it needs no memory of its own. Its order depends
+    on thread timing and moves no bit: a history does not depend on its thread.
+    """
+    tid = wp.tid()
+    if tid >= wp.min(q.count[0], q.capacity):
+        return
+    if q.kind[tid] == POSITRON:
+        q.primary[wp.atomic_add(positron_count, 0, 1)] = tid
+
+
+@wp.kernel
 def snapshot_drain_status(
     photon_count: wp.array(dtype=wp.int32),
     electron_count: wp.array(dtype=wp.int32),
@@ -1618,318 +2005,551 @@ def compact_column_chunked(
             cursor += 1
 
 
-@wp.kernel
-def photon_kernel(
-    gi: GridInfo,
-    si: GridInfo,
-    density: wp.array3d(dtype=float),
-    material: wp.array3d(dtype=wp.uint8),
-    tab: Tables,
-    q_in: Queue,
-    q_electron: Queue,
-    q_photon_out: Queue,
-    slots: wp.array(dtype=wp.uint32),
-    edep: wp.array(dtype=wp.int64),
-    escaped: wp.array(dtype=wp.int64),
-    unscored: wp.array(dtype=wp.int64),
-    deposited: wp.array(dtype=wp.int64),
-    pcut: float,
-    ecut: float,
-    transport_electrons: int,
-    dose_to_water: int,
-    majorant_violations: wp.array(dtype=wp.int32),
-):
-    """One thread transports one photon to termination; Woodcock tracking.
+@wp.struct
+class PhotonModelTables:
+    """Data of the photon kernel's non-default physics models; read-only.
 
-    Sequencing mirrors ``transport.photon.photon_steps`` statement for statement;
-    consult that loop for the physics commentary. ``gi`` is the transport grid;
-    ``si`` the scoring grid deposits route into (equal to ``gi`` by default).
-    ``dose_to_water`` selects the tally weighting (``_spr_factor``); the books
-    stay physical either way.
+    The ``model`` argument of a photon kernel compiled for a non-default model
+    (:func:`make_photon_kernel`). The default kernel does not take it: its
+    ``model`` argument is an ``int`` placeholder, so the clinical path carries no
+    model data at all (the reasons, measured, are on
+    :class:`ElectronModelTables`).
+
+    ``pair_screening`` holds the screened Bethe-Heitler pair model's three scalars
+    per material, ``(n_materials, 3)``: the ``(screening_constant, coulomb_low,
+    coulomb_high)`` arguments of
+    :func:`pyradmc.physics.pair.sample_pair_electron_energy`
+    (:class:`pyradmc.data.pair.PairScreening`).
+
+    ``air_*`` are the ``"transport"`` air-gap model's world data, as on
+    :class:`ElectronModelTables`: the air box corners, its density and its
+    material's table row (:class:`pyradmc.geometry.air_gap.AirGap`).
+
+    A kernel that takes this struct gets a 1-element placeholder on the array of a
+    model it was not compiled for, and zeros on the scalars.
     """
-    tid = wp.tid()
-    # A blind drain round launches at queue capacity; only the first ``count``
-    # slots hold particles. A launch sized from the count never takes this.
-    if tid >= wp.min(q_in.count[0], q_in.capacity):
-        return
-    e = q_in.energy[tid]
-    beamlet = q_in.beamlet[tid]
-    base = beamlet * si.column_stride
-    w = q_in.weight[tid]
-    primary = q_in.primary[tid]
-    x = q_in.x[tid]
-    y = q_in.y[tid]
-    z = q_in.z[tid]
-    ux = q_in.ux[tid]
-    uy = q_in.uy[tid]
-    uz = q_in.uz[tid]
-    slots[tid] = q_in.rng[tid]
-    state = WarpRNGState()
-    state.slots = slots
-    state.idx = tid
 
-    if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-        t = slab_entry_distance(
-            x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
-        )
-        if t >= _INFINITY_CM:
-            _escape(escaped, w * e)
+    pair_screening: wp.array2d(dtype=float)
+    air_x_lo: float
+    air_y_lo: float
+    air_z_lo: float
+    air_x_hi: float
+    air_y_hi: float
+    air_z_hi: float
+    air_density: float
+    air_material: int
+
+
+_PHOTON_KERNELS: dict[tuple[int, bool], wp.Kernel] = {}
+
+
+def make_photon_kernel(pair_model: int, air_gap_model: int = AIR_GAP_VACUUM) -> wp.Kernel:
+    """Compile-time specialisation of the photon kernel on its physics model (cached).
+
+    The photon counterpart of :func:`make_electron_kernel`, and the same
+    mechanism for the same measured reason (AGENTS.md section 8): the pair model
+    is a Python value read through ``wp.static`` at the site marked "pair model
+    dispatch", so the other model's arm is not in the kernel at all.
+
+    The default (``PAIR_UNIFORM_SPLIT``) lives in this module, as
+    :data:`photon_kernel`, and takes an ``int`` placeholder as ``model``. Any
+    other model is compiled in a Warp module of its own (``module="unique"``,
+    same options) on the first run that selects it, and reads its data from
+    ``model``, a :class:`PhotonModelTables`.
+
+    The air-gap model is the second key, and only ``"transport"`` changes the
+    photon kernel: a photon then is tracked through the air box too, analogically
+    in the one homogeneous region and by Woodcock in the grid (mirror of
+    :func:`pyradmc.transport.photon.photon_steps`), and every local deposit made in
+    the air is escaped. ``"vacuum"`` and ``"analytic"`` share the vacuum kernel.
+    """
+    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC, AIR_GAP_TRANSPORT):
+        raise ValueError(f"no photon kernel for air-gap model code {air_gap_model}")
+    transport_air = air_gap_model == AIR_GAP_TRANSPORT
+    key = (pair_model, transport_air)
+    cached = _PHOTON_KERNELS.get(key)
+    if cached is not None:
+        return cached
+    if pair_model not in (PAIR_UNIFORM_SPLIT, PAIR_BETHE_HEITLER):
+        raise ValueError(f"no photon kernel for pair model code {pair_model}")
+    bethe_heitler_pair = pair_model == PAIR_BETHE_HEITLER
+    if key == (PAIR_UNIFORM_SPLIT, False):
+        decorate = wp.kernel
+        model_type: type = int  # placeholder: the default kernel takes no model data
+    else:
+        decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
+        model_type = PhotonModelTables
+
+    def photon_kernel(  # Warp kernel body: compiled from its AST, never run as Python
+        gi: GridInfo,
+        si: GridInfo,
+        density: wp.array3d(dtype=float),
+        material: wp.array3d(dtype=wp.uint8),
+        tab: Tables,
+        model: PhotonModelTables,
+        q_in: Queue,
+        q_electron: Queue,
+        q_photon_out: Queue,
+        slots: wp.array(dtype=wp.uint32),
+        edep: wp.array(dtype=wp.int64),
+        escaped: wp.array(dtype=wp.int64),
+        unscored: wp.array(dtype=wp.int64),
+        deposited: wp.array(dtype=wp.int64),
+        pcut: float,
+        ecut: float,
+        transport_electrons: int,
+        dose_to_water: int,
+        majorant_violations: wp.array(dtype=wp.int32),
+    ):
+        """One thread transports one photon to termination; Woodcock tracking.
+
+        Sequencing mirrors ``transport.photon.photon_steps`` statement for statement;
+        consult that loop for the physics commentary. ``gi`` is the transport grid;
+        ``si`` the scoring grid deposits route into (equal to ``gi`` by default).
+        ``dose_to_water`` selects the tally weighting (``_spr_factor``); the books
+        stay physical either way.
+        """
+        tid = wp.tid()
+        # A blind drain round launches at queue capacity; only the first ``count``
+        # slots hold particles. A launch sized from the count never takes this.
+        if tid >= wp.min(q_in.count[0], q_in.capacity):
             return
-        t += _ENTRY_NUDGE_CM
-        x += t * ux
-        y += t * uy
-        z += t * uz
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            _escape(escaped, w * e)
-            return
+        e = q_in.energy[tid]
+        beamlet = q_in.beamlet[tid]
+        base = beamlet * si.column_stride
+        w = q_in.weight[tid]
+        primary = q_in.primary[tid]
+        x = q_in.x[tid]
+        y = q_in.y[tid]
+        z = q_in.z[tid]
+        ux = q_in.ux[tid]
+        uy = q_in.uy[tid]
+        uz = q_in.uz[tid]
+        slots[tid] = q_in.rng[tid]
+        state = WarpRNGState()
+        state.slots = slots
+        state.idx = tid
 
-    while True:
-        mu_majorant = lookup_1d(tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e)
-        step = sample_path_length(mu_majorant, state)
-        x += step * ux
-        y += step * uy
-        z += step * uz
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            _escape(escaped, w * e)
-            return
+        # Model dispatch (air gap, compile time): under "transport" the world ends at
+        # the air box, not the grid, and the vacuum flight goes to the box.
+        if wp.static(transport_air):
+            if not point_inside(
+                x, y, z,
+                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+            ):  # fmt: skip
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                )  # fmt: skip
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * e)
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * e)
+                    return
+        else:
+            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * e)
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * e)
+                    return
 
-        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-        rho = density[ix, iy, iz]
-        mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
-        mu_compton = rho * lookup_2d(
-            tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-        )
-        mu_photo = rho * lookup_2d(
-            tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-        )
-        mu_pair = rho * lookup_2d(
-            tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-        )
-        mu_rayleigh = rho * lookup_2d(
-            tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
-        )
-        mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
-        if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
-            wp.atomic_add(majorant_violations, 0, 1)
-            _escape(escaped, w * e)
-            return
+        while True:
+            if wp.static(transport_air):
+                # Mirror of the reference loop's transported air: analog tracking in
+                # the one homogeneous region, Woodcock in the grid; a flight that
+                # leaves the grid restarts from its surface (memoryless), and a
+                # photon reaching a region face is carried across along its normal.
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    rho = model.air_density
+                    mat = model.air_material
+                    mu_compton, mu_photo, mu_pair, mu_rayleigh = _photon_coefficients(
+                        tab, mat, rho, e
+                    )
+                    mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                    step = float(_INFINITY_CM)
+                    if mu_real > 0.0:
+                        step = sample_path_length(mu_real, state)
+                    t_region = air_region_distance(
+                        x, y, z, ux, uy, uz,
+                        gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    )  # fmt: skip
+                    if step >= t_region:
+                        axis = air_region_face_axis(
+                            x, y, z, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        )  # fmt: skip
+                        dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                        x += t_region * ux + dx
+                        y += t_region * uy + dy
+                        z += t_region * uz + dz
+                        if not point_inside(
+                            x, y, z,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        ):  # fmt: skip
+                            _escape(escaped, w * e)
+                            return
+                        continue
+                    x += step * ux
+                    y += step * uy
+                    z += step * uz
+                else:
+                    mu_majorant = lookup_1d(
+                        tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                    )
+                    step = sample_path_length(mu_majorant, state)
+                    x_start = x
+                    y_start = y
+                    z_start = z
+                    x += step * ux
+                    y += step * uy
+                    z += step * uz
+                    if not point_inside(
+                        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                    ):
+                        t_exit = box_exit_distance(
+                            x_start, y_start, z_start, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        )  # fmt: skip
+                        axis = box_exit_axis(
+                            x_start, y_start, z_start, ux, uy, uz,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                        )  # fmt: skip
+                        dx, dy, dz = nudge_across_face(axis, ux, uy, uz, BOUNDARY_NUDGE_CM)
+                        x = x_start + t_exit * ux + dx
+                        y = y_start + t_exit * uy + dy
+                        z = z_start + t_exit * uz + dz
+                        if not point_inside(
+                            x, y, z,
+                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                        ):  # fmt: skip
+                            _escape(escaped, w * e)
+                            return
+                        continue
+                    ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                    iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                    iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                    rho = density[ix, iy, iz]
+                    mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+                    mu_compton, mu_photo, mu_pair, mu_rayleigh = _photon_coefficients(
+                        tab, mat, rho, e
+                    )
+                    mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                    if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
+                        wp.atomic_add(majorant_violations, 0, 1)
+                        _escape(escaped, w * e)
+                        return
+                    if uniform(state) * mu_majorant >= mu_real:
+                        continue  # delta (fictitious) scattering
+            else:
+                mu_majorant = lookup_1d(
+                    tab.majorant, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                step = sample_path_length(mu_majorant, state)
+                x += step * ux
+                y += step * uy
+                z += step * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * e)
+                    return
 
-        if uniform(state) * mu_majorant >= mu_real:
-            continue  # delta (fictitious) scattering
+                ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                rho = density[ix, iy, iz]
+                mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+                mu_compton = rho * lookup_2d(
+                    tab.mu_compton, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_photo = rho * lookup_2d(
+                    tab.mu_photo, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_pair = rho * lookup_2d(
+                    tab.mu_pair, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_rayleigh = rho * lookup_2d(
+                    tab.mu_rayleigh, mat, tab.p_log_e_min, tab.p_inv_dlog, tab.n_points, e
+                )
+                mu_real = mu_compton + mu_photo + mu_pair + mu_rayleigh
+                if mu_real > mu_majorant * (1.0 + _MAJORANT_TOLERANCE):
+                    wp.atomic_add(majorant_violations, 0, 1)
+                    _escape(escaped, w * e)
+                    return
 
-        process = select_photon_process(mu_compton, mu_photo, mu_pair, mu_rayleigh, state)
+                if uniform(state) * mu_majorant >= mu_real:
+                    continue  # delta (fictitious) scattering
 
-        if process == PhotonProcess.RAYLEIGH:
-            cos_coherent = sample_coherent_cos_theta_form_factor(
-                tab.coherent_cumulative[mat], tab.coherent_x, tab.n_coherent, e, state
-            )
-            phi = 2.0 * math.pi * uniform(state)
-            ux, uy, uz = rotate_direction(ux, uy, uz, cos_coherent, phi)
-        elif process == PhotonProcess.COMPTON:
-            if PHOTON_SPLIT_N > 1 and primary != 0:
-                # Compton splitting: the source photon samples
-                # PHOTON_SPLIT_N independent final states, each copy (scattered
-                # photon + recoil electron) weighted w/N and pushed as a
-                # non-primary photon; the primary's thread ends here. Ships at
-                # PHOTON_SPLIT_N=1 (analog), where the constant guard above
-                # dead-codes this block and a primary's first Compton continues
-                # in-thread like every later scatter — no re-queue, no child
-                # stream; the N > 1 machinery compiles in unchanged whenever the
-                # constant says so. Only the primary splits, so the population
-                # is bounded.
-                # Copies get child streams (spawn_stream), the warp counterpart
-                # of the reference's sequential draws; each copy conserves energy
-                # (scattered + recoil = e), so the balance stays exact.
-                split_w = w / float(PHOTON_SPLIT_N)
-                for _ in range(PHOTON_SPLIT_N):
-                    ratio = sample_compton_energy_ratio(e, state)
-                    recoil = e * (1.0 - ratio)
-                    phi = 2.0 * math.pi * uniform(state)
-                    if transport_electrons != 0 and recoil > ecut:
-                        cos_electron = compton_electron_cos_theta(e, ratio)
-                        ex, ey, ez = rotate_direction(ux, uy, uz, cos_electron, phi + math.pi)
-                        _queue_push(
-                            q_electron,
-                            ELECTRON,
-                            beamlet,
-                            recoil,
-                            split_w,
-                            x,
-                            y,
-                            z,
-                            ex,
-                            ey,
-                            ez,
-                            spawn_stream(state),
-                        )
-                    else:
-                        f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
-                        _deposit(
-                            edep,
-                            deposited,
-                            unscored,
-                            si,
-                            base,
-                            x,
-                            y,
-                            z,
-                            split_w * recoil,
-                            f,
-                            dose_to_water,
-                        )
-                    cos_gamma = compton_cos_theta(e, ratio)
-                    gx, gy, gz = rotate_direction(ux, uy, uz, cos_gamma, phi)
-                    e_scatter = e * ratio
-                    if e_scatter <= pcut:
-                        f = _spr_factor(tab, dose_to_water, e_scatter, mat, ecut)
-                        _deposit(
-                            edep,
-                            deposited,
-                            unscored,
-                            si,
-                            base,
-                            x,
-                            y,
-                            z,
-                            split_w * e_scatter,
-                            f,
-                            dose_to_water,
-                        )
-                    else:
-                        copy_w = split_w
-                        keep = True
-                        if (
-                            e_scatter < PHOTON_ROULETTE_MEV
-                            and wp.abs(copy_w) < PHOTON_ROULETTE_WEIGHT_CAP
-                        ):
-                            new_w = roulette_weight(copy_w, PHOTON_ROULETTE_SURVIVAL, state)
-                            _escape(escaped, (copy_w - new_w) * e_scatter)
-                            if new_w == 0.0:
-                                keep = False
-                            else:
-                                copy_w = new_w
-                        if keep:
+            process = select_photon_process(mu_compton, mu_photo, mu_pair, mu_rayleigh, state)
+
+            if process == PhotonProcess.RAYLEIGH:
+                cos_coherent = sample_coherent_cos_theta_form_factor(
+                    tab.coherent_cumulative[mat], tab.coherent_x, tab.n_coherent, e, state
+                )
+                phi = 2.0 * math.pi * uniform(state)
+                ux, uy, uz = rotate_direction(ux, uy, uz, cos_coherent, phi)
+            elif process == PhotonProcess.COMPTON:
+                if PHOTON_SPLIT_N > 1 and primary != 0:
+                    # Compton splitting: the source photon samples
+                    # PHOTON_SPLIT_N independent final states, each copy (scattered
+                    # photon + recoil electron) weighted w/N and pushed as a
+                    # non-primary photon; the primary's thread ends here. Ships at
+                    # PHOTON_SPLIT_N=1 (analog), where the constant guard above
+                    # dead-codes this block and a primary's first Compton continues
+                    # in-thread like every later scatter — no re-queue, no child
+                    # stream; the N > 1 machinery compiles in unchanged whenever the
+                    # constant says so. Only the primary splits, so the population
+                    # is bounded.
+                    # Copies get child streams (spawn_stream), the warp counterpart
+                    # of the reference's sequential draws; each copy conserves energy
+                    # (scattered + recoil = e), so the balance stays exact.
+                    split_w = w / float(PHOTON_SPLIT_N)
+                    for _ in range(PHOTON_SPLIT_N):
+                        ratio = sample_compton_energy_ratio(e, state)
+                        recoil = e * (1.0 - ratio)
+                        phi = 2.0 * math.pi * uniform(state)
+                        if transport_electrons != 0 and recoil > ecut:
+                            cos_electron = compton_electron_cos_theta(e, ratio)
+                            ex, ey, ez = rotate_direction(ux, uy, uz, cos_electron, phi + math.pi)
                             _queue_push(
-                                q_photon_out,
-                                PHOTON,
+                                q_electron,
+                                ELECTRON,
                                 beamlet,
-                                e_scatter,
-                                copy_w,
+                                recoil,
+                                split_w,
                                 x,
                                 y,
                                 z,
-                                gx,
-                                gy,
-                                gz,
+                                ex,
+                                ey,
+                                ez,
                                 spawn_stream(state),
                             )
-                return
-            # Non-primary photon: single scatter, continue in-thread — the bulk
-            # of the cascade. Only the source photon's first Compton re-queues
-            # (splitting, above); everything here mirrors the reference loop.
-            ratio = sample_compton_energy_ratio(e, state)
-            recoil = e * (1.0 - ratio)
-            phi = 2.0 * math.pi * uniform(state)
-            if transport_electrons != 0 and recoil > ecut:
-                cos_electron = compton_electron_cos_theta(e, ratio)
-                ex, ey, ez = rotate_direction(ux, uy, uz, cos_electron, phi + math.pi)
-                _queue_push(
-                    q_electron,
-                    ELECTRON,
-                    beamlet,
-                    recoil,
-                    w,
-                    x,
-                    y,
-                    z,
-                    ex,
-                    ey,
-                    ez,
-                    spawn_stream(state),
-                )
-            else:
-                f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
-                _deposit(edep, deposited, unscored, si, base, x, y, z, w * recoil, f, dose_to_water)
-            cos_gamma = compton_cos_theta(e, ratio)
-            ux, uy, uz = rotate_direction(ux, uy, uz, cos_gamma, phi)
-            e *= ratio
-            if e <= pcut:
-                _deposit(
-                    edep,
-                    deposited,
-                    unscored,
-                    si,
-                    base,
-                    x,
-                    y,
-                    z,
-                    w * e,
-                    _spr_factor(tab, dose_to_water, e, mat, ecut),
-                    dose_to_water,
-                )
-                return
-            if e < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                # Basic VR, mirror of the reference loop: roulette the softened
-                # scattered photon; the signed ledger entry keeps the balance exact.
-                new_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
-                _escape(escaped, (w - new_w) * e)
-                if new_w == 0.0:
+                        else:
+                            f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
+                            if wp.static(transport_air):
+                                _deposit_in_world(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * recoil,
+                                    f,
+                                    dose_to_water,
+                                    escaped,
+                                    gi,
+                                )
+                            else:
+                                _deposit(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * recoil,
+                                    f,
+                                    dose_to_water,
+                                )
+                        cos_gamma = compton_cos_theta(e, ratio)
+                        gx, gy, gz = rotate_direction(ux, uy, uz, cos_gamma, phi)
+                        e_scatter = e * ratio
+                        if e_scatter <= pcut:
+                            f = _spr_factor(tab, dose_to_water, e_scatter, mat, ecut)
+                            if wp.static(transport_air):
+                                _deposit_in_world(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * e_scatter,
+                                    f,
+                                    dose_to_water,
+                                    escaped,
+                                    gi,
+                                )
+                            else:
+                                _deposit(
+                                    edep,
+                                    deposited,
+                                    unscored,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    split_w * e_scatter,
+                                    f,
+                                    dose_to_water,
+                                )
+                        else:
+                            copy_w = split_w
+                            keep = True
+                            if (
+                                e_scatter < PHOTON_ROULETTE_MEV
+                                and wp.abs(copy_w) < PHOTON_ROULETTE_WEIGHT_CAP
+                            ):
+                                new_w = roulette_weight(copy_w, PHOTON_ROULETTE_SURVIVAL, state)
+                                _escape(escaped, (copy_w - new_w) * e_scatter)
+                                if new_w == 0.0:
+                                    keep = False
+                                else:
+                                    copy_w = new_w
+                            if keep:
+                                _queue_push(
+                                    q_photon_out,
+                                    PHOTON,
+                                    beamlet,
+                                    e_scatter,
+                                    copy_w,
+                                    x,
+                                    y,
+                                    z,
+                                    gx,
+                                    gy,
+                                    gz,
+                                    spawn_stream(state),
+                                )
                     return
-                w = new_w
-        elif process == PhotonProcess.PHOTOELECTRIC:
-            if transport_electrons != 0 and e > ecut:
-                _queue_push(
-                    q_electron, ELECTRON, beamlet, e, w, x, y, z, ux, uy, uz, spawn_stream(state)
-                )
-            else:
-                _deposit(
-                    edep,
-                    deposited,
-                    unscored,
-                    si,
-                    base,
-                    x,
-                    y,
-                    z,
-                    w * e,
-                    _spr_factor(tab, dose_to_water, e, mat, ecut),
-                    dose_to_water,
-                )
-            return
-        else:  # pair production
-            kinetic = e - 2.0 * ELECTRON_MASS_MEV
-            if transport_electrons != 0:
-                fraction = uniform(state)
-                share_e = fraction * kinetic
-                share_p = (1.0 - fraction) * kinetic
-                if share_e > ecut:
+                # Non-primary photon: single scatter, continue in-thread — the bulk
+                # of the cascade. Only the source photon's first Compton re-queues
+                # (splitting, above); everything here mirrors the reference loop.
+                ratio = sample_compton_energy_ratio(e, state)
+                recoil = e * (1.0 - ratio)
+                phi = 2.0 * math.pi * uniform(state)
+                if transport_electrons != 0 and recoil > ecut:
+                    cos_electron = compton_electron_cos_theta(e, ratio)
+                    ex, ey, ez = rotate_direction(ux, uy, uz, cos_electron, phi + math.pi)
                     _queue_push(
                         q_electron,
                         ELECTRON,
                         beamlet,
-                        share_e,
+                        recoil,
                         w,
                         x,
                         y,
                         z,
-                        ux,
-                        uy,
-                        uz,
+                        ex,
+                        ey,
+                        ez,
                         spawn_stream(state),
                     )
                 else:
-                    f = _spr_factor(tab, dose_to_water, share_e, mat, ecut)
-                    _deposit(
-                        edep, deposited, unscored, si, base, x, y, z, w * share_e, f, dose_to_water
-                    )
-                if share_p > ecut:
+                    f = _spr_factor(tab, dose_to_water, recoil, mat, ecut)
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * recoil,
+                            f,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * recoil,
+                            f,
+                            dose_to_water,
+                        )
+                cos_gamma = compton_cos_theta(e, ratio)
+                ux, uy, uz = rotate_direction(ux, uy, uz, cos_gamma, phi)
+                e *= ratio
+                if e <= pcut:
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                        )
+                    return
+                if e < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
+                    # Basic VR, mirror of the reference loop: roulette the softened
+                    # scattered photon; the signed ledger entry keeps the balance exact.
+                    new_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
+                    _escape(escaped, (w - new_w) * e)
+                    if new_w == 0.0:
+                        return
+                    w = new_w
+            elif process == PhotonProcess.PHOTOELECTRIC:
+                if transport_electrons != 0 and e > ecut:
                     _queue_push(
                         q_electron,
-                        POSITRON,
+                        ELECTRON,
                         beamlet,
-                        share_p,
+                        e,
                         w,
                         x,
                         y,
@@ -1940,17 +2560,746 @@ def photon_kernel(
                         spawn_stream(state),
                     )
                 else:
-                    f = _spr_factor(tab, dose_to_water, share_p, mat, ecut)
-                    _deposit(
-                        edep, deposited, unscored, si, base, x, y, z, w * share_p, f, dose_to_water
-                    )
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * e,
+                            _spr_factor(tab, dose_to_water, e, mat, ecut),
+                            dose_to_water,
+                        )
+                return
+            else:  # pair production
+                kinetic = e - 2.0 * ELECTRON_MASS_MEV
+                if transport_electrons != 0:
+                    # Pair model dispatch (compile time, wp.static): the electron's
+                    # share and the two directions; the positron takes the rest.
+                    # PAIR_UNIFORM_SPLIT: one uniform for the share, both leptons
+                    # forward. PAIR_BETHE_HEITLER: screened Bethe-Heitler sharing for
+                    # this voxel's material, then each transported lepton draws its
+                    # own polar angle and azimuth (mirror of the reference loop). The
+                    # angle travels as 1 - cos(theta): float32 cannot hold the cosine
+                    # of an angle of order 1/gamma.
+                    if wp.static(bethe_heitler_pair):
+                        share_e = sample_pair_electron_energy(
+                            e,
+                            model.pair_screening[mat, 0],
+                            model.pair_screening[mat, 1],
+                            model.pair_screening[mat, 2],
+                            state,
+                        )
+                        share_p = kinetic - share_e
+                    else:
+                        fraction = uniform(state)
+                        share_e = fraction * kinetic
+                        share_p = (1.0 - fraction) * kinetic
+                    if share_e > ecut:
+                        if wp.static(bethe_heitler_pair):
+                            one_minus_cos = sample_pair_one_minus_cos_theta(share_e, state)
+                            phi = 2.0 * math.pi * uniform(state)
+                            lx, ly, lz = rotate_direction_one_minus_cos(
+                                ux, uy, uz, one_minus_cos, phi
+                            )
+                            _queue_push(
+                                q_electron,
+                                ELECTRON,
+                                beamlet,
+                                share_e,
+                                w,
+                                x,
+                                y,
+                                z,
+                                lx,
+                                ly,
+                                lz,
+                                spawn_stream(state),
+                            )
+                        else:
+                            _queue_push(
+                                q_electron,
+                                ELECTRON,
+                                beamlet,
+                                share_e,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                spawn_stream(state),
+                            )
+                    else:
+                        f = _spr_factor(tab, dose_to_water, share_e, mat, ecut)
+                        if wp.static(transport_air):
+                            _deposit_in_world(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_e,
+                                f,
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _deposit(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_e,
+                                f,
+                                dose_to_water,
+                            )
+                    if share_p > ecut:
+                        if wp.static(bethe_heitler_pair):
+                            one_minus_cos = sample_pair_one_minus_cos_theta(share_p, state)
+                            phi = 2.0 * math.pi * uniform(state)
+                            lx, ly, lz = rotate_direction_one_minus_cos(
+                                ux, uy, uz, one_minus_cos, phi
+                            )
+                            _queue_push(
+                                q_electron,
+                                POSITRON,
+                                beamlet,
+                                share_p,
+                                w,
+                                x,
+                                y,
+                                z,
+                                lx,
+                                ly,
+                                lz,
+                                spawn_stream(state),
+                            )
+                        else:
+                            _queue_push(
+                                q_electron,
+                                POSITRON,
+                                beamlet,
+                                share_p,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                spawn_stream(state),
+                            )
+                    else:
+                        f = _spr_factor(tab, dose_to_water, share_p, mat, ecut)
+                        if wp.static(transport_air):
+                            _deposit_in_world(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_p,
+                                f,
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _deposit(
+                                edep,
+                                deposited,
+                                unscored,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * share_p,
+                                f,
+                                dose_to_water,
+                            )
+                        if wp.static(transport_air):
+                            _annihilate_in_world(
+                                x,
+                                y,
+                                z,
+                                si,
+                                state,
+                                q_photon_out,
+                                edep,
+                                deposited,
+                                unscored,
+                                pcut,
+                                beamlet,
+                                base,
+                                w,
+                                _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                                dose_to_water,
+                                escaped,
+                                gi,
+                            )
+                        else:
+                            _annihilate_at_rest(
+                                x,
+                                y,
+                                z,
+                                si,
+                                state,
+                                q_photon_out,
+                                edep,
+                                deposited,
+                                unscored,
+                                pcut,
+                                beamlet,
+                                base,
+                                w,
+                                _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                                dose_to_water,
+                            )
+                else:
+                    f = _spr_factor(tab, dose_to_water, kinetic, mat, ecut)
+                    if wp.static(transport_air):
+                        _deposit_in_world(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * kinetic,
+                            f,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _deposit(
+                            edep,
+                            deposited,
+                            unscored,
+                            si,
+                            base,
+                            x,
+                            y,
+                            z,
+                            w * kinetic,
+                            f,
+                            dose_to_water,
+                        )
+                    if wp.static(transport_air):
+                        _annihilate_in_world(
+                            x,
+                            y,
+                            z,
+                            si,
+                            state,
+                            q_photon_out,
+                            edep,
+                            deposited,
+                            unscored,
+                            pcut,
+                            beamlet,
+                            base,
+                            w,
+                            _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    else:
+                        _annihilate_at_rest(
+                            x,
+                            y,
+                            z,
+                            si,
+                            state,
+                            q_photon_out,
+                            edep,
+                            deposited,
+                            unscored,
+                            pcut,
+                            beamlet,
+                            base,
+                            w,
+                            _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                            dose_to_water,
+                        )
+                return
+
+    # As in make_electron_kernel: the type of ``model`` is the one thing about the
+    # signature that depends on the model, and string annotations cannot name it.
+    photon_kernel.__annotations__["model"] = model_type
+    kernel = decorate(photon_kernel)
+    _PHOTON_KERNELS[key] = kernel
+    return kernel
+
+
+photon_kernel = make_photon_kernel(PAIR_UNIFORM_SPLIT)
+"""The photon kernel of the default physics models; see :func:`make_photon_kernel`."""
+
+
+def photon_kernel_for(tab: Tables, air_gap_model: int) -> wp.Kernel:
+    """Return the photon kernel compiled for the models ``tab`` was built under.
+
+    See :func:`electron_kernel_for`. Called on the host, before a launch.
+    """
+    return make_photon_kernel(int(tab.pair_model), int(air_gap_model))
+
+
+@wp.struct
+class ElectronModelTables:
+    """Data of the electron kernel's non-default physics models; read-only.
+
+    The ``model`` argument of an electron kernel compiled for a non-default model
+    (:func:`make_electron_kernel`). The default kernel does not take it: its
+    ``model`` argument is an ``int`` placeholder, so the clinical path carries no
+    model data at all. Measured on CUDA against develop b858f86 (thin-target,
+    per-round ratios, sd 0.001 to 0.003): these three arrays as fields of
+    :class:`Tables` 1.011 to 1.016 with nothing reading them (that struct is
+    copied into the helper calls of every kernel); as this struct passed to the
+    default kernel too 0.994 to 1.000; with the ``int`` placeholder 0.989 to
+    0.990, which is where the kernel stood before any second model existed.
+
+    ``brems_cross_section``, ``stopping_radiative_restricted`` and
+    ``brems_screening`` are the screened Bethe-Heitler model's data
+    (:class:`pyradmc.data.bethe_heitler.BetheHeitlerTables`), on the electron grid
+    of :class:`Tables`, whose lookup metadata they share.
+
+    ``bhabha``, ``annihilation`` and ``positron_restricted_range`` are the
+    ``"bhabha-in-flight"`` positron model's data
+    (:class:`pyradmc.data.positron.PositronTables`) on the same electron grid;
+    ``positron_energy_of_restricted_range`` is the inverse of the last on a
+    log-range grid of its own, with ``positron_r_log_min`` and
+    ``positron_r_inv_dlog`` as its lookup metadata (the positron counterparts of
+    ``Tables.energy_of_restricted_range``, ``r_log_min`` and ``r_inv_dlog``).
+
+    ``air_*`` are the ``"analytic"`` air-gap model's world data: the air box
+    corners, its density and its material's table row
+    (:class:`pyradmc.geometry.air_gap.AirGap`). Scalars, so a kernel not compiled
+    for the model carries them unread.
+
+    A ``wp.struct`` needs a valid array on every field, so a kernel that takes
+    this struct gets a 1-element placeholder on the fields of the models it was
+    not compiled for.
+    """
+
+    brems_cross_section: wp.array2d(dtype=float)
+    stopping_radiative_restricted: wp.array2d(dtype=float)
+    brems_screening: wp.array2d(dtype=float)
+    bhabha: wp.array2d(dtype=float)
+    annihilation: wp.array2d(dtype=float)
+    positron_restricted_range: wp.array2d(dtype=float)
+    positron_energy_of_restricted_range: wp.array2d(dtype=float)
+    positron_r_log_min: float
+    positron_r_inv_dlog: float
+    air_x_lo: float
+    air_y_lo: float
+    air_z_lo: float
+    air_x_hi: float
+    air_y_hi: float
+    air_z_hi: float
+    air_density: float
+    air_material: int
+    air_max_substep: float
+
+
+_ELECTRON_KERNELS: dict[tuple[int, int, int, bool, bool], wp.Kernel] = {}
+
+_AIR_BISECTION_STEPS = 40  # halves the float32 log-energy bracket to its last bit
+
+
+@wp.func
+def _csda_energy_after(tab: Tables, material: int, e: float, mass_path: float, floor: float):
+    """Energy after ``mass_path`` g/cm^2 on the CSDA range; 0 when it ends below ``floor``.
+
+    The kernel side of :func:`pyradmc.transport.air.csda_energy_after`: bisection
+    in ``ln E`` on the material's ``csda_range`` row of the electron grid.
+    """
+    target = (
+        lookup_2d(tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
+        - mass_path
+    )
+    r_floor = lookup_2d(
+        tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, floor
+    )
+    if target <= r_floor:
+        return 0.0
+    lo = float(wp.log(floor))
+    hi = float(wp.log(e))
+    for _step in range(_AIR_BISECTION_STEPS):
+        mid = 0.5 * (lo + hi)
+        r_mid = lookup_2d(
+            tab.csda_range, material, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, wp.exp(mid)
+        )
+        if r_mid < target:
+            lo = mid
+        else:
+            hi = mid
+    return wp.exp(0.5 * (lo + hi))
+
+
+def make_electron_kernel(
+    brems_model: int,
+    positron_model: int = POSITRON_MOLLER_AT_REST,
+    air_gap_model: int = AIR_GAP_VACUUM,
+    field: bool = False,
+    matching: bool = False,
+    leptons: int = LEPTONS_BOTH,
+) -> wp.Kernel:
+    """Compile-time specialisation of the electron kernel on its physics models (cached).
+
+    One kernel per model combination, from one source: the model is a Python value
+    captured by the kernel body and read through ``wp.static``, so Warp resolves
+    every "model dispatch" site while generating code and the other model's arm
+    is not in the kernel at all. The alternative, a run-time branch on
+    ``tab.brems_model``, was measured on the thin-target path at 1.067 (12 MeV
+    electrons), 1.072 (6 MeV photons) and 1.081 (18 MeV photons) of develop
+    b858f86 on CUDA (interleaved per-round ratios, sd 0.001 to 0.004; RTX 4070,
+    2026-11-14) although the branch is never taken there: a code-generation cost
+    of the second arm existing in the loop. Compiled per model, the same three
+    cases stand at 0.990, 0.989 and 0.989, where the kernel stood before a second
+    model existed; the CPU does not resolve either (1.00, sd 0.01 to 0.04).
+
+    The default combination (``BREMS_THIN_TARGET`` with
+    ``POSITRON_MOLLER_AT_REST``) lives in this module, as
+    :data:`electron_kernel`. Every other combination is compiled in a Warp module
+    of its own (``module="unique"``, same options), on the first run that selects
+    it: the shared module's binary, and with it the default path, does not depend
+    on which other models exist or have been used. A non-default kernel reads its
+    model's tables from ``model``, an :class:`ElectronModelTables`; the default
+    kernel's ``model`` is an ``int`` placeholder (measurements on that class).
+
+    The positron model is the second key. It is compiled in the same way, but a
+    thread learns only at run time whether it carries a positron, so the
+    ``"bhabha-in-flight"`` arm sits under ``wp.static`` *and* ``is_positron``: a
+    kernel compiled for it runs electrons through the electron arms unchanged,
+    and a kernel not compiled for it does not contain it.
+
+    The air-gap model is the third key: under ``"analytic"`` a particle that
+    starts in the air crosses it in one sampled step before the vacuum flight,
+    mirroring :func:`pyradmc.transport.air.analytic_air_crossing`; under
+    ``"transport"`` the air box is one more region the loop steps through, with
+    its surface as the face and no field (mirror of
+    :func:`pyradmc.transport.electron.electron_steps`). The air's data is on
+    ``model``.
+
+    A further process is one more argument: the model code joins the cache key,
+    the body reads it through ``wp.static`` at its marked sites, and
+    :func:`electron_kernel_for` passes it on. :func:`make_photon_kernel` is the
+    same shape for pair production.
+
+    The magnetic field is the fourth key, and not a model: ``field=False`` leaves
+    the field sampling out of the kernel (``wp.static`` at its one site), so every
+    substep is field-free, exactly as the field kernel runs where ``|B| = 0``. The
+    engine takes the field kernel only for a field that is nonzero somewhere
+    (``WarpEngine._field_kernel``). The field code alone held the kernel at about
+    230 registers per thread, against about 130 without it: compiled out, the
+    field-free path ran at 0.60 (6 and 15 MeV electrons), 0.65 (6 MeV photons) and
+    0.92 (200 MeV electrons) of the kernel holding it (CUDA, 2.5 mm water,
+    interleaved rounds, 2026-12-18; ``docs/decisions.md``, "The field code in a
+    kernel of its own"). A field kernel lives in a Warp module of its own, like a
+    non-default model; with the default models it still takes the ``int``
+    placeholder for ``model``.
+
+    The matching-voxel rule is the fifth key, an option and not a model
+    (``matching_voxel_tolerance``; docs/decisions.md, "Chords across matching
+    voxels"). ``matching=False`` compiles none of it: every chord is cut at the
+    first face it reaches and filed whole, and the kernel is the one before the
+    rule, statement for statement. ``matching=True`` walks a chord on through
+    faces into voxels that match the substep's medium to the kernel argument
+    ``matching_tolerance`` (:func:`pyradmc.geometry.grid.chord_face_cut`) and
+    splits its deposit at each face crossed (:func:`_deposit_chord`). On CUDA the
+    rule costs about twice the run time of the kernel without it, so it lives in a
+    Warp module of its own, and only a run whose resolved tolerance is not ``None``
+    takes it (by default, clinical electron runs without a field:
+    :func:`pyradmc.transport.electron.resolve_matching_voxel_tolerance`).
+
+    ``leptons`` is the sixth key and no physics: which of the queue's particles the
+    kernel transports. ``LEPTONS_BOTH`` takes every one. ``LEPTONS_ELECTRONS``
+    returns on a positron and holds no positron code; ``LEPTONS_POSITRONS`` takes
+    the positrons :func:`list_positrons` listed, whose number is the kernel argument
+    ``positron_count`` (an ``int`` placeholder in the other two). The engine launches
+    the last two after one another where :func:`splits_positrons` says so.
+    """
+    key = (brems_model, positron_model, air_gap_model, bool(field), bool(matching), leptons)
+    cached = _ELECTRON_KERNELS.get(key)
+    if cached is not None:
+        return cached
+    if brems_model not in (BREMS_THIN_TARGET, BREMS_BETHE_HEITLER):
+        raise ValueError(f"no electron kernel for bremsstrahlung model code {brems_model}")
+    if positron_model not in (POSITRON_MOLLER_AT_REST, POSITRON_BHABHA_IN_FLIGHT):
+        raise ValueError(f"no electron kernel for positron model code {positron_model}")
+    if air_gap_model not in (AIR_GAP_VACUUM, AIR_GAP_ANALYTIC, AIR_GAP_TRANSPORT):
+        raise ValueError(f"no electron kernel for air-gap model code {air_gap_model}")
+    if leptons not in (LEPTONS_BOTH, LEPTONS_ELECTRONS, LEPTONS_POSITRONS):
+        raise ValueError(f"no electron kernel for lepton selection {leptons}")
+    only_electrons = leptons == LEPTONS_ELECTRONS
+    only_positrons = leptons == LEPTONS_POSITRONS
+    bethe_heitler = brems_model == BREMS_BETHE_HEITLER
+    in_flight_model = positron_model == POSITRON_BHABHA_IN_FLIGHT and not only_electrons
+    analytic_air = air_gap_model == AIR_GAP_ANALYTIC
+    transport_air = air_gap_model == AIR_GAP_TRANSPORT
+    with_field = bool(field)
+    with_matching = bool(matching)
+    default_models = key[:3] == (BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST, AIR_GAP_VACUUM)
+    if default_models and not with_field and not with_matching and leptons == LEPTONS_BOTH:
+        decorate = wp.kernel
+    else:
+        decorate = wp.kernel(module="unique", module_options=dict(_MODULE_OPTIONS))
+    # The default models take no model data: an ``int`` placeholder, field or not.
+    model_type: type = int if default_models else ElectronModelTables
+
+    def electron_kernel(  # Warp kernel body: compiled from its AST, never run as Python
+        gi: GridInfo,
+        si: GridInfo,
+        density: wp.array3d(dtype=float),
+        material: wp.array3d(dtype=wp.uint8),
+        tab: Tables,
+        model: ElectronModelTables,
+        q_in: Queue,
+        q_photon: Queue,
+        q_electron_out: Queue,
+        slots: wp.array(dtype=wp.uint32),
+        edep: wp.array(dtype=wp.int64),
+        escaped: wp.array(dtype=wp.int64),
+        unscored: wp.array(dtype=wp.int64),
+        deposited: wp.array(dtype=wp.int64),
+        pcut: float,
+        ecut: float,
+        step_energy_fraction: float,
+        deposit_resolution: float,
+        matching_tolerance: float,
+        msc_model_gs: int,
+        dose_to_water: int,
+        positron_count: int,
+    ):
+        """One thread transports one electron or positron; Class II condensed history.
+
+        Sequencing mirrors ``transport.electron.electron_steps`` statement for
+        statement; delta rays go to the electron out-queue instead of a stack, and
+        bremsstrahlung/annihilation photons to the photon queue. ``gi`` is the
+        transport grid; ``si`` the scoring grid deposits route into.
+        ``dose_to_water`` selects the tally weighting (``_spr_factor``): one factor
+        per substep, at the substep's initial energy and voxel material — the same
+        (E, material) the restricted stopping power charged the loss with.
+        ``matching_tolerance`` is the run's ``matching_voxel_tolerance``: a hinge
+        chord is not cut at a face into a voxel that matches the substep's medium
+        (:func:`pyradmc.geometry.grid.chord_face_cut`). Read only by a kernel compiled
+        with the rule (``matching=True``); the others take it unread.
+        """
+        tid = wp.tid()
+        # Blind drain rounds launch at capacity; see photon_kernel. ``slot`` is the
+        # particle's place in the queue: this thread's, or the listed positron's.
+        if wp.static(only_positrons):
+            if tid >= positron_count[0]:
+                return
+            slot = q_in.primary[tid]
+            is_positron = True
+        else:
+            if tid >= wp.min(q_in.count[0], q_in.capacity):
+                return
+            slot = tid
+            if wp.static(only_electrons):
+                if q_in.kind[slot] == POSITRON:  # transported by the next launch
+                    return
+                is_positron = False
+            else:
+                is_positron = q_in.kind[slot] == POSITRON
+        e = q_in.energy[slot]
+        # Nudge walked into the current voxel, charged by its first substep there.
+        carry = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
+        # Mean free paths left to the next discrete event, negative before one is
+        # drawn; spent over every substep's walked path and drawn afresh only after
+        # an event fires (mirror of the reference loop). A thread carries one
+        # particle from start to end, so it lives here, not in the queue.
+        mfp_left = float(-1.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
+        beamlet = q_in.beamlet[slot]
+        base = beamlet * si.column_stride
+        w = q_in.weight[slot]
+        x = q_in.x[slot]
+        y = q_in.y[slot]
+        z = q_in.z[slot]
+        ux = q_in.ux[slot]
+        uy = q_in.uy[slot]
+        uz = q_in.uz[slot]
+        # The stream lives at the particle's queue slot, not the thread's index: the
+        # electron and the positron launch of one queue run at the same time.
+        slots[slot] = q_in.rng[slot]
+        state = WarpRNGState()
+        state.slots = slots
+        state.idx = slot
+
+        latent = 0.0
+        if is_positron:
+            latent = 2.0 * ELECTRON_MASS_MEV
+
+        # Model dispatch (air gap): the analytic crossing of the air to the grid
+        # surface, mirroring transport.air.analytic_air_crossing; the vacuum flight
+        # below then nudges the particle in.
+        if wp.static(analytic_air):  # noqa: SIM102 - resolved at compile time
+            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                t_air = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t_air < _INFINITY_CM:
+                    length = air_path_length(
+                        x, y, z, ux, uy, uz, t_air,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    )  # fmt: skip
+                    if length > 0.0:
+                        e_out = _csda_energy_after(
+                            tab, model.air_material, e, model.air_density * length, ecut
+                        )
+                        if e_out <= 0.0:  # stopped in the air: latent energy goes too
+                            _escape(escaped, w * (e + latent))
+                            return
+                        power = model.air_density * lookup_2d(
+                            tab.scattering_power,
+                            model.air_material,
+                            tab.e_log_e_min,
+                            tab.e_inv_dlog,
+                            tab.n_points,
+                            0.5 * (e + e_out),
+                        )
+                        off_1, slope_1 = sample_fermi_eyges_plane(power, length, state)
+                        off_2, slope_2 = sample_fermi_eyges_plane(power, length, state)
+                        vac = t_air - length
+                        x, y, z, ux, uy, uz = air_passage(
+                            x + vac * ux, y + vac * uy, z + vac * uz, ux, uy, uz,
+                            length, off_1, slope_1, off_2, slope_2,
+                        )  # fmt: skip
+                        _escape(escaped, w * (e - e_out))
+                        e = e_out
+
+        # Model dispatch (air gap, compile time): under "transport" the world ends at
+        # the air box, and the vacuum flight goes to the box (mirror of the reference).
+        if wp.static(transport_air):
+            if not point_inside(
+                x, y, z,
+                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+            ):  # fmt: skip
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                )  # fmt: skip
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * (e + latent))
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+        else:
+            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                t = slab_entry_distance(
+                    x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if t >= _INFINITY_CM:
+                    _escape(escaped, w * (e + latent))
+                    return
+                t += _ENTRY_NUDGE_CM
+                x += t * ux
+                y += t * uy
+                z += t * uz
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * (e + latent))
+                    return
+
+        while True:
+            if wp.static(transport_air):
+                # In the air region (outside the grid, inside the box): one more
+                # region of the loop, homogeneous. A particle ending there leaves its
+                # energy in the air (escaped); a positron annihilates at rest there
+                # and its photons are transported (mirror of the reference loop).
+                in_air = not point_inside(
+                    x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                )
+                if e <= ecut and in_air:
+                    _escape(escaped, w * e)
+                    if is_positron:
+                        _annihilate_in_world(
+                            x,
+                            y,
+                            z,
+                            si,
+                            state,
+                            q_photon,
+                            edep,
+                            deposited,
+                            unscored,
+                            pcut,
+                            beamlet,
+                            base,
+                            w,
+                            1.0,
+                            dose_to_water,
+                            escaped,
+                            gi,
+                        )
+                    return
+            if e <= ecut:
+                # Terminal: local deposit; the material lookup is needed for the
+                # dose-to-water factor (a source may inject a sub-cutoff electron,
+                # so the loop body's lookup may not have run yet).
+                t_ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                t_iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                t_iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                t_mat = int(material[t_ix, t_iy, t_iz])  # uint8 voxel map -> table row index
+                f = _spr_factor(tab, dose_to_water, e, t_mat, ecut)
+                _deposit(edep, deposited, unscored, si, base, x, y, z, w * e, f, dose_to_water)
+                if is_positron:
                     _annihilate_at_rest(
                         x,
                         y,
                         z,
                         si,
                         state,
-                        q_photon_out,
+                        q_photon,
                         edep,
                         deposited,
                         unscored,
@@ -1958,491 +3307,496 @@ def photon_kernel(
                         beamlet,
                         base,
                         w,
-                        _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
+                        _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, t_mat, ecut),
                         dose_to_water,
                     )
-            else:
-                f = _spr_factor(tab, dose_to_water, kinetic, mat, ecut)
-                _deposit(
-                    edep, deposited, unscored, si, base, x, y, z, w * kinetic, f, dose_to_water
-                )
-                _annihilate_at_rest(
-                    x,
-                    y,
-                    z,
-                    si,
-                    state,
-                    q_photon_out,
-                    edep,
-                    deposited,
-                    unscored,
-                    pcut,
-                    beamlet,
-                    base,
-                    w,
-                    _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, mat, ecut),
-                    dose_to_water,
-                )
-            return
-
-
-@wp.kernel
-def electron_kernel(
-    gi: GridInfo,
-    si: GridInfo,
-    density: wp.array3d(dtype=float),
-    material: wp.array3d(dtype=wp.uint8),
-    tab: Tables,
-    q_in: Queue,
-    q_photon: Queue,
-    q_electron_out: Queue,
-    slots: wp.array(dtype=wp.uint32),
-    edep: wp.array(dtype=wp.int64),
-    escaped: wp.array(dtype=wp.int64),
-    unscored: wp.array(dtype=wp.int64),
-    deposited: wp.array(dtype=wp.int64),
-    pcut: float,
-    ecut: float,
-    step_energy_fraction: float,
-    deposit_resolution: float,
-    msc_model_gs: int,
-    dose_to_water: int,
-):
-    """One thread transports one electron or positron; Class II condensed history.
-
-    Sequencing mirrors ``transport.electron.electron_steps`` statement for
-    statement; delta rays go to the electron out-queue instead of a stack, and
-    bremsstrahlung/annihilation photons to the photon queue. ``gi`` is the
-    transport grid; ``si`` the scoring grid deposits route into.
-    ``dose_to_water`` selects the tally weighting (``_spr_factor``): one factor
-    per substep, at the substep's initial energy and voxel material — the same
-    (E, material) the restricted stopping power charged the loss with.
-    """
-    tid = wp.tid()
-    # Blind drain rounds launch at capacity; see photon_kernel.
-    if tid >= wp.min(q_in.count[0], q_in.capacity):
-        return
-    is_positron = q_in.kind[tid] == POSITRON
-    e = q_in.energy[tid]
-    # Nudge walked into the current voxel, charged by its first substep there.
-    carry = float(0.0)  # noqa: UP018 - Warp needs a dynamic var mutated in the loop
-    beamlet = q_in.beamlet[tid]
-    base = beamlet * si.column_stride
-    w = q_in.weight[tid]
-    x = q_in.x[tid]
-    y = q_in.y[tid]
-    z = q_in.z[tid]
-    ux = q_in.ux[tid]
-    uy = q_in.uy[tid]
-    uz = q_in.uz[tid]
-    slots[tid] = q_in.rng[tid]
-    state = WarpRNGState()
-    state.slots = slots
-    state.idx = tid
-
-    latent = 0.0
-    if is_positron:
-        latent = 2.0 * ELECTRON_MASS_MEV
-
-    if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-        t = slab_entry_distance(
-            x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
-        )
-        if t >= _INFINITY_CM:
-            _escape(escaped, w * (e + latent))
-            return
-        t += _ENTRY_NUDGE_CM
-        x += t * ux
-        y += t * uy
-        z += t * uz
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            _escape(escaped, w * (e + latent))
-            return
-
-    while True:
-        if e <= ecut:
-            # Terminal: local deposit; the material lookup is needed for the
-            # dose-to-water factor (a source may inject a sub-cutoff electron,
-            # so the loop body's lookup may not have run yet).
-            t_ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-            t_iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-            t_iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-            t_mat = int(material[t_ix, t_iy, t_iz])  # uint8 voxel map -> table row index
-            f = _spr_factor(tab, dose_to_water, e, t_mat, ecut)
-            _deposit(edep, deposited, unscored, si, base, x, y, z, w * e, f, dose_to_water)
-            if is_positron:
-                _annihilate_at_rest(
-                    x,
-                    y,
-                    z,
-                    si,
-                    state,
-                    q_photon,
-                    edep,
-                    deposited,
-                    unscored,
-                    pcut,
-                    beamlet,
-                    base,
-                    w,
-                    _spr_factor(tab, dose_to_water, ELECTRON_MASS_MEV, t_mat, ecut),
-                    dose_to_water,
-                )
-            return
-
-        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
-        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
-        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-        rho = density[ix, iy, iz]
-        mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
-
-        # --- magnetic field at the substep start (mirror of the reference loop) --
-        # b_mode == FIELD_NONE is the field-free world: nothing below executes, so
-        # the kernel's arithmetic and random stream are those of the pre-field code.
-        has_field = False
-        b_mag = 0.0
-        b_ux = 0.0
-        b_uy = 0.0
-        b_uz = 0.0
-        if gi.b_mode != FIELD_NONE:
-            bx, by, bz = field_at(
-                gi.b_values,
-                gi.b_mode,
-                gi.b0x,
-                gi.b0y,
-                gi.b0z,
-                gi.b_ox,
-                gi.b_oy,
-                gi.b_oz,
-                gi.b_sx,
-                gi.b_sy,
-                gi.b_sz,
-                gi.b_nx,
-                gi.b_ny,
-                gi.b_nz,
-                x,
-                y,
-                z,
-            )
-            b2 = bx * bx + by * by + bz * bz
-            if b2 > 0.0:
-                b_mag = math.sqrt(b2)
-                b_ux = bx / b_mag
-                b_uy = by / b_mag
-                b_uz = bz / b_mag
-                has_field = True
-
-        # Long exact-helix step in exterior air (mirror of the reference loop): zero is
-        # the current stepping, and a field-free substep never reads the map.
-        exterior = 0.0
-        if has_field and gi.air_on != 0:
-            exterior = gi.air_safety[ix, iy, iz]
-
-        # --- substep length ----------------------------------------------------
-        range_cm = (
-            lookup_2d(tab.csda_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e) / rho
-        )
-        s_max = step_energy_fraction * range_cm
-        if msc_model_gs == 0:
-            # Angular cap: bound each hinge's mean-square deflection (see
-            # STEP_HINGE_THETA2_MAX); mirrors the reference loop's s_theta. A
-            # *Gaussian-validity* limit: under Goudsmit-Saunderson the exact
-            # deflection is sampled at arbitrary step length, so the
-            # energy-limited step stands (same conditional as the reference
-            # loop; the Gaussian branch's arithmetic is unchanged).
-            s_theta = STEP_HINGE_THETA2_MAX / (
-                lookup_2d(
-                    tab.scattering_power, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
-                )
-                * rho
-            )
-            s_max = min(s_max, s_theta)
-        if has_field:
-            # Curvature cap (LORENTZ_STEP_ANGLE_MAX), as in the reference loop; the
-            # safety replaces it on a long step, whose chords are exact at any angle.
-            if exterior > 0.0:
-                s_max = min(s_max, exterior)
-            else:
-                s_max = min(s_max, LORENTZ_STEP_ANGLE_MAX * gyroradius_cm(e, b_mag))
-        # Cap at the next voxel face (plus the nudge across it) so the substep's
-        # density and material stay those of the voxel it starts in (to within the
-        # chord's bend under a field; see the reference loop).
-        # A long step has no face cap (mirror of the reference loop).
-        s_boundary = _INFINITY_CM
-        if exterior <= 0.0:
-            s_boundary = (
-                distance_to_voxel_boundary(
-                    x,
-                    y,
-                    z,
-                    ux,
-                    uy,
-                    uz,
-                    gi.x_lo,
-                    gi.y_lo,
-                    gi.z_lo,
-                    gi.sx,
-                    gi.sy,
-                    gi.sz,
-                    gi.nx,
-                    gi.ny,
-                    gi.nz,
-                )
-                + BOUNDARY_NUDGE_CM
-            )
-        s_geometry = min(s_max, s_boundary)
-        sigma_moller = rho * lookup_2d(
-            tab.moller, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
-        )
-        s = s_geometry
-        moller_pending = False
-        if sigma_moller > 0.0:
-            s_interaction = sample_path_length(sigma_moller, state)
-            if s_interaction <= s_geometry:
-                s = s_interaction
-                moller_pending = True
-
-        # --- continuous loss over the substep (exact, DPM-style) ----------------
-        # Mirror of the reference loop: E_end = r^-1(r(E) - rho*s) through the
-        # flattened restricted-range table and its inverse; clamped so table
-        # interpolation can never gain energy or undershoot the cutoff.
-        # The nudge past a face is a geometric move: the loss covers the path inside
-        # this voxel plus the carried nudge (mirror of the reference loop).
-        face_limited = s == s_boundary
-        s_in = s
-        if face_limited:
-            s_in = s - BOUNDARY_NUDGE_CM
-        crossing = False
-        path = s_in + carry
-        available = lookup_2d(
-            tab.restricted_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
-        )
-        if rho * path >= available:
-            s_in = max(available / rho - carry, 0.0)
-            path = s_in + carry
-            de = e - ecut
-            moller_pending = False
-        else:
-            # Both ends of the loss through the *same* inverse table. The reference
-            # loop inverts one range grid exactly; here range-of-energy and
-            # energy-of-range are two tables on different grids, and their round
-            # trip E(R(e)) - e is a fixed error per substep (~1e-6 MeV) that the
-            # loss of a short step cannot absorb: a gyration-capped substep in air
-            # loses tens of micro-eV, and whenever the error exceeded it the clamp
-            # e_end <= e zeroed the whole step's loss. Measured 2026-10-18 on the
-            # Fano cavity at air density, 1 MeV, 1.5 T: gap-to-wall 0.855 at a cap
-            # of 0.05 rad and 0.984 at 0.2 with e - e_end; 1.000 and 1.004 this way.
-            e_end = lookup_2d(
-                tab.energy_of_restricted_range,
-                mat,
-                tab.r_log_min,
-                tab.r_inv_dlog,
-                tab.n_points,
-                available - rho * path,
-            )
-            e_start = lookup_2d(
-                tab.energy_of_restricted_range,
-                mat,
-                tab.r_log_min,
-                tab.r_inv_dlog,
-                tab.n_points,
-                available,
-            )
-            de = min(max(e_start - e_end, 0.0), e - ecut)
-        emit_probability, local_brems = bremsstrahlung_step_parameters(
-            e,
-            lookup_2d(
-                tab.stopping_radiative, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
-            ),
-            rho,
-            path,
-            pcut,
-        )
-        continuous = de + local_brems
-        emit_brems = uniform(state) < emit_probability
-        substep_factor = _spr_factor(tab, dose_to_water, e, mat, ecut)
-
-        # --- random hinge: move, deflect, move ----------------------------------
-        # The carry's share of the loss rides with the first chord (mirror of the
-        # reference loop).
-        s1 = uniform(state) * s_in
-        s2 = s_in - s1
-        d1 = 0.0
-        if path > 0.0:
-            d1 = continuous * ((s1 + carry) / path)
-        d2 = continuous - d1
-        carry = 0.0
-
-        # Under a field each chord runs along its midpoint direction: half the
-        # gyration angle before, half after (mirror of the reference loop).
-        half = 0.0
-        cut = False
-        if has_field:
-            half = 0.5 * lorentz_rotation_angle(s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron)
-            ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-            if exterior <= 0.0:
-                # Bent chord may reach a face sooner than the pre-rotation cap allowed:
-                # stop there and end the substep (mirror of the reference loop).
-                s1_face = distance_to_voxel_boundary(
-                    x,
-                    y,
-                    z,
-                    ux,
-                    uy,
-                    uz,
-                    gi.x_lo,
-                    gi.y_lo,
-                    gi.z_lo,
-                    gi.sx,
-                    gi.sy,
-                    gi.sz,
-                    gi.nx,
-                    gi.ny,
-                    gi.nz,
-                )
-                if s1 >= s1_face:
-                    d1_scale = 0.0
-                    if s1 > 0.0:
-                        d1_scale = s1_face / s1
-                    d1 = d1 * d1_scale
-                    s1 = s1_face
-                    cut = True
-                    axis = voxel_face_axis(
-                        x,
-                        y,
-                        z,
-                        ux,
-                        uy,
-                        uz,
-                        gi.x_lo,
-                        gi.y_lo,
-                        gi.z_lo,
-                        gi.sx,
-                        gi.sy,
-                        gi.sz,
-                        gi.nx,
-                        gi.ny,
-                        gi.nz,
-                    )
-                    # Whole turn = the cut chord's (mirror of the reference loop).
-                    half = (
-                        lorentz_rotation_angle(s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron)
-                        - half
-                    )
-        # A long step's chord is the true helix displacement (mirror of the reference
-        # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
-        cx = ux
-        cy = uy
-        cz = uz
-        if exterior > 0.0:
-            cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        _deposit_spread(
-            edep,
-            escaped,
-            deposited,
-            unscored,
-            gi,
-            si,
-            base,
-            x,
-            y,
-            z,
-            cx,
-            cy,
-            cz,
-            s1,
-            w * d1,
-            w,
-            substep_factor,
-            dose_to_water,
-            deposit_resolution,
-        )
-        e -= d1
-        x += cx * s1
-        y += cy * s1
-        z += cz * s1
-        if has_field:
-            ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        if cut:
-            # On the face: carry across along the face normal (a direction-aligned
-            # micron is below a float32 ulp at grazing incidence and the lane sits
-            # on the face for ever), or stop just inside if terminal; the micron is
-            # charged by the next substep, in that voxel.
-            nudge = BOUNDARY_NUDGE_CM
-            if e <= ecut:
-                nudge = -BOUNDARY_NUDGE_CM
-            dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
-            x += dx
-            y += dy
-            z += dz
-            carry = BOUNDARY_NUDGE_CM
-            if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-                _escape(escaped, w * (e + latent))
                 return
-            continue
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            _escape(escaped, w * (e + latent))
-            return
 
-        mean_square = (
-            lookup_2d(tab.scattering_power, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
-            * rho
-            * path
-        )
-        # Both laws take the same <theta^2> and one uniform (stream parity is
-        # test-pinned through the device RNG), mirroring the reference loop's
-        # msc_model branch. GS keys its table grid on (log eta, log <theta^2>)
-        # at the same post-deposit energy the scattering power was read at.
-        if msc_model_gs == 1:
-            fx = (
-                lookup_2d(tab.log_eta, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
-                * _GS_BINS_PER_LOG
-            )
-            fy = math.log(max(mean_square, _GS_THETA2_MIN)) * _GS_BINS_PER_LOG
-            cos_hinge = sample_gs_cos_theta_grid(
-                tab.gs_values,
-                tab.gs_ix0,
-                tab.gs_iy0,
-                tab.gs_n_eta,
-                tab.gs_n_theta2,
-                tab.gs_n_u,
-                fx,
-                fy,
-                mean_square,
-                state,
-            )
-        else:
-            cos_hinge = sample_hinge_cos_theta(mean_square, state)
-        phi = 2.0 * math.pi * uniform(state)
-        ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
+            if wp.static(transport_air):
+                # The air is one homogeneous medium: no voxel, no face inside it.
+                ix = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                iy = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                iz = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                rho = model.air_density
+                mat = model.air_material
+                if not in_air:
+                    ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                    iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                    iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                    rho = density[ix, iy, iz]
+                    mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
+            else:
+                ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+                iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+                iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+                rho = density[ix, iy, iz]
+                mat = int(material[ix, iy, iz])  # uint8 voxel map -> table row index
 
-        if emit_brems and e > pcut:
-            k = sample_bremsstrahlung_energy(e, pcut, state)
-            k = min(k, e - d2)
-            if k > pcut:
-                photon_w = w
-                if k < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
-                    # Basic VR, mirror of the reference loop: roulette the soft
-                    # bremsstrahlung photon at birth; signed ledger keeps balance.
-                    photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
-                    _escape(escaped, (w - photon_w) * k)
-                if photon_w != 0.0:
-                    _queue_push(
-                        q_photon,
-                        PHOTON,
-                        beamlet,
-                        k,
-                        photon_w,
+            # --- magnetic field at the substep start (mirror of the reference loop) --
+            # b_mode == FIELD_NONE is the field-free world: nothing below executes, so
+            # the kernel's arithmetic and random stream are those of the pre-field code.
+            # A kernel compiled without the field (wp.static) holds none of it.
+            has_field = False
+            b_mag = 0.0
+            b_ux = 0.0
+            b_uy = 0.0
+            b_uz = 0.0
+            if wp.static(with_field):  # noqa: SIM102 - resolved at compile time
+                if gi.b_mode != FIELD_NONE:
+                    bx, by, bz = field_at(
+                        gi.b_values,
+                        gi.b_mode,
+                        gi.b0x,
+                        gi.b0y,
+                        gi.b0z,
+                        gi.b_ox,
+                        gi.b_oy,
+                        gi.b_oz,
+                        gi.b_sx,
+                        gi.b_sy,
+                        gi.b_sz,
+                        gi.b_nx,
+                        gi.b_ny,
+                        gi.b_nz,
                         x,
                         y,
                         z,
-                        ux,
-                        uy,
-                        uz,
-                        spawn_stream(state),
+                    )
+                    b2 = bx * bx + by * by + bz * bz
+                    if b2 > 0.0:
+                        b_mag = math.sqrt(b2)
+                        b_ux = bx / b_mag
+                        b_uy = by / b_mag
+                        b_uz = bz / b_mag
+                        has_field = True
+
+            if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
+                if in_air:
+                    has_field = False  # the air outside the grid is field-free
+
+            # Long exact-helix step in exterior air (mirror of the reference loop): zero is
+            # the current stepping, and a field-free substep never reads the map.
+            exterior = 0.0
+            if has_field and gi.air_on != 0:
+                exterior = gi.air_safety[ix, iy, iz]
+
+            # --- substep length ----------------------------------------------------
+            range_cm = (
+                lookup_2d(tab.csda_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
+                / rho
+            )
+            s_max = step_energy_fraction * range_cm
+            if msc_model_gs == 0:
+                # Angular cap: bound each hinge's mean-square deflection (see
+                # STEP_HINGE_THETA2_MAX); mirrors the reference loop's s_theta. A
+                # *Gaussian-validity* limit: under Goudsmit-Saunderson the exact
+                # deflection is sampled at arbitrary step length, so the
+                # energy-limited step stands (same conditional as the reference
+                # loop; the Gaussian branch's arithmetic is unchanged).
+                s_theta = STEP_HINGE_THETA2_MAX / (
+                    lookup_2d(
+                        tab.scattering_power, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+                    )
+                    * rho
+                )
+                s_max = min(s_max, s_theta)
+            if wp.static(transport_air):  # noqa: SIM102 - resolved at compile time
+                if in_air:
+                    # The hinges across a gap must sum to a Gaussian spread
+                    # (the AirGap's max_substep; mirror of the reference loop).
+                    s_max = min(s_max, model.air_max_substep)
+            if has_field:
+                # Curvature cap (LORENTZ_STEP_ANGLE_MAX), as in the reference loop; the
+                # safety replaces it on a long step, whose chords are exact at any angle.
+                if exterior > 0.0:
+                    s_max = min(s_max, exterior)
+                else:
+                    s_max = min(s_max, LORENTZ_STEP_ANGLE_MAX * gyroradius_cm(e, b_mag))
+            # Cap at the next voxel face (plus the nudge across it) so the substep's
+            # density and material stay those of the voxel it starts in (to within the
+            # chord's bend under a field; see the reference loop).
+            # A long step has no face cap (mirror of the reference loop).
+            s_boundary = _INFINITY_CM
+            if wp.static(transport_air):
+                # In the air the region's surface is the face (mirror of the reference).
+                if in_air:
+                    s_boundary = (
+                        air_region_distance(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.x_hi,
+                            gi.y_hi,
+                            gi.z_hi,
+                            model.air_x_lo,
+                            model.air_y_lo,
+                            model.air_z_lo,
+                            model.air_x_hi,
+                            model.air_y_hi,
+                            model.air_z_hi,
+                        )
+                        + BOUNDARY_NUDGE_CM
+                    )
+                elif exterior <= 0.0:
+                    s_boundary = (
+                        distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                        + BOUNDARY_NUDGE_CM
                     )
             else:
-                _deposit_or_escape(
+                if exterior <= 0.0:
+                    s_boundary = (
+                        distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                        + BOUNDARY_NUDGE_CM
+                    )
+            s_geometry = min(s_max, s_boundary)
+            sigma_moller = rho * lookup_2d(
+                tab.moller, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+            )
+            # Positron model dispatch (compile time, wp.static), first site: the
+            # collision cross-section and the annihilation channel beside it.
+            # POSITRON_MOLLER_AT_REST: a positron keeps the electron's Moller
+            # cross-section above, and this block is not part of the kernel.
+            # POSITRON_BHABHA_IN_FLIGHT: a positron takes Bhabha (open from ECUT)
+            # and two-photon annihilation in flight, both at the substep-start
+            # energy (mirror of the reference loop).
+            if wp.static(in_flight_model):
+                sigma_annihilation = 0.0
+                if is_positron:
+                    sigma_moller = rho * lookup_2d(
+                        model.bhabha, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+                    )
+                    sigma_annihilation = rho * lookup_2d(
+                        model.annihilation, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+                    )
+            # Bremsstrahlung model dispatch (compile time, wp.static), first site.
+            # BREMS_THIN_TARGET has no discrete cross-section: the flight is sampled
+            # from Moller alone. BREMS_BETHE_HEITLER: photons above PCUT are a
+            # discrete channel competing with Moller, and the flight is sampled from
+            # the sum (mirror of the reference loop). On a long exterior-air step
+            # both are the start voxel's, like every other rate of that step.
+            sigma_discrete = sigma_moller
+            if wp.static(bethe_heitler):
+                sigma_brems = rho * lookup_2d(
+                    model.brems_cross_section,
+                    mat,
+                    tab.e_log_e_min,
+                    tab.e_inv_dlog,
+                    tab.n_points,
+                    e,
+                )
+                sigma_discrete = sigma_moller + sigma_brems
+            if wp.static(in_flight_model):
+                # The flight competes among all the positron's discrete channels
+                # (zero for an electron).
+                sigma_discrete = sigma_discrete + sigma_annihilation
+            s = s_geometry
+            event_pending = False
+            if sigma_discrete > 0.0:
+                if mfp_left < 0.0:
+                    mfp_left = sample_mean_free_paths(state)
+                s_interaction = mfp_left / sigma_discrete
+                if s_interaction <= s_geometry:
+                    s = s_interaction
+                    event_pending = True
+
+            # --- continuous loss over the substep (exact, DPM-style) ----------------
+            # Mirror of the reference loop: E_end = r^-1(r(E) - rho*s) through the
+            # flattened restricted-range table and its inverse; clamped so table
+            # interpolation can never gain energy or undershoot the cutoff.
+            # The nudge past a face is a geometric move: the loss covers the path inside
+            # this voxel plus the carried nudge (mirror of the reference loop).
+            face_limited = s == s_boundary
+            s_in = s
+            if face_limited:
+                s_in = s - BOUNDARY_NUDGE_CM
+            crossing = False
+            path = s_in + carry
+            available = lookup_2d(
+                tab.restricted_range, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+            )
+            # Positron model dispatch, second site: the range map of the continuous
+            # collision loss. POSITRON_BHABHA_IN_FLIGHT reads the positron's own;
+            # the substep *length* above still came from the electron's CSDA range
+            # (named approximation of the model, see the reference loop).
+            if wp.static(in_flight_model):  # noqa: SIM102 - resolved at compile time
+                if is_positron:
+                    available = lookup_2d(
+                        model.positron_restricted_range,
+                        mat,
+                        tab.e_log_e_min,
+                        tab.e_inv_dlog,
+                        tab.n_points,
+                        e,
+                    )
+            if rho * path >= available:
+                s_in = max(available / rho - carry, 0.0)
+                path = s_in + carry
+                de = e - ecut
+                event_pending = False
+            else:
+                # Both ends of the loss through the *same* inverse table. The reference
+                # loop inverts one range grid exactly; here range-of-energy and
+                # energy-of-range are two tables on different grids, and their round
+                # trip E(R(e)) - e is a fixed error per substep (~1e-6 MeV) that the
+                # loss of a short step cannot absorb: a gyration-capped substep in air
+                # loses tens of micro-eV, and whenever the error exceeded it the clamp
+                # e_end <= e zeroed the whole step's loss. Measured 2026-10-18 on the
+                # Fano cavity at air density, 1 MeV, 1.5 T: gap-to-wall 0.855 at a cap
+                # of 0.05 rad and 0.984 at 0.2 with e - e_end; 1.000 and 1.004 this way.
+                e_end = lookup_2d(
+                    tab.energy_of_restricted_range,
+                    mat,
+                    tab.r_log_min,
+                    tab.r_inv_dlog,
+                    tab.n_points,
+                    available - rho * path,
+                )
+                e_start = lookup_2d(
+                    tab.energy_of_restricted_range,
+                    mat,
+                    tab.r_log_min,
+                    tab.r_inv_dlog,
+                    tab.n_points,
+                    available,
+                )
+                if wp.static(in_flight_model):  # noqa: SIM102 - resolved at compile time
+                    if is_positron:
+                        # The same pattern through the positron's one inverse table,
+                        # which has a range grid of its own: both ends of the loss,
+                        # so their round-trip error cancels (AGENTS.md section 8).
+                        e_end = lookup_2d(
+                            model.positron_energy_of_restricted_range,
+                            mat,
+                            model.positron_r_log_min,
+                            model.positron_r_inv_dlog,
+                            tab.n_points,
+                            available - rho * path,
+                        )
+                        e_start = lookup_2d(
+                            model.positron_energy_of_restricted_range,
+                            mat,
+                            model.positron_r_log_min,
+                            model.positron_r_inv_dlog,
+                            tab.n_points,
+                            available,
+                        )
+                de = min(max(e_start - e_end, 0.0), e - ecut)
+            # Bremsstrahlung model dispatch, second site: the radiative loss that
+            # stays continuous, and the thin-target emission uniform.
+            emit_probability = 0.0
+            emit_draw = 1.0
+            if wp.static(bethe_heitler):
+                # Only the radiative stopping power of photons below PCUT, read at
+                # the same (E, material) as the discrete cross-section above and
+                # charged over the same path as the collision loss (the in-voxel
+                # path plus the carried nudge); the total would count every
+                # transported photon twice.
+                continuous = (
+                    de
+                    + lookup_2d(
+                        model.stopping_radiative_restricted,
+                        mat,
+                        tab.e_log_e_min,
+                        tab.e_inv_dlog,
+                        tab.n_points,
+                        e,
+                    )
+                    * rho
+                    * path
+                )
+            else:
+                # BREMS_THIN_TARGET: a Bernoulli emission per substep, one uniform;
+                # the sub-PCUT remainder of the 1/k spectrum joins the continuous loss.
+                # The uniform is compared once the walked path is known (mirror of
+                # the reference loop).
+                emit_probability, local_brems = bremsstrahlung_step_parameters(
+                    e,
+                    lookup_2d(
+                        tab.stopping_radiative,
+                        mat,
+                        tab.e_log_e_min,
+                        tab.e_inv_dlog,
+                        tab.n_points,
+                        e,
+                    ),
+                    rho,
+                    path,
+                    pcut,
+                )
+                continuous = de + local_brems
+                emit_draw = uniform(state)
+            substep_factor = _spr_factor(tab, dose_to_water, e, mat, ecut)
+
+            # --- random hinge: move, deflect, move ----------------------------------
+            # The carry's share of the loss rides with the first chord (mirror of the
+            # reference loop).
+            s1 = uniform(state) * s_in
+            s2 = s_in - s1
+            d1 = 0.0
+            if path > 0.0:
+                d1 = continuous * ((s1 + carry) / path)
+            d2 = continuous - d1
+            carried = carry
+            carry = 0.0
+
+            # Under a field each chord runs along its midpoint direction: half the
+            # gyration angle before, half after (mirror of the reference loop).
+            # The first chord: under a field its cut, then its deposit, walked on through
+            # matching voxels under the matching-voxel rule, else as before (the rule is
+            # compiled only into a kernel asked for it; make_electron_kernel).
+            if wp.static(with_matching):
+                half = 0.0
+                cut = False
+                # Distance to the first face a chord crosses, when asked: a chord walked
+                # past it into matching voxels files its deposit voxel by voxel.
+                s1_first = float(_INFINITY_CM)  # a dynamic Warp variable
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                    if exterior <= 0.0:
+                        # Bent chord may reach a face sooner than the pre-rotation cap allowed:
+                        # stop there and end the substep, unless the face leads into a
+                        # matching voxel (mirror of the reference loop).
+                        s1_cut, cut_axis, s1_first = chord_face_cut(
+                            x, y, z, ux, uy, uz, s1, False, BOUNDARY_NUDGE_CM,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                            density, material, rho, mat, matching_tolerance,
+                        )  # fmt: skip
+                        if s1_cut >= 0.0:
+                            d1_scale = 0.0
+                            if s1 > 0.0:
+                                d1_scale = s1_cut / s1
+                            d1 = d1 * d1_scale
+                            s1 = s1_cut
+                            cut = True
+                            axis = cut_axis
+                            # Whole turn = the cut chord's (mirror of the reference loop).
+                            half = (
+                                lorentz_rotation_angle(
+                                    s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                                )
+                                - half
+                            )
+                # A long step's chord is the true helix displacement (mirror of the reference
+                # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # Walked across faces into matching voxels, the loss is split at each face
+                # (mirror of the reference loop).
+                _deposit_chord(
+                    edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
+                    s1, w * d1, w, substep_factor, dose_to_water, deposit_resolution, s1_first,
+                )  # fmt: skip
+            else:
+                half = 0.0
+                cut = False
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                    if exterior <= 0.0:
+                        # Bent chord may reach a face sooner than the pre-rotation cap allowed:
+                        # stop there and end the substep (mirror of the reference loop).
+                        s1_face = distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                        if s1 >= s1_face:
+                            d1_scale = 0.0
+                            if s1 > 0.0:
+                                d1_scale = s1_face / s1
+                            d1 = d1 * d1_scale
+                            s1 = s1_face
+                            cut = True
+                            axis = voxel_face_axis(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                            # Whole turn = the cut chord's (mirror of the reference loop).
+                            half = (
+                                lorentz_rotation_angle(
+                                    s1, gyroradius_cm(e - 0.5 * d1, b_mag), is_positron
+                                )
+                                - half
+                            )
+                # A long step's chord is the true helix displacement (mirror of the reference
+                # loop); its midpoint is inside the safety ball, so the deposit stays exterior.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                _deposit_spread(
                     edep,
                     escaped,
                     deposited,
@@ -2453,142 +3807,841 @@ def electron_kernel(
                     x,
                     y,
                     z,
-                    w * k,
+                    cx,
+                    cy,
+                    cz,
+                    s1,
+                    w * d1,
                     w,
-                    _spr_factor(tab, dose_to_water, k, mat, ecut),
+                    substep_factor,
                     dose_to_water,
+                    deposit_resolution,
                 )
-            e -= k
+            e -= d1
+            x += cx * s1
+            y += cy * s1
+            z += cz * s1
+            if has_field:
+                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            if cut:
+                # The flight spent on the cut chord (mirror of the reference loop).
+                if mfp_left >= 0.0:
+                    mfp_left = max(mfp_left - sigma_discrete * s1, 0.0)
+                # BREMS_THIN_TARGET: emission over the cut chord and the carry, the
+                # photon born where the walk ended (mirror of the reference loop).
+                if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                    if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                        if emit_draw < walked_emission_probability(
+                            emit_probability, s1 + carried, path
+                        ):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                0.0,
+                                pcut,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                state,
+                            )
+                # On the face: carry across along the face normal (a direction-aligned
+                # micron is below a float32 ulp at grazing incidence and the lane sits
+                # on the face for ever), or stop just inside if terminal; the micron is
+                # charged by the next substep, in that voxel.
+                nudge = BOUNDARY_NUDGE_CM
+                if e <= ecut:
+                    nudge = -BOUNDARY_NUDGE_CM
+                dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
+                x += dx
+                y += dy
+                z += dz
+                carry = BOUNDARY_NUDGE_CM
+                if wp.static(transport_air):
+                    if not point_inside(
+                        x, y, z,
+                        model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                        model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                    ):  # fmt: skip
+                        _escape(escaped, w * (e + latent))
+                        return
+                else:
+                    if not point_inside(
+                        x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+                    ):
+                        _escape(escaped, w * (e + latent))
+                        return
+                continue
+            if wp.static(transport_air):
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+            else:
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * (e + latent))
+                    return
 
-        half = 0.0
-        if has_field:
-            half = 0.5 * lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
-            ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        # The deflected second chord stops at the voxel face it would cross, so this
-        # voxel's energy loss never lands in the neighbour (mirror of the reference
-        # loop; the second-leg interface rule of the random hinge).
-        # A long step has no interface to stop at (mirror of the reference loop).
-        cx = ux
-        cy = uy
-        cz = uz
-        if exterior > 0.0:
-            cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        else:
-            s2_face = distance_to_voxel_boundary(
-                x,
-                y,
-                z,
-                ux,
-                uy,
-                uz,
-                gi.x_lo,
-                gi.y_lo,
-                gi.z_lo,
-                gi.sx,
-                gi.sy,
-                gi.sz,
-                gi.nx,
-                gi.ny,
-                gi.nz,
+            mean_square = (
+                lookup_2d(
+                    tab.scattering_power, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+                )
+                * rho
+                * path
             )
-            if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
-                # A face-limited substep ends on its face unless the hinge turned the
-                # particle away by more than a nudge; the exact test alone leaves a
-                # particle a rounding residue short of the face stuck for ever (mirror
-                # of the reference loop).
-                d2_scale = 0.0
-                if s2 > 0.0:
-                    d2_scale = s2_face / s2
-                d2 = d2 * d2_scale
-                s2 = s2_face
-                moller_pending = False
-                crossing = True
-                axis = voxel_face_axis(
+            # Both laws take the same <theta^2> and one uniform (stream parity is
+            # test-pinned through the device RNG), mirroring the reference loop's
+            # msc_model branch. GS keys its table grid on (log eta, log <theta^2>)
+            # at the same post-deposit energy the scattering power was read at.
+            if msc_model_gs == 1:
+                fx = (
+                    lookup_2d(tab.log_eta, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e)
+                    * _GS_BINS_PER_LOG
+                )
+                fy = math.log(max(mean_square, _GS_THETA2_MIN)) * _GS_BINS_PER_LOG
+                cos_hinge = sample_gs_cos_theta_grid(
+                    tab.gs_values,
+                    tab.gs_ix0,
+                    tab.gs_iy0,
+                    tab.gs_n_eta,
+                    tab.gs_n_theta2,
+                    tab.gs_n_u,
+                    fx,
+                    fy,
+                    mean_square,
+                    state,
+                )
+            else:
+                cos_hinge = sample_hinge_cos_theta(mean_square, state)
+            phi = 2.0 * math.pi * uniform(state)
+            ux, uy, uz = rotate_direction(ux, uy, uz, cos_hinge, phi)
+
+            if wp.static(with_matching):
+                # The second chord's cut. Without a field the emission's probe below walks
+                # the second chord itself (same start, direction, length and face limit;
+                # an emission changes none of them), so the kernel compiled without one
+                # walks it once, here, for both. chord_face_cut and air_region_distance are
+                # pure: only the order differs from the field kernel and the reference loop,
+                # which cut after the emission (under a field the photon's energy bends the
+                # chord) and compute the probe's cut on their own, to the same value.
+                s2_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+                cut_axis = int(0)  # noqa: UP018, RUF046 - a dynamic Warp variable
+                s2_first = float(_INFINITY_CM)  # a dynamic Warp variable
+                if wp.static(not with_field):
+                    if wp.static(transport_air):
+                        if in_air:
+                            s2_face = air_region_distance(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                            cut_axis = air_region_face_axis(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                            if s2 >= s2_face or (
+                                face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM
+                            ):
+                                s2_cut = s2_face
+                        else:
+                            s2_cut, cut_axis, s2_first = chord_face_cut(
+                                x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                density, material, rho, mat, matching_tolerance,
+                            )  # fmt: skip
+                    else:
+                        s2_cut, cut_axis, s2_first = chord_face_cut(
+                            x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                            density, material, rho, mat, matching_tolerance,
+                        )  # fmt: skip
+
+            # Bremsstrahlung model dispatch, third site. BREMS_THIN_TARGET: the emission
+            # is decided over the path the substep walks; a uniform above the most it
+            # can walk (its plan plus a nudge) cannot emit, and otherwise the second
+            # chord is probed as it will be walked without a photon (mirror of the
+            # reference loop). An emitted photon: 1/k energy, at the hinge along the
+            # post-hinge direction, capped so the second chord's planned loss stays
+            # owed. BREMS_BETHE_HEITLER has nothing here: its photon is the discrete
+            # event at the end of the substep, and this block is not part of its kernel.
+            if wp.static(not bethe_heitler):  # noqa: SIM102 - resolved at compile time
+                if e > pcut:  # noqa: SIM102 - mirrors the reference condition
+                    if emit_draw < walked_emission_probability(
+                        emit_probability, path + BOUNDARY_NUDGE_CM, path
+                    ):
+                        walked = path
+                        if exterior <= 0.0:
+                            # The probe as the rule cuts the chord, or as the first
+                            # face does (above).
+                            if wp.static(with_matching):
+                                if wp.static(with_field):
+                                    probe_ux = ux
+                                    probe_uy = uy
+                                    probe_uz = uz
+                                    if has_field:
+                                        probe_half = 0.5 * lorentz_rotation_angle(
+                                            s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                        )
+                                        probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                            ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                        )
+                                    # The probe cuts where the second chord will be cut: at the
+                                    # air region's surface in air, else at the first face into a
+                                    # voxel that does not match (mirror of the reference loop).
+                                    probe_cut = float(-1.0)  # noqa: UP018 - a dynamic Warp variable
+                                    if wp.static(transport_air):
+                                        if in_air:
+                                            probe_face = air_region_distance(
+                                                x, y, z, probe_ux, probe_uy, probe_uz,
+                                                gi.x_lo, gi.y_lo, gi.z_lo,
+                                                gi.x_hi, gi.y_hi, gi.z_hi,
+                                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                            )  # fmt: skip
+                                            if s2 >= probe_face or (
+                                                face_limited
+                                                and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                                            ):
+                                                probe_cut = probe_face
+                                        else:
+                                            probe_cut, _probe_axis, _probe_first = chord_face_cut(
+                                                x, y, z, probe_ux, probe_uy, probe_uz,
+                                                s2, face_limited,
+                                                BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
+                                                gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                                density, material, rho, mat, matching_tolerance,
+                                            )  # fmt: skip
+                                    else:
+                                        probe_cut, _probe_axis, _probe_first = chord_face_cut(
+                                            x, y, z, probe_ux, probe_uy, probe_uz, s2, face_limited,
+                                            BOUNDARY_NUDGE_CM, gi.x_lo, gi.y_lo, gi.z_lo,
+                                            gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                            density, material, rho, mat, matching_tolerance,
+                                        )  # fmt: skip
+                                else:
+                                    probe_cut = s2_cut
+                                if probe_cut >= 0.0:
+                                    walked = s1 + carried + probe_cut
+                            else:
+                                probe_ux = ux
+                                probe_uy = uy
+                                probe_uz = uz
+                                if has_field:
+                                    probe_half = 0.5 * lorentz_rotation_angle(
+                                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                    )
+                                    probe_ux, probe_uy, probe_uz = rotate_about_axis(
+                                        ux, uy, uz, b_ux, b_uy, b_uz, probe_half
+                                    )
+                                probe_face = 0.0
+                                if wp.static(transport_air):
+                                    if in_air:
+                                        probe_face = air_region_distance(
+                                            x, y, z, probe_ux, probe_uy, probe_uz,
+                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                            model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                            model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                        )  # fmt: skip
+                                    else:
+                                        probe_face = distance_to_voxel_boundary(
+                                            x, y, z, probe_ux, probe_uy, probe_uz,
+                                            gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                            gi.nx, gi.ny, gi.nz,
+                                        )  # fmt: skip
+                                else:
+                                    probe_face = distance_to_voxel_boundary(
+                                        x, y, z, probe_ux, probe_uy, probe_uz,
+                                        gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                        gi.nx, gi.ny, gi.nz,
+                                    )  # fmt: skip
+                                if s2 >= probe_face or (
+                                    face_limited and probe_face - s2 <= BOUNDARY_NUDGE_CM
+                                ):
+                                    walked = s1 + carried + probe_face
+                        if emit_draw < walked_emission_probability(emit_probability, walked, path):
+                            e -= _thin_target_photon(
+                                q_photon,
+                                beamlet,
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                tab,
+                                dose_to_water,
+                                ecut,
+                                mat,
+                                e,
+                                d2,
+                                pcut,
+                                w,
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                state,
+                            )
+
+            # The second chord: walked on through matching voxels and split at its faces
+            # under the matching-voxel rule; cut at the first face otherwise, the rule before
+            # it, in a kernel compiled without the rule (make_electron_kernel).
+            if wp.static(with_matching):
+                half = 0.0
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # The deflected second chord stops at the voxel face it would cross, so this
+                # voxel's energy loss never lands in the neighbour (mirror of the reference
+                # loop; the second-leg interface rule of the random hinge).
+                # A long step has no interface to stop at (mirror of the reference loop).
+                # A face into a matching voxel is no interface: the chord walks on and is cut
+                # at the first face whose next voxel does not match or leaves the grid
+                # (chord_face_cut). The air region keeps its surface as the face.
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                else:
+                    # Under a field the chord is cut here, rotated by the energy left after
+                    # the emission; without one it was cut before the emission (above).
+                    if wp.static(with_field):
+                        if wp.static(transport_air):
+                            if in_air:
+                                s2_face = air_region_distance(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                                cut_axis = air_region_face_axis(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                                if s2 >= s2_face or (
+                                    face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM
+                                ):
+                                    s2_cut = s2_face
+                            else:
+                                s2_cut, cut_axis, s2_first = chord_face_cut(
+                                    x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                                    gi.nx, gi.ny, gi.nz,
+                                    density, material, rho, mat, matching_tolerance,
+                                )  # fmt: skip
+                        else:
+                            s2_cut, cut_axis, s2_first = chord_face_cut(
+                                x, y, z, ux, uy, uz, s2, face_limited, BOUNDARY_NUDGE_CM,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz, gi.nx, gi.ny, gi.nz,
+                                density, material, rho, mat, matching_tolerance,
+                            )  # fmt: skip
+                    if s2_cut >= 0.0:
+                        # A face-limited substep ends on its face unless the hinge turned the
+                        # particle away by more than a nudge; the exact test alone leaves a
+                        # particle a rounding residue short of the face stuck for ever (mirror
+                        # of the reference loop).
+                        d2_scale = 0.0
+                        if s2 > 0.0:
+                            d2_scale = s2_cut / s2
+                        d2 = d2 * d2_scale
+                        s2 = s2_cut
+                        event_pending = False
+                        crossing = True
+                        axis = cut_axis
+                        if has_field:
+                            half = (
+                                lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                - half
+                            )
+                # Walked across faces into matching voxels, the loss is split at each face; an
+                # event still pending fires at the chord's end, in the matching voxel it
+                # reached (mirror of the reference loop).
+                _deposit_chord(
+                    edep, escaped, deposited, unscored, gi, si, base, x, y, z, cx, cy, cz,
+                    s2, w * d2, w, substep_factor, dose_to_water, deposit_resolution, s2_first,
+                )  # fmt: skip
+            else:
+                half = 0.0
+                if has_field:
+                    half = 0.5 * lorentz_rotation_angle(
+                        s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                    )
+                    ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                # The deflected second chord stops at the voxel face it would cross, so this
+                # voxel's energy loss never lands in the neighbour (mirror of the reference
+                # loop; the second-leg interface rule of the random hinge).
+                # A long step has no interface to stop at (mirror of the reference loop).
+                cx = ux
+                cy = uy
+                cz = uz
+                if exterior > 0.0:
+                    cx, cy, cz = helix_chord(ux, uy, uz, b_ux, b_uy, b_uz, half)
+                else:
+                    if wp.static(transport_air):
+                        if in_air:
+                            s2_face = air_region_distance(
+                                x, y, z, ux, uy, uz,
+                                gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                            )  # fmt: skip
+                        else:
+                            s2_face = distance_to_voxel_boundary(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                    else:
+                        s2_face = distance_to_voxel_boundary(
+                            x,
+                            y,
+                            z,
+                            ux,
+                            uy,
+                            uz,
+                            gi.x_lo,
+                            gi.y_lo,
+                            gi.z_lo,
+                            gi.sx,
+                            gi.sy,
+                            gi.sz,
+                            gi.nx,
+                            gi.ny,
+                            gi.nz,
+                        )
+                    if s2 >= s2_face or (face_limited and s2_face - s2 <= BOUNDARY_NUDGE_CM):
+                        # A face-limited substep ends on its face unless the hinge turned the
+                        # particle away by more than a nudge; the exact test alone leaves a
+                        # particle a rounding residue short of the face stuck for ever (mirror
+                        # of the reference loop).
+                        d2_scale = 0.0
+                        if s2 > 0.0:
+                            d2_scale = s2_face / s2
+                        d2 = d2 * d2_scale
+                        s2 = s2_face
+                        event_pending = False
+                        crossing = True
+                        if wp.static(transport_air):
+                            if in_air:
+                                axis = air_region_face_axis(
+                                    x, y, z, ux, uy, uz,
+                                    gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi,
+                                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                                )  # fmt: skip
+                            else:
+                                axis = voxel_face_axis(
+                                    x,
+                                    y,
+                                    z,
+                                    ux,
+                                    uy,
+                                    uz,
+                                    gi.x_lo,
+                                    gi.y_lo,
+                                    gi.z_lo,
+                                    gi.sx,
+                                    gi.sy,
+                                    gi.sz,
+                                    gi.nx,
+                                    gi.ny,
+                                    gi.nz,
+                                )
+                        else:
+                            axis = voxel_face_axis(
+                                x,
+                                y,
+                                z,
+                                ux,
+                                uy,
+                                uz,
+                                gi.x_lo,
+                                gi.y_lo,
+                                gi.z_lo,
+                                gi.sx,
+                                gi.sy,
+                                gi.sz,
+                                gi.nx,
+                                gi.ny,
+                                gi.nz,
+                            )
+                        if has_field:
+                            half = (
+                                lorentz_rotation_angle(
+                                    s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron
+                                )
+                                - half
+                            )
+                _deposit_spread(
+                    edep,
+                    escaped,
+                    deposited,
+                    unscored,
+                    gi,
+                    si,
+                    base,
                     x,
                     y,
                     z,
-                    ux,
-                    uy,
-                    uz,
-                    gi.x_lo,
-                    gi.y_lo,
-                    gi.z_lo,
-                    gi.sx,
-                    gi.sy,
-                    gi.sz,
-                    gi.nx,
-                    gi.ny,
-                    gi.nz,
+                    cx,
+                    cy,
+                    cz,
+                    s2,
+                    w * d2,
+                    w,
+                    substep_factor,
+                    dose_to_water,
+                    deposit_resolution,
                 )
-                if has_field:
-                    half = (
-                        lorentz_rotation_angle(s2, gyroradius_cm(e - 0.5 * d2, b_mag), is_positron)
-                        - half
-                    )
-        _deposit_spread(
-            edep,
-            escaped,
-            deposited,
-            unscored,
-            gi,
-            si,
-            base,
-            x,
-            y,
-            z,
-            cx,
-            cy,
-            cz,
-            s2,
-            w * d2,
-            w,
-            substep_factor,
-            dose_to_water,
-            deposit_resolution,
-        )
-        e -= d2
-        x += cx * s2
-        y += cy * s2
-        z += cz * s2
-        if has_field:
-            ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
-        if crossing:
-            # On the face: carry across along the normal (see the cut above), or
-            # stop just inside if terminal; the micron is charged next substep.
-            nudge = BOUNDARY_NUDGE_CM
-            if e <= ecut:
-                nudge = -BOUNDARY_NUDGE_CM
-            dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
-            x += dx
-            y += dy
-            z += dz
-            carry = BOUNDARY_NUDGE_CM
-        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
-            _escape(escaped, w * (e + latent))
-            return
+            e -= d2
+            x += cx * s2
+            y += cy * s2
+            z += cz * s2
+            # The flight spent on both chords as walked; a fired event draws afresh
+            # (mirror of the reference loop).
+            if mfp_left >= 0.0:
+                mfp_left = max(mfp_left - sigma_discrete * (s1 + s2), 0.0)
+            if event_pending:
+                mfp_left = -1.0
+            if has_field:
+                ux, uy, uz = rotate_about_axis(ux, uy, uz, b_ux, b_uy, b_uz, half)
+            if crossing:
+                # On the face: carry across along the normal (see the cut above), or
+                # stop just inside if terminal; the micron is charged next substep.
+                nudge = BOUNDARY_NUDGE_CM
+                if e <= ecut:
+                    nudge = -BOUNDARY_NUDGE_CM
+                dx, dy, dz = nudge_across_face(axis, ux, uy, uz, nudge)
+                x += dx
+                y += dy
+                z += dz
+                carry = BOUNDARY_NUDGE_CM
+            if wp.static(transport_air):
+                if not point_inside(
+                    x, y, z,
+                    model.air_x_lo, model.air_y_lo, model.air_z_lo,
+                    model.air_x_hi, model.air_y_hi, model.air_z_hi,
+                ):  # fmt: skip
+                    _escape(escaped, w * (e + latent))
+                    return
+            else:
+                if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+                    _escape(escaped, w * (e + latent))
+                    return
 
-        # --- discrete Moller event at the end of the substep ---------------------
-        if moller_pending and e > 2.0 * ecut:
-            delta_energy = sample_moller_delta_energy(e, ecut, state)
-            cos_delta, cos_primary = moller_direction_cosines(e, delta_energy)
-            phi = 2.0 * math.pi * uniform(state)
-            dx, dy, dz = rotate_direction(ux, uy, uz, cos_delta, phi)
-            _queue_push(
-                q_electron_out,
-                ELECTRON,
-                beamlet,
-                delta_energy,
-                w,
-                x,
-                y,
-                z,
-                dx,
-                dy,
-                dz,
-                spawn_stream(state),
-            )
-            ux, uy, uz = rotate_direction(ux, uy, uz, cos_primary, phi + math.pi)
-            e -= delta_energy
+            # --- discrete event at the end of the substep -----------------------------
+            # Positron model dispatch, third site. POSITRON_BHABHA_IN_FLIGHT: one
+            # uniform decides among the positron's channels, each at the
+            # substep-start value the flight was sampled from: annihilation with
+            # probability sigma_annihilation / sigma_discrete, bremsstrahlung (where
+            # it is a discrete channel) with sigma_brems / sigma_discrete, else
+            # Bhabha. Mirror of the reference loop.
+            if wp.static(in_flight_model):
+                annihilation_event = False
+                positron_brems_event = False
+                if event_pending and is_positron:
+                    pick = uniform(state) * sigma_discrete
+                    if pick < sigma_annihilation:
+                        annihilation_event = True
+                    elif wp.static(bethe_heitler):
+                        positron_brems_event = pick < sigma_annihilation + sigma_brems
+                if annihilation_event:
+                    # A positron already at or below ECUT is stopped instead: the
+                    # terminal branch annihilates it at rest.
+                    event_pending = False
+                    if e > ecut:
+                        # Two-photon annihilation in flight, at the end of the
+                        # substep (on a long exterior-air step: at the chord end).
+                        # The photons share the kinetic energy and both rest masses,
+                        # with polar angles from energy-momentum conservation and
+                        # back-to-back azimuths. The thread ends here and books no
+                        # latent rest mass: it is in the photons.
+                        k_first = sample_annihilation_photon_energy(e, state)
+                        cos_first, cos_second = annihilation_direction_cosines(e, k_first)
+                        phi = 2.0 * math.pi * uniform(state)
+                        for j in range(2):
+                            k_ann = k_first
+                            cos_ann = cos_first
+                            azimuth = phi
+                            if j == 1:
+                                k_ann = e + 2.0 * ELECTRON_MASS_MEV - k_first
+                                cos_ann = cos_second
+                                azimuth = phi + math.pi
+                            ax, ay, az = rotate_direction(ux, uy, uz, cos_ann, azimuth)
+                            if k_ann > pcut:
+                                ann_w = w
+                                if (
+                                    k_ann < PHOTON_ROULETTE_MEV
+                                    and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP
+                                ):
+                                    # The softer photon of a slow positron can fall
+                                    # below the roulette threshold: same game, same
+                                    # signed ledger entry as a bremsstrahlung photon.
+                                    ann_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
+                                    _escape(escaped, (w - ann_w) * k_ann)
+                                if ann_w != 0.0:
+                                    _queue_push(
+                                        q_photon,
+                                        PHOTON,
+                                        beamlet,
+                                        k_ann,
+                                        ann_w,
+                                        x,
+                                        y,
+                                        z,
+                                        ax,
+                                        ay,
+                                        az,
+                                        spawn_stream(state),
+                                    )
+                            else:
+                                # Not transportable (only for a PCUT above 255 keV).
+                                _deposit_or_escape(
+                                    edep,
+                                    escaped,
+                                    deposited,
+                                    unscored,
+                                    gi,
+                                    si,
+                                    base,
+                                    x,
+                                    y,
+                                    z,
+                                    w * k_ann,
+                                    w,
+                                    _spr_factor(tab, dose_to_water, k_ann, mat, ecut),
+                                    dose_to_water,
+                                )
+                        return
+            # Bremsstrahlung model dispatch, fourth site. BREMS_BETHE_HEITLER: a
+            # pending event is a photon with probability sigma_brems / sigma_discrete
+            # (one uniform), else a Moller collision; both are the substep-start
+            # values the flight was sampled from. BREMS_THIN_TARGET draws nothing:
+            # every pending event is Moller. (A positron under
+            # POSITRON_BHABHA_IN_FLIGHT made this choice with its one uniform above.)
+            if wp.static(bethe_heitler):
+                brems_event = False
+                if event_pending:
+                    if wp.static(in_flight_model):
+                        if is_positron:
+                            brems_event = positron_brems_event
+                        else:
+                            brems_event = uniform(state) * sigma_discrete < sigma_brems
+                    else:
+                        brems_event = uniform(state) * sigma_discrete < sigma_brems
+                if brems_event:
+                    event_pending = False
+                    if e > pcut:
+                        # Mirror of the reference loop: photon energy from the screened
+                        # shape at the current energy, 2BS emission angle about the
+                        # electron's direction, uniform azimuth; the electron keeps its
+                        # direction and pays k. The angle travels as 1 - cos(theta):
+                        # float32 cannot hold the cosine of an angle of order 1/gamma.
+                        k = sample_bethe_heitler_photon_energy(
+                            e,
+                            pcut,
+                            model.brems_screening[mat, 0],
+                            model.brems_screening[mat, 1],
+                            model.brems_screening[mat, 2],
+                            model.brems_screening[mat, 3],
+                            model.brems_screening[mat, 4],
+                            state,
+                        )
+                        one_minus_cos = sample_bremsstrahlung_2bs_one_minus_cos_theta(
+                            e,
+                            k,
+                            model.brems_screening[mat, 0],
+                            model.brems_screening[mat, 3],
+                            state,
+                        )
+                        phi = 2.0 * math.pi * uniform(state)
+                        px, py, pz = rotate_direction_one_minus_cos(ux, uy, uz, one_minus_cos, phi)
+                        if k > pcut:
+                            photon_w = w
+                            if k < PHOTON_ROULETTE_MEV and wp.abs(w) < PHOTON_ROULETTE_WEIGHT_CAP:
+                                photon_w = roulette_weight(w, PHOTON_ROULETTE_SURVIVAL, state)
+                                _escape(escaped, (w - photon_w) * k)
+                            if photon_w != 0.0:
+                                _queue_push(
+                                    q_photon,
+                                    PHOTON,
+                                    beamlet,
+                                    k,
+                                    photon_w,
+                                    x,
+                                    y,
+                                    z,
+                                    px,
+                                    py,
+                                    pz,
+                                    spawn_stream(state),
+                                )
+                        else:
+                            _deposit_or_escape(
+                                edep,
+                                escaped,
+                                deposited,
+                                unscored,
+                                gi,
+                                si,
+                                base,
+                                x,
+                                y,
+                                z,
+                                w * k,
+                                w,
+                                _spr_factor(tab, dose_to_water, k, mat, ecut),
+                                dose_to_water,
+                            )
+                        e -= k
+            # Positron model dispatch, fourth site: the collision itself.
+            # POSITRON_BHABHA_IN_FLIGHT: a positron's is Bhabha, whose delta ray is
+            # an electron of ECUT up to the positron's whole kinetic energy, so the
+            # gate is ECUT, not 2 ECUT; a positron left at or below ECUT is stopped
+            # and the terminal branch annihilates it at rest. POSITRON_MOLLER_AT_REST
+            # (and every electron): sampled as Moller, below.
+            if wp.static(in_flight_model):  # noqa: SIM102 - resolved at compile time
+                if event_pending and is_positron:
+                    event_pending = False
+                    if e > ecut:
+                        delta_energy = sample_bhabha_delta_energy(e, ecut, state)
+                        cos_delta, cos_primary = bhabha_direction_cosines(e, delta_energy)
+                        phi = 2.0 * math.pi * uniform(state)
+                        dx, dy, dz = rotate_direction(ux, uy, uz, cos_delta, phi)
+                        _queue_push(
+                            q_electron_out,
+                            ELECTRON,
+                            beamlet,
+                            delta_energy,
+                            w,
+                            x,
+                            y,
+                            z,
+                            dx,
+                            dy,
+                            dz,
+                            spawn_stream(state),
+                        )
+                        ux, uy, uz = rotate_direction(ux, uy, uz, cos_primary, phi + math.pi)
+                        e -= delta_energy
+            if event_pending and e > 2.0 * ecut:
+                delta_energy = sample_moller_delta_energy(e, ecut, state)
+                cos_delta, cos_primary = moller_direction_cosines(e, delta_energy)
+                phi = 2.0 * math.pi * uniform(state)
+                dx, dy, dz = rotate_direction(ux, uy, uz, cos_delta, phi)
+                _queue_push(
+                    q_electron_out,
+                    ELECTRON,
+                    beamlet,
+                    delta_energy,
+                    w,
+                    x,
+                    y,
+                    z,
+                    dx,
+                    dy,
+                    dz,
+                    spawn_stream(state),
+                )
+                ux, uy, uz = rotate_direction(ux, uy, uz, cos_primary, phi + math.pi)
+                e -= delta_energy
+
+    # The types of ``model`` and ``positron_count`` are all of the signature that
+    # depends on the keys, so they are set here rather than written in the ``def``: the
+    # annotations of this module are strings, which Warp evaluates in the module's
+    # globals and which therefore cannot name a per-kernel type.
+    electron_kernel.__annotations__["model"] = model_type
+    if only_positrons:
+        electron_kernel.__annotations__["positron_count"] = wp.array(dtype=wp.int32)
+    kernel = decorate(electron_kernel)
+    _ELECTRON_KERNELS[key] = kernel
+    return kernel
+
+
+electron_kernel = make_electron_kernel(BREMS_THIN_TARGET, POSITRON_MOLLER_AT_REST)
+"""The electron kernel of the default physics models; see :func:`make_electron_kernel`."""
+
+
+def splits_positrons(positron_model: int) -> bool:
+    """Return whether positrons get an electron-kernel launch of their own.
+
+    Under ``"bhabha-in-flight"`` a positron runs code no electron does, and that code
+    held every electron back while both shared a kernel. Scheduling only: the two
+    launches run the histories of the one kernel carrying both, to the bit but for
+    the compiler's freedom to fuse operations differently in each kernel
+    (``docs/decisions.md``, "Positrons in a kernel of their own").
+    """
+    return positron_model == POSITRON_BHABHA_IN_FLIGHT
+
+
+def electron_kernel_for(
+    tab: Tables,
+    air_gap_model: int,
+    field: bool = False,
+    matching: bool = False,
+    leptons: int = LEPTONS_BOTH,
+) -> wp.Kernel:
+    """Return the electron kernel compiled for the models ``tab`` was built under.
+
+    The ``Tables`` struct carries the run's process model codes (stamped by the
+    engine when it uploads the tables), so the kernel and the model data it reads
+    are chosen from the same record. The air-gap model's code rides on the host
+    instead, in the engine's record of the resident struct (see :class:`Tables`).
+    ``field`` selects the kernel holding the field code, ``matching`` the one holding
+    the matching-voxel rule, ``leptons`` the particles it transports
+    (:func:`make_electron_kernel`). Called on the host, before a launch.
+    """
+    return make_electron_kernel(
+        int(tab.brems_model),
+        int(tab.positron_model),
+        int(air_gap_model),
+        field,
+        matching,
+        leptons,
+    )
 
 
 @wp.kernel

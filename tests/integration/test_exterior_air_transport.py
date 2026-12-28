@@ -35,7 +35,7 @@ from pyradmc.geometry.source import BeamletGridSource, ParallelBeamSource
 from pyradmc.rng.host import HostRNG
 from pyradmc.transport import electron as electron_module
 from pyradmc.transport.electron import electron_steps
-from tests.conftest import SEED, assert_chi2_consistent_batched
+from tests.conftest import SEED, assert_hotelling_consistent_batched
 from tests.fano_fixtures import FanoElectronSource
 
 AIR = 1.205e-3
@@ -483,13 +483,14 @@ class TestWarp:
 
 # --- Warp against the reference oracle through the new path -------------------------
 #
-# Equal history counts on both sides: unequal counts miscalibrate the batched oracle on
-# sparse voxels. The compared quantity is rebinned: energy per coarse block over the body
-# and the margin, at replicate level, because air voxels are sparse and voxelwise batched
-# chi^2 has no power there.
+# Equal history counts on both sides. The compared quantity is energy per x-layer of
+# coarse blocks over the body and the margin, at replicate level, compared by the
+# unequal-covariance Hotelling T^2 (maintainer decision 2026-12-15; the test's docstring
+# has the calibration). Replicates: 24 of 750 histories per arm (maintainer decision
+# 2026-12-08).
 
-N_SEEDS = 6
-N_HISTORIES = 1500
+N_SEEDS = 24
+N_HISTORIES = 750
 REBIN = 4
 
 
@@ -501,7 +502,7 @@ def _block_energy(result, grid: VoxelGrid) -> np.ndarray:
     )
 
 
-def _electron_replicates(run_one, grid: VoxelGrid, offset: int) -> np.ndarray:
+def _electron_replicates(run_one, grid: VoxelGrid, offset: int, base: int = SEED) -> np.ndarray:
     return np.array(
         [
             _block_energy(
@@ -509,7 +510,7 @@ def _electron_replicates(run_one, grid: VoxelGrid, offset: int) -> np.ndarray:
                     _air_electrons(),
                     n_histories=N_HISTORIES,
                     n_batches=1,
-                    seed=SEED + offset + k,
+                    seed=base + offset + k,
                     primary_kind="electron",
                 ),
                 grid,
@@ -519,30 +520,69 @@ def _electron_replicates(run_one, grid: VoxelGrid, offset: int) -> np.ndarray:
     )
 
 
-_REFERENCE_REPLICATES: dict[float, np.ndarray] = {}
+_REFERENCE_REPLICATES: dict[tuple[float, int], np.ndarray] = {}
 
 
-def _reference_replicates(field: MagneticField, grid: VoxelGrid, air: ExteriorAirMap) -> np.ndarray:
+def _reference_replicates(
+    field: MagneticField, grid: VoxelGrid, air: ExteriorAirMap, base: int = SEED
+) -> np.ndarray:
     """The reference arm, shared by the devices: the oracle does not depend on them."""
-    key = field.max_magnitude
+    key = (field.max_magnitude, base)
     if key not in _REFERENCE_REPLICATES:
-        _REFERENCE_REPLICATES[key] = _electron_replicates(_ref(grid, field, air).run, grid, 0)
+        _REFERENCE_REPLICATES[key] = _electron_replicates(_ref(grid, field, air).run, grid, 0, base)
     return _REFERENCE_REPLICATES[key]
+
+
+def x_layers(replicates: np.ndarray) -> np.ndarray:
+    """``(N_SEEDS, 6)``: each replicate's block energies summed over y and z."""
+    return replicates.sum(axis=(2, 3))
+
+
+def path_comparison_p(
+    device: str,
+    field: MagneticField,
+    base: int = SEED,
+    warp_air: ExteriorAirMap | None = None,
+) -> float:
+    """The Hotelling p-value of Warp against the reference over the x-layers.
+
+    ``warp_air`` replaces the Warp arm's map (the power instrument); the reference
+    always runs the true map.
+    """
+    grid = _grid()
+    air = ExteriorAirMap.from_grid(grid)
+    ref = _reference_replicates(field, grid, air, base)
+    engine = _warp(device, grid, field, air if warp_air is None else warp_air)
+    warp = _electron_replicates(engine.run, grid, 1000, base)
+    return assert_hotelling_consistent_batched(x_layers(ref), x_layers(warp))
 
 
 @pytest.mark.warp
 @pytest.mark.parametrize("field", [TRANSVERSE, LOW], ids=["1.5T", "0.35T"])
 def test_warp_matches_the_reference_through_the_path(device: str, field) -> None:
-    grid = _grid()
-    air = ExteriorAirMap.from_grid(grid)
-    ref = _reference_replicates(field, grid, air)
-    warp = _electron_replicates(_warp(device, grid, field, air).run, grid, 1000)
-    a, b = ref.mean(axis=0), warp.mean(axis=0)
-    sa = ref.std(axis=0, ddof=1) / np.sqrt(N_SEEDS)
-    sb = warp.std(axis=0, ddof=1) / np.sqrt(N_SEEDS)
-    mask = (0.5 * (a + b) > 0.01 * (0.5 * (a + b)).max()) & (sa > 0.0) & (sb > 0.0)
-    assert int(mask.sum()) >= 20, f"only {int(mask.sum())} blocks to compare"
-    assert_chi2_consistent_batched(a, sa, N_SEEDS, b, sb, N_SEEDS, mask=mask)
+    """Warp against the reference oracle on the exterior-air path, by x-layers.
+
+    Replicate design: ``N_SEEDS`` = 24 replicates of ``N_HISTORIES`` = 750 per arm
+    (maintainer decision 2026-12-08). Cost: about 62 s in the fast tier, almost all in
+    the reference arm (docs/decisions.md, "A Warp stream of period eight").
+
+    The statistic (maintainer decision 2026-12-15): each replicate's 4-voxel block
+    energies are summed into the six x-layers (along the field), and the two arms'
+    24 rows are compared by the unequal-covariance Hotelling T^2 at alpha 0.01. The
+    per-block batched chi-squared it replaces counted blocks that share histories as
+    independent: over 120 joint seeds it failed 7 of 120 at 1.5 T (5.8 %, binomial
+    p 2e-4 against 1 %) and 0 of 120 at 0.35 T (docs/decisions.md, "Fast-tier
+    statistics after the carried flight").
+
+    Calibration (2026-12-15, this code, Warp CUDA, 120 joint seeds ``SEED + 104729 k``,
+    k = 0 to 119, alpha 0.01): 0 of 120 false alarms at 1.5 T (95 % interval 0 to
+    3.0 %; KS p 0.43 for uniform p-values) and 2 of 120 at 0.35 T (0.2 to 5.9 %; KS
+    p 0.32), so no retry. At the shipped seed p = 0.89 and 0.58. Power against the
+    Warp arm run with the exterior map's safety inflated four times (the validation
+    tier's mutant), at the same seeds: 120 of 120 at each field. Against a 1.5-fold
+    inflation neither this nor the per-block statistic has power (2 to 3 %).
+    """
+    path_comparison_p(device, field)
 
 
 def test_inflated_map_is_a_data_mutant() -> None:

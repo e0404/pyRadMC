@@ -10,11 +10,12 @@ tested in the dij tier against DVH endpoints, not here and never via a norm.
 from __future__ import annotations
 
 import warnings
+import weakref
 
 import numpy as np
 import pytest
 
-from pyradmc import DIJ_TRUNCATION_RELATIVE, GY_PER_MEV_PER_G
+from pyradmc import GY_PER_MEV_PER_G
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.scoring.dij import BatchedBeamletScorer, DijAssembler, DijResult
 
@@ -23,6 +24,9 @@ def _grid() -> VoxelGrid:
     return VoxelGrid.uniform_water(shape=(2, 2, 2), spacing=(1.0, 1.0, 1.0))
 
 
+# The threshold this module was designed at (the photon default until 2026-12-10);
+# its counts and tail sizes assume it, so it is passed explicitly.
+THRESHOLD = 1.0e-3
 N_VOX = 8
 
 
@@ -134,7 +138,7 @@ class TestDijAssembler:
     def test_truncation_drops_below_relative_column_max(self) -> None:
         dose = np.zeros((1, N_VOX))
         dose[0, :4] = [10.0, 10.0e-3, 9.0e-3, 0.0]  # threshold at 1e-3 * 10 = 1e-2
-        dij = self._assemble(dose, np.zeros_like(dose), DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, np.zeros_like(dose), THRESHOLD)
         kept = dij.column_dense(0).ravel()
         assert kept[0] == pytest.approx(10.0)
         assert kept[1] == pytest.approx(10.0e-3)  # exactly at threshold: kept
@@ -146,7 +150,7 @@ class TestDijAssembler:
         dose[0, 0] = 100.0
         dose[1, 0] = 1.0
         dose[1, 1] = 5.0e-3  # above 1e-3 of *its own* column max, kept
-        dij = self._assemble(dose, np.zeros_like(dose), DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, np.zeros_like(dose), THRESHOLD)
         assert dij.column_dense(1).ravel()[1] == pytest.approx(5.0e-3)
 
     def test_zero_truncation_keeps_every_nonzero_entry(self) -> None:
@@ -160,7 +164,7 @@ class TestDijAssembler:
         sigma = np.zeros((1, N_VOX))
         dose[0, :3] = [1.0, 0.5, 1.0e-5]
         sigma[0, :3] = [0.1, 0.05, 0.9]
-        dij = self._assemble(dose, sigma, DIJ_TRUNCATION_RELATIVE)
+        dij = self._assemble(dose, sigma, THRESHOLD)
         np.testing.assert_allclose(dij.sigma_dense(0).ravel()[:2], [0.1, 0.05])
         assert dij.sigma_dense(0).ravel()[2] == 0.0
 
@@ -191,6 +195,44 @@ class TestDijAssembler:
         asm.add_block(0, np.zeros((1, N_VOX)), np.zeros((1, N_VOX)))
         with pytest.raises(RuntimeError):
             asm.finalize(energy_emitted=1.0, energy_deposited=0.0, energy_escaped=0.0)
+
+    def _sparse(self, blocks: list[tuple[np.ndarray, ...]]) -> DijAssembler:
+        asm = DijAssembler(
+            grid_shape=(2, 2, 2),
+            n_beamlets=len(blocks),
+            n_histories_per_beamlet=10,
+            n_batches=2,
+            truncation=0.0,
+        )
+        for j, (idx, dose, sigma) in enumerate(blocks):
+            asm.add_sparse_block(j, np.array([idx.size]), idx, dose, sigma)
+        return asm
+
+    def test_a_single_sparse_block_is_not_copied(self) -> None:
+        """A VHEE field's matrix is gigabytes: one block *is* the result."""
+        idx, dose, sigma = np.array([1, 3]), np.array([2.0, 1.0]), np.array([0.2, 0.1])
+        dij = self._sparse([(idx, dose, sigma)]).finalize(1.0, 0.0, 0.0)
+        assert np.shares_memory(dij.indices, idx)
+        assert np.shares_memory(dij.dose, dose)
+        assert np.shares_memory(dij.sigma, sigma)
+
+    def test_finalize_releases_the_blocks_it_joined(self) -> None:
+        """Joining must not hold the blocks and the joined matrix at once."""
+        blocks = [
+            (np.array([1, 3]), np.array([2.0, 1.0]), np.array([0.2, 0.1])),
+            (np.array([0]), np.array([4.0]), np.array([0.4])),
+        ]
+        refs = [weakref.ref(a) for block in blocks for a in block]
+        asm = self._sparse(blocks)
+        del blocks
+        first = asm.finalize(1.0, 0.0, 0.0)
+        assert all(ref() is None for ref in refs)
+        again = asm.finalize(1.0, 0.0, 0.0)  # still repeatable
+        for dij in (first, again):
+            np.testing.assert_array_equal(dij.indptr, [0, 2, 3])
+            np.testing.assert_array_equal(dij.indices, [1, 3, 0])
+            np.testing.assert_array_equal(dij.dose, [2.0, 1.0, 4.0])
+            np.testing.assert_array_equal(dij.sigma, [0.2, 0.1, 0.4])
 
     def test_csc_export_matches_dense_columns(self) -> None:
         rng = np.random.default_rng(3)
@@ -231,7 +273,7 @@ class TestDijConsumerHooks:
             n_beamlets=2,
             n_histories_per_beamlet=4,
             n_batches=2,
-            truncation=DIJ_TRUNCATION_RELATIVE,
+            truncation=THRESHOLD,
             indptr=np.array([0, 2, 3]),
             indices=np.array([0, 5, 7]),
             dose=np.array([1.0, 2.0, 3.0]),

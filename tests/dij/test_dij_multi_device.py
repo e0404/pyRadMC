@@ -18,11 +18,12 @@ Over identical devices the same property makes the whole Dij bit-identical
 per-column form is used).
 
 The energy books are integer quanta summed in device-list order, so merging shards
-contributes no error of its own: the ledger must close on a shard as tightly as it
-does on a whole run.
+contributes no error of its own: a shard's books are the exact sum of its groups'.
 """
 
 from __future__ import annotations
+
+import itertools
 
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ wp = pytest.importorskip("warp", reason="warp-lang optional dependency not insta
 pytestmark = pytest.mark.warp
 
 from pyradmc.backends.warp.engine import WarpEngine  # noqa: E402
+from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV  # noqa: E402
 from pyradmc.data.analytic import AnalyticCrossSections  # noqa: E402
 from pyradmc.geometry.grid import VoxelGrid  # noqa: E402
 from pyradmc.geometry.source import BeamletGridSource  # noqa: E402
@@ -144,22 +146,45 @@ def _ledger_residual(dij) -> float:
 
 
 @pytest.mark.gpu
-def test_sharding_does_not_degrade_the_energy_ledger() -> None:
-    """The ledger closes on a shard as tightly as on a whole run.
+def test_shard_energy_books_add_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The books of a sharded Dij are the sum of its groups' books, to the quantum.
 
-    The books are integer quanta summed in device-list order, so merging shards adds
-    no error of its own — the residual is the fixed-point/float32 floor the
-    single-device runs already carry, not something sharding introduced. Pinning the
-    shard against the *whole runs'* residual says exactly that, where an absolute
-    tolerance would only say "small enough".
+    The books are integer quanta, so merging shards may add no error at all. Every
+    assignment of the three groups to the two devices is run, set here instead of by
+    the timing-dependent queue. The assignments where a device owns one group give that
+    group's books; every other shard must be their integer sum, and the result must be
+    the sum of its shards. The ledger's own residual is no measure of this: it is the
+    signed fixed-point and float32 rounding of a few hundred histories, and how much of
+    it cancels depends on which device ran which group.
     """
     if not wp.is_cuda_available():
         pytest.skip("no CUDA device")
-    sharded = _run("cuda:0", devices=["cuda:0", "cpu"])
-    whole = [_run(d) for d in ("cuda:0", "cpu")]
-    floor = max(_ledger_residual(d) for d in whole)
-    assert _ledger_residual(sharded) <= max(floor, 1e-12) * 1.5
-    assert _ledger_residual(sharded) < 1e-4  # the warp Dij ledger budget
+    devices = ("cuda:0", "cpu")
+    n_groups = _source().n_beamlets // GROUP
+    owned: dict[str, tuple[int, ...]] = {}
+    books: dict[str, tuple[int, int, int]] = {}
+    real = WarpEngine._run_dij_shard
+
+    def assigned(self, device, next_group, *args, **kwargs):
+        todo = iter([(g * GROUP, GROUP) for g in owned[str(device)]])
+        shard = real(self, device, lambda size: next(todo, None), *args, **kwargs)
+        books[str(device)] = (shard.deposited_quanta, shard.escaped_quanta, shard.unscored_quanta)
+        return shard
+
+    monkeypatch.setattr(WarpEngine, "_run_dij_shard", assigned)
+    seen: dict[tuple[str, tuple[int, ...]], tuple[int, int, int]] = {}
+    for owners in itertools.product(devices, repeat=n_groups):
+        owned = {d: tuple(g for g in range(n_groups) if owners[g] == d) for d in devices}
+        books = {}
+        dij = _run("cuda:0", devices=list(devices))
+        for d in devices:
+            assert seen.setdefault((d, owned[d]), books[d]) == books[d]
+        total = [sum(column) * ENERGY_QUANTUM_MEV for column in zip(*books.values(), strict=True)]
+        assert [dij.energy_deposited, dij.energy_escaped, dij.energy_unscored] == total
+        assert _ledger_residual(dij) < 1e-4  # the warp Dij ledger budget
+    for (d, groups), got in seen.items():
+        parts = [seen[d, (g,)] for g in groups]
+        assert got == tuple(sum(p[k] for p in parts) for k in range(3)), f"{d} {groups}"
 
 
 def test_repeated_devices_collapse_to_one_shard() -> None:

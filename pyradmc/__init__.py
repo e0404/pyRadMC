@@ -1,4 +1,4 @@
-"""pyradmc: fast photon Monte Carlo for beamlet-resolved treatment planning.
+"""pyradmc: fast photon and electron Monte Carlo for beamlet-resolved treatment planning.
 
 See AGENTS.md for the development contract.
 
@@ -25,11 +25,54 @@ ECUT_MEV: float = 0.200
 PCUT_MEV: float = 0.050
 """Photon transport cutoff in MeV. Below this, energy is deposited locally."""
 
-DIJ_TRUNCATION_RELATIVE: float = 1.0e-3
-"""Dij column truncation, relative to that beamlet column's maximum.
+DIJ_TRUNCATION_RELATIVE: float = 1.0e-4
+"""Dij column truncation for photon beamlets, relative to the column's maximum.
 
 This biases the low-dose tail, which is where NTCP and LET-guided objectives operate.
-It is tested against DVH endpoints, never against a matrix norm.
+It is tested against DVH endpoints, never against a matrix norm. A source that starts
+electrons or positrons gets :data:`DIJ_TRUNCATION_RELATIVE_CHARGED`, currently the
+same value.
+
+Measured on TG-119 (6 MV, 5 mm bixels, 3 mm voxels, nine fields) at realistic
+statistics, 1e5 to 5e5 histories per beamlet: the hard cut at the former 1e-3 removed
+3 to 8 % of the target dose (plateau near 9 % above 1e6), and a plan optimized on it
+delivered 5 to 6 % more to the target than it showed. At 1e-4 the target and core
+move by at most 0.24 % of the prescription (0.5 % at the plateau), and by at most
+0.05 % in a lung plan. The low-dose bands still read low (1-10 % of Rx: 2 to 7 % at
+2e5 to 4e5), and the matrix holds about 9 times the entries of 1e-3 at 4e5
+(docs/decisions.md, "Photon Dij truncation on a clinical plan"; maintainer decision
+2026-12-10).
+"""
+
+DIJ_TRUNCATION_RELATIVE_CHARGED: float = 1.0e-4
+"""Dij column truncation for beamlets that start electrons or positrons.
+
+Measured on VHEE spots (50-250 MeV, 2.5 mm voxels, 400-spot plans): the hard cut at
+1e-3 under-doses the target by a fixed 1.1-2.1 % of the prescription at 100-250 MeV
+and drops 3-5 % of the integral dose; at 1e-4 the target moves by under 0.1 % and the
+integral by about 0.4 %, at 2.1-3.3 times the entries (docs/decisions.md, "Dij size
+and truncation at VHEE energies"; maintainer decision 2026-12-04). Equal to
+:data:`DIJ_TRUNCATION_RELATIVE` since 2026-12-10; kept separate so that the two
+modalities can again differ by a measured decision. Resolved per call by
+:func:`pyradmc.scoring.dij.resolve_truncation`.
+"""
+
+HIGH_ENERGY_PHYSICS_THRESHOLD_MEV: float = 30.0
+"""Maximum source energy above which a run counts as high-energy for ``"auto"``.
+
+Read by :func:`pyradmc.physics_options.resolve_physics`: a run whose source can emit
+above this resolves each ``"auto"`` process to its high-energy model, a run at or
+below it to its clinical model. Accuracy-defining in the sense of AGENTS.md 2.8: it
+decides which physics a run near it computes.
+
+**Provisional.** 30 MeV is the ceiling the default tabulated data is compiled to,
+i.e. the edge of what the clinical models are validated over; it has not been
+derived from a dosimetric comparison of the two model sets. Since 2026-12-23 every
+process's clinical and high-energy model is the same (``"bethe-heitler"``
+bremsstrahlung and pair sharing, the ``"bhabha-in-flight"`` positron), so today it
+selects no physics model. What still reads it is the matching-voxel rule's ``"auto"``
+(:func:`pyradmc.transport.electron.resolve_matching_voxel_tolerance`), and a future
+model whose two sides differ would.
 """
 
 # --- variance-reduction parameters -------------------------------------
@@ -37,13 +80,16 @@ It is tested against DVH endpoints, never against a matrix norm.
 # transport loops). Unbiased by construction — these change realizations and
 # efficiency, never expectations; unbiasedness is test-pinned against a
 # roulette-free run. They are still fixed project-wide values, not per-run options
-# (AGENTS.md 2.10): one configuration is what the validation tier certifies.
+# (AGENTS.md 2.10: the per-run physics choice is PhysicsOptions and nothing else).
 
 PHOTON_ROULETTE_MEV: float = 0.5
 """Photons below this energy play Russian roulette at their creation or scatter.
 
-Chosen just below the 511 keV annihilation line so annihilation photons are exempt
-and positron energy accounting stays analog.
+Chosen just below the 511 keV annihilation line so the photons of an annihilation
+at rest are exempt. Under the ``"bhabha-in-flight"`` positron model the softer
+photon of an annihilation *in flight* can be as low as 256 keV; it plays the game
+like any other photon born below the threshold, with the same signed ledger entry,
+so the energy books stay exact.
 """
 
 PHOTON_ROULETTE_SURVIVAL: float = 0.5
@@ -154,6 +200,13 @@ if TYPE_CHECKING:
         MaterialData,
     )
     from pyradmc.data.tabulated.source import TabulatedCrossSections
+    from pyradmc.geometry.air_gap import AirGap
+    from pyradmc.geometry.electron_spot import (
+        EmittanceElectronSpotBeamletSource,
+        EmittanceElectronSpotSource,
+        GaussianElectronSpotBeamletSource,
+        GaussianElectronSpotSource,
+    )
     from pyradmc.geometry.exterior import ExteriorAirMap
     from pyradmc.geometry.field import MagneticField
     from pyradmc.geometry.fluence import RadialFluence
@@ -176,6 +229,7 @@ if TYPE_CHECKING:
         SpectralBeamSource,
     )
     from pyradmc.geometry.spectrum import ALI_ROGERS_BEAMS, Spectrum, ali_rogers_mv
+    from pyradmc.physics_options import PhysicsOptions
     from pyradmc.rng.host import HostRNG
     from pyradmc.scoring.cylinder import (
         CylindricalScoringGrid,
@@ -187,6 +241,11 @@ if TYPE_CHECKING:
     from pyradmc.scoring.grid import ScoringGrid
 
 _LAZY_EXPORTS: dict[str, str] = {
+    "AirGap": "pyradmc.geometry.air_gap",
+    "EmittanceElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
+    "EmittanceElectronSpotSource": "pyradmc.geometry.electron_spot",
+    "GaussianElectronSpotBeamletSource": "pyradmc.geometry.electron_spot",
+    "GaussianElectronSpotSource": "pyradmc.geometry.electron_spot",
     "ADIPOSE": "pyradmc.data.materials",
     "AIR": "pyradmc.data.materials",
     "ALI_ROGERS_BEAMS": "pyradmc.geometry.spectrum",
@@ -212,6 +271,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "PencilBeamSource": "pyradmc.geometry.source",
     "PhaseSpaceSource": "pyradmc.geometry.phasespace",
     "PhotonProcess": "pyradmc.data.interface",
+    "PhysicsOptions": "pyradmc.physics_options",
     "Primary": "pyradmc.geometry.source",
     "PrimaryFluenceBeamSource": "pyradmc.geometry.source",
     "PrimaryFluenceBeamletSource": "pyradmc.geometry.source",
@@ -271,9 +331,11 @@ __all__ = [
     "ALI_ROGERS_BEAMS",
     "CORTICAL_BONE",
     "DIJ_TRUNCATION_RELATIVE",
+    "DIJ_TRUNCATION_RELATIVE_CHARGED",
     "ECUT_MEV",
     "ELECTRON_MASS_MEV",
     "GY_PER_MEV_PER_G",
+    "HIGH_ENERGY_PHYSICS_THRESHOLD_MEV",
     "LUNG",
     "MATERIALS",
     "MEV_C_PER_TESLA_CM",
@@ -285,6 +347,7 @@ __all__ = [
     "RAYLEIGH_MOMENTUM_TRANSFER_PER_MEV",
     "TUNGSTEN",
     "WATER",
+    "AirGap",
     "AnalyticCrossSections",
     "BeamletGridSource",
     "BeamletSource",
@@ -293,7 +356,11 @@ __all__ = [
     "CrossSectionSource",
     "CylindricalScoringGrid",
     "DijResult",
+    "EmittanceElectronSpotBeamletSource",
+    "EmittanceElectronSpotSource",
     "ExteriorAirMap",
+    "GaussianElectronSpotBeamletSource",
+    "GaussianElectronSpotSource",
     "GaussianSpotBeamSource",
     "GaussianSpotBeamletSource",
     "HostRNG",
@@ -304,6 +371,7 @@ __all__ = [
     "PencilBeamSource",
     "PhaseSpaceSource",
     "PhotonProcess",
+    "PhysicsOptions",
     "Primary",
     "PrimaryFluenceBeamSource",
     "PrimaryFluenceBeamletSource",

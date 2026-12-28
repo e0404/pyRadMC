@@ -94,11 +94,11 @@ def test_compiled_electron_stopping_matches_analytic(water: TabulatedData) -> No
 def test_compiled_scattering_tracks_the_transport_moment(water: TabulatedData) -> None:
     """Scattering power (EEDL) sits within a factor of two of the analytic transport moment.
 
-    EEDL supplies the tabulated source's nuclear moment and neglects an unresolved
-    forward tail (``element_scattering_power``), reaching ~11 % at 20 MeV. Both
-    sources add the same below-ECUT electron moment and exclude hard Moller events.
-    Measured 2026-09-04, tabulated / analytic: 1.10 at 1 MeV, 1.12 at 6 MeV, 0.87 at
-    20 MeV.
+    EEDL supplies the tabulated source's nuclear moment, with the forward tail beyond
+    its large-angle cutoff added from its small-angle cross section
+    (``element_scattering_power``). Both sources add the same below-ECUT electron
+    moment and exclude hard Moller events. Measured 2026-12-15, tabulated / analytic:
+    1.10 at 1 MeV, 1.14 at 6 MeV, 0.96 at 20 MeV (0.87 at 20 MeV before the tail).
     """
     xs = TabulatedCrossSections(water)
     analytic = AnalyticCrossSections()
@@ -202,3 +202,38 @@ def test_tabulated_dose_agrees_across_backends(water: TabulatedData) -> None:
         warp.n_batches,
         mask=mask,
     )
+
+
+@pytest.mark.validation
+def test_a_wider_compile_keeps_every_value_below_the_reference_top(water: TabulatedData) -> None:
+    """Compiling for 60 MeV leaves the 30 MeV table's nodes and values bit for bit.
+
+    The append-only grid (``compiled_grids``) is what makes a VHEE-range table safe
+    for photon work: every quantity on the shared nodes is identical, and so is a
+    lookup at photon energies, bit for bit: the lookup's spacing is taken over the
+    30 MeV reference span the recipe names, not over the whole grid (whose last
+    bits differ between the two tables).
+    """
+    epdl_text, eedl_text = _texts()
+    wide = compile_water(epdl_text, eedl_text, e_max=60.0)
+    n_p, n_e = water.photon_energies.size, water.electron_energies.size
+    np.testing.assert_array_equal(wide.photon_energies[:n_p], water.photon_energies)
+    np.testing.assert_array_equal(wide.electron_energies[:n_e], water.electron_energies)
+    for process, values in water.mu_over_rho.items():
+        np.testing.assert_array_equal(wide.mu_over_rho[process][:, :n_p], values)
+    for name in ("restricted_stopping", "radiative_stopping", "moller", "scattering_power"):
+        np.testing.assert_array_equal(getattr(wide, name)[:, :n_e], getattr(water, name))
+    np.testing.assert_array_equal(wide.csda_range[:, :n_e], water.csda_range)
+    assert water.coherent_x is not None and water.coherent_cumulative is not None
+    assert wide.coherent_x is not None and wide.coherent_cumulative is not None
+    n_x = water.coherent_x.size
+    np.testing.assert_array_equal(wide.coherent_x[:n_x], water.coherent_x)
+    np.testing.assert_array_equal(wide.coherent_cumulative[:, :n_x], water.coherent_cumulative)
+
+    narrow_xs, wide_xs = TabulatedCrossSections(water), TabulatedCrossSections(wide)
+    assert wide_xs.energy_max >= 60.0
+    for energy in np.geomspace(0.06, 29.0, 41):
+        for process in water.mu_over_rho:
+            assert wide_xs.mu_over_rho(float(energy), WATER, process) == narrow_xs.mu_over_rho(
+                float(energy), WATER, process
+            )

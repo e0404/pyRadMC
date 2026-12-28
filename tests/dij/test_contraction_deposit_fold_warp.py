@@ -31,6 +31,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from pyradmc import ECUT_MEV
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import BeamletGridSource
 from pyradmc.scoring.grid import ScoringGrid
@@ -744,6 +745,7 @@ def _plan(engine, contraction, devices, n_beamlets: int, n_per: int = 8) -> int:
         n_voxels=ScoringGrid.for_grid(engine.grid).n_voxels,
         reduction=warp_engine._reduction_for(contraction, truncation=0.0, device_blocks=False),
         max_energy=_source().max_energy,
+        sizing=engine._queue_sizing(_source().max_energy, ECUT_MEV),
     )
 
 
@@ -796,14 +798,14 @@ def _record_pulls(monkeypatch, barrier=None) -> list[tuple[str, int]]:
     def spy(self, device, next_group, **kwargs):
         first = [barrier is not None]
 
-        def pull():
-            group_start = next_group()
-            if group_start is not None:
-                pulls.append((device, group_start))
+        def pull(size: int):
+            pulled = next_group(size)
+            if pulled is not None:
+                pulls.append((device, pulled[0]))
             if first[0]:
                 first[0] = False
                 barrier.wait()
-            return group_start
+            return pulled
 
         return original(self, device, pull, **kwargs)
 
@@ -1024,11 +1026,13 @@ def _heavy(monkeypatch) -> tuple[list[int | None], dict[str, int]]:
 
 
 def _fold_logs(caplog) -> list[str]:
-    return [
+    """What the engine logged beyond the two lines every run writes about its options."""
+    messages = [
         r.getMessage()
         for r in caplog.records
         if r.name == warp_engine.__name__ and r.levelno >= logging.INFO
     ]
+    return [m for m in messages if not m.startswith(("physics models:", "matching-voxel"))]
 
 
 def test_a_settled_rescale_carries_to_the_next_call(monkeypatch, caplog) -> None:

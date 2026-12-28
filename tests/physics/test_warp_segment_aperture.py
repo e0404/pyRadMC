@@ -36,6 +36,8 @@ from tests.unit.test_segmented_aperture_sampling import _arc, _source
 
 wp = pytest.importorskip("warp", reason="warp-lang optional dependency not installed")
 
+from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform  # noqa: E402
+
 pytestmark = pytest.mark.warp
 
 DEVICES = [
@@ -61,12 +63,20 @@ def _sources():
 
 
 @wp.kernel
-def _replay(seed: int, keys: wp.array(dtype=int), out: wp.array2d(dtype=float)):
+def _replay(
+    seed: int,
+    keys: wp.array(dtype=int),
+    slots: wp.array(dtype=wp.uint32),
+    out: wp.array2d(dtype=float),
+):
     """The first six uniforms of the stream of history key ``keys[tid]``."""
     tid = wp.tid()
-    state = wp.rand_init(seed, keys[tid])
+    slots[tid] = init_slot(seed, keys[tid])
+    state = WarpRNGState()
+    state.slots = slots
+    state.idx = tid
     for k in range(6):
-        out[tid, k] = wp.randf(state)
+        out[tid, k] = uniform(state)
 
 
 class _Replay:
@@ -80,7 +90,8 @@ class _Replay:
 def _uniforms(device: str, keys: np.ndarray) -> np.ndarray:
     out = wp.zeros((keys.size, 6), dtype=float, device=device)
     key_array = wp.array(keys.astype(np.int32), dtype=int, device=device)
-    wp.launch(_replay, dim=keys.size, inputs=[SEED, key_array, out], device=device)
+    slots = wp.zeros(keys.size, dtype=wp.uint32, device=device)
+    wp.launch(_replay, dim=keys.size, inputs=[SEED, key_array, slots, out], device=device)
     return out.numpy().astype(np.float64)
 
 

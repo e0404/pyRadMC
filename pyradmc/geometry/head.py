@@ -79,7 +79,7 @@ from pyradmc.geometry.phasespace import (
     IAEA_PHOTON,
     InMemoryPhaseSpaceSource,
 )
-from pyradmc.geometry.source import Source
+from pyradmc.geometry.source import Source, resolve_unset_kinds
 
 __all__ = ["AirColumn", "presolve_head"]
 
@@ -236,7 +236,8 @@ def _compton_cos_thetas(energies: _F64, ratios: _F64) -> _F64:
     """Vectorized Compton relation; see :func:`pyradmc.physics.compton.compton_cos_theta`."""
     alpha = np.asarray(energies, dtype=np.float64) / ELECTRON_MASS_MEV
     cos_theta = 1.0 + 1.0 / alpha - 1.0 / (alpha * np.asarray(ratios, dtype=np.float64))
-    return np.minimum(1.0, np.maximum(-1.0, cos_theta))
+    clipped: _F64 = np.minimum(1.0, np.maximum(-1.0, cos_theta))
+    return clipped
 
 
 def _compton_electron_cos_thetas(energies: _F64, ratios: _F64) -> _F64:
@@ -250,7 +251,8 @@ def _compton_electron_cos_thetas(energies: _F64, ratios: _F64) -> _F64:
     p_electron = np.sqrt(recoil * (recoil + 2.0 * ELECTRON_MASS_MEV))
     cos_gamma = _compton_cos_thetas(energies, ratios)
     cos_electron = (energies - ratios * energies * cos_gamma) / p_electron
-    return np.minimum(1.0, np.maximum(-1.0, cos_electron))
+    clipped: _F64 = np.minimum(1.0, np.maximum(-1.0, cos_electron))
+    return clipped
 
 
 def _rotate_directions(directions: _F64, cos_theta: _F64, phi: _F64) -> _F64:
@@ -423,7 +425,8 @@ def presolve_head(
     resolved, frame = resolve_presolve(stack, frame, air, exit_z, mode)
 
     columns = source.sample_batch(seed, 0, n_histories)
-    if not np.all(columns["particle_type"] == IAEA_PHOTON):
+    # The pre-solve has no primary_kind: an unset kind (code 0) is a photon here.
+    if not np.all(resolve_unset_kinds(columns["particle_type"], "photon") == IAEA_PHOTON):
         raise ValueError("the pre-solve transports photon sources only")
     energy = columns["energy"].astype(np.float64)
     points = np.stack([columns["x"], columns["y"], columns["z"]], axis=1).astype(np.float64)

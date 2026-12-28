@@ -31,7 +31,7 @@ from pyradmc.backends.warp.physics import warp_physics
 from pyradmc.geometry.collimation import BeamLimitingStack, CompiledStack
 from pyradmc.geometry.head import AirColumn, _MuTables, mu_tables, resolve_presolve
 from pyradmc.geometry.phasespace import IAEA_ELECTRON, IAEA_PHOTON, InMemoryPhaseSpaceSource
-from pyradmc.geometry.source import Source
+from pyradmc.geometry.source import Source, resolve_unset_kinds
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, uniform
 
 __all__ = [
@@ -665,7 +665,8 @@ def presolve_head_device(
     resolved, _frame = resolve_presolve(stack, None, air, exit_z, mode)
 
     columns = source.sample_batch(seed, 0, n_histories)
-    if not np.all(columns["particle_type"] == IAEA_PHOTON):
+    # The pre-solve has no primary_kind: an unset kind (code 0) is a photon here.
+    if not np.all(resolve_unset_kinds(columns["particle_type"], "photon") == IAEA_PHOTON):
         raise ValueError("the pre-solve transports photon sources only")
 
     pairs: tuple[tuple[int, float], ...] = tuple(
@@ -786,6 +787,15 @@ class DevicePhaseSpace:
     def max_energy(self) -> float:
         """Highest energy in the stored population (MeV), for the table upload."""
         return self._max_energy
+
+    @property
+    def particle_kinds(self) -> frozenset[str]:
+        """The kinds the pre-solve can leave in the buffer: photons and electrons.
+
+        Every kind the kernel emits, not a scan of the buffer — a read-back is
+        what this handle exists to avoid. Mirrors ``Source.particle_kinds``.
+        """
+        return frozenset({"photon", "electron"})
 
     def __len__(self) -> int:
         """Return the number of stored exit-plane particles."""

@@ -525,7 +525,7 @@ class ShardSpy:
                 self.passes.append([])
             return compute(*args, **kwargs)
 
-        def shard_spy(device: str, next_group: Callable[[], int | None], **kwargs: Any) -> Any:
+        def shard_spy(device: str, next_group: Callable[..., Any], **kwargs: Any) -> Any:
             record: dict[str, Any] = {
                 "device": device,
                 "group_size": kwargs.get("beamlet_group_size"),
@@ -533,10 +533,11 @@ class ShardSpy:
                 "pulls": [],
             }
 
-            def pull() -> int | None:
-                group = next_group()
-                record["pulls"].append((time.perf_counter() - self.t0, group))
-                return group
+            def pull(size: int) -> tuple[int, int] | None:
+                pulled = next_group(size)
+                start = None if pulled is None else pulled[0]
+                record["pulls"].append((time.perf_counter() - self.t0, start))
+                return pulled
 
             try:
                 return run_shard(device, pull, **kwargs)

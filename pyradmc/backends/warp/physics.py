@@ -14,6 +14,11 @@ two import-time substitutions, then wraps each public function with ``wp.func``:
     genuine ``math`` functions to its intrinsics) except ``log1p``, which Warp lacks
     and which becomes ``wp.log(1.0 + x)``. In float32 the precision distinction is
     void; the float64 reference keeps the true ``log1p``.
+``pyradmc.data.handles``
+    Replaced by a shim whose array aliases are Warp array types and whose scalar
+    alias ``Float64`` is ``wp.float64`` (``float`` on the host), so the few
+    functions that work on float64 data — the Dij-entry roulette — compile in
+    float64 while everything annotated plain ``float`` compiles in float32.
 
 Warp rejects ``exec``-generated sources, so substitution happens at import machinery
 level: the physics files on disk are what compiles, and the reference backend and the
@@ -53,9 +58,14 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
     "pyradmc.physics.msc": None,
     "pyradmc.physics.gs": None,
     "pyradmc.physics.brems": None,
+    "pyradmc.physics.brems_bh": None,
+    "pyradmc.physics.pair": None,
+    "pyradmc.physics.bhabha": None,
+    "pyradmc.physics.annihilation": None,
     "pyradmc.physics.rayleigh": None,
     "pyradmc.physics.roulette": None,
     "pyradmc.physics.lorentz": None,
+    "pyradmc.physics.air": None,  # after physics.direction, whose frame it calls
     "pyradmc.data.tables": ("lookup_loglinear_1d", "lookup_loglinear_2d"),
     "pyradmc.geometry.grid": (
         "point_inside",
@@ -64,14 +74,25 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "distance_to_voxel_boundary",
         "voxel_face_axis",
         "nudge_across_face",
+        "voxels_match",
+        "chord_voxel_step",
+        "chord_face_cut",
     ),
     "pyradmc.geometry.field": ("_lower_cell", "_lerp", "field_at"),
+    "pyradmc.geometry.air_gap": (  # after geometry.grid, whose slab clipping it calls
+        "air_path_length",
+        "box_exit_distance",
+        "box_exit_axis",
+        "slab_entry_axis",
+        "air_region_distance",
+        "air_region_face_axis",
+    ),
     "pyradmc.geometry.cylinder": (
         "cylinder_contains",
         "cylinder_radius_squared",
         "edge_bin_index",
     ),
-    "pyradmc.transport.electron": ("substep_pieces",),
+    "pyradmc.transport.electron": ("substep_pieces", "substep_piece_bounds"),
     "pyradmc.geometry.fan": None,
     "pyradmc.geometry.collimation": (
         "_clip_len",
@@ -133,12 +154,15 @@ def _make_rng_shim() -> types.ModuleType:
 
 
 def _make_handles_shim() -> types.ModuleType:
-    """Build a stand-in for ``pyradmc.data.handles`` with Warp array types."""
+    """Build a stand-in for ``pyradmc.data.handles`` with Warp array and scalar types."""
     shim = types.ModuleType("pyradmc.data.handles")
+    shim.Float64 = wp.float64
     shim.Table1D = wp.array(dtype=float)
     shim.Table2D = wp.array2d(dtype=float)
     shim.Table3D = wp.array3d(dtype=float)
     shim.Vector3Field = wp.array3d(dtype=wp.vec3)
+    shim.DensityMap = wp.array3d(dtype=float)
+    shim.MaterialMap = wp.array3d(dtype=wp.uint8)
     return shim
 
 

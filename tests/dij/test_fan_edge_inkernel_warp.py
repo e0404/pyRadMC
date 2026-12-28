@@ -129,16 +129,23 @@ def test_the_in_kernel_route_is_taken(monkeypatch) -> None:
 
 
 def test_in_kernel_agrees_with_the_host_route() -> None:
+    """The two routes' values agree statistically, over the three edges.
+
+    Seed: the second of the scan ``SEED + 104729 k`` (host route at ``+ 1``). Measured
+    2026-12-28 over ``k = 0..79``: one false alarm at alpha = 0.01, at ``k = 0``, and
+    pooled differences of -0.06, -0.34 and -0.20 % (standard error 0.22 to 0.27 %).
+    """
     engine = _warp()
+    seed = SEED + 104729
     device = engine.run_beamlet_contraction(
         EdgeGradientBeamletSource(_edges()),
         _weights(),
         n_histories_per_beamlet=16_000,
-        seed=SEED,
+        seed=seed,
         **KWARGS,
     )
     host = engine.run_beamlet_contraction(
-        _HostRouted(_edges()), _weights(), n_histories_per_beamlet=16_000, seed=SEED + 1, **KWARGS
+        _HostRouted(_edges()), _weights(), n_histories_per_beamlet=16_000, seed=seed + 1, **KWARGS
     )
     assert_chi2_consistent_batched(device.values, device.sigma, 8, host.values, host.sigma, 8)
     assert np.all(np.abs(device.values) > 3.0 * device.sigma)  # each edge resolved

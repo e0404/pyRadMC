@@ -18,6 +18,18 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.backends.warp.engine.WarpEngine
 
+## Physics models
+
+::: pyradmc.physics_options.PhysicsOptions
+
+::: pyradmc.physics_options.ResolvedPhysics
+
+::: pyradmc.physics_options.resolve_physics
+
+::: pyradmc.physics_options.PHYSICS_MODELS
+
+::: pyradmc.physics_options.run_energy_ceiling
+
 ## Results
 
 ::: pyradmc.backends.results.TransportResult
@@ -25,6 +37,8 @@ installed; touching it then raises an error naming the extra to install.
 ::: pyradmc.backends.results.RunProvenance
 
 ::: pyradmc.scoring.dij.DijResult
+
+::: pyradmc.scoring.dij.RegionTally
 
 ::: pyradmc.backends.warp.dij.DeviceDijResult
 
@@ -35,6 +49,8 @@ installed; touching it then raises an error naming the extra to install.
 ::: pyradmc.geometry.grid.VoxelGrid
 
 ::: pyradmc.geometry.field.MagneticField
+
+::: pyradmc.geometry.air_gap.AirGap
 
 ::: pyradmc.geometry.exterior.ExteriorAirMap
 
@@ -60,6 +76,10 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.data.tabulated.source.TabulatedCrossSections
 
+::: pyradmc.data.tabulated.recipe.TableRecipe
+
+::: pyradmc.data.tabulated.extension.TableExtensionError
+
 ::: pyradmc.data.materials.MaterialData
 
 ## Sources
@@ -79,6 +99,14 @@ installed; touching it then raises an error naming the extra to install.
 ::: pyradmc.geometry.source.GaussianSpotBeamSource
 
 ::: pyradmc.geometry.source.GaussianSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.EmittanceElectronSpotSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotBeamletSource
+
+::: pyradmc.geometry.electron_spot.GaussianElectronSpotSource
 
 ::: pyradmc.geometry.source.PrimaryFluenceBeamSource
 
@@ -121,6 +149,8 @@ not tuning knobs: changing one requires a test demonstrating the dosimetric effe
         - ECUT_MEV
         - PCUT_MEV
         - DIJ_TRUNCATION_RELATIVE
+        - DIJ_TRUNCATION_RELATIVE_CHARGED
+        - HIGH_ENERGY_PHYSICS_THRESHOLD_MEV
         - PHOTON_ROULETTE_MEV
         - PHOTON_ROULETTE_SURVIVAL
         - PHOTON_ROULETTE_WEIGHT_CAP
