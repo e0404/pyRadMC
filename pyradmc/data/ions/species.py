@@ -8,6 +8,7 @@ __all__ = [
     "ALPHA",
     "CARBON12",
     "DEUTERON",
+    "NEUTRON",
     "PROTON",
     "PROTON_MASS_MEV",
     "IonSpecies",
@@ -19,7 +20,7 @@ PROTON_MASS_MEV: float = 938.272_088
 
 @dataclass(frozen=True)
 class IonSpecies:
-    """One transported ion: charge number, mass number and nuclear rest energy.
+    """One transported particle: charge number, mass number and nuclear rest energy.
 
     Every velocity-dependent quantity of the ion tables is keyed on the **equivalent
     proton energy** ``eps = T / mass_ratio``: the kinetic energy of a proton at the
@@ -38,6 +39,8 @@ class IonSpecies:
         return self.mass_mev / PROTON_MASS_MEV
 
 
+NEUTRON = IonSpecies("neutron", 0, 1, 939.565_420)
+"""Not an ion: it has cross-sections and emission spectra, but no stopping power."""
 PROTON = IonSpecies("proton", 1, 1, PROTON_MASS_MEV)
 DEUTERON = IonSpecies("deuteron", 1, 2, 1875.612_943)
 ALPHA = IonSpecies("alpha", 2, 4, 3727.379_407)

@@ -12,10 +12,12 @@ and linear-quadratic parameters in one pass.
 
 - **Range** is within 0.3 mm of TOPAS (Geant4 11.4.2) from 100 to 200 MeV, in water and
   behind bone and lung slabs. Nothing was fitted to a depth dose.
-- **Integral depth dose** up to 1 cm before the peak differs by 0.3 to 0.7 % rms, about
+- **Integral depth dose** up to 1 cm before the peak differs by 0.3 to 0.6 % rms, about
   2 % at most; within the last centimetre by up to 2.9 %. The peak is up to 2 % high.
 - **Speed** on an RTX A6000: 4 million protons per second at 150 MeV on 2 mm voxels; an influence
   matrix of 1156 spots with 20,000 protons each takes 11 s, LET and alpha/beta included.
+- **Halo**, neutron dose included: the radius holding 98 % of the dose is within 7 % of TOPAS
+  in six depth windows, mostly within 5 %; in single centimetres it is up to 9 % off.
 - **What limits accuracy is nuclear and scattering data, not the transport.** The gaps
   below are mostly work on data and validation.
 
@@ -52,7 +54,10 @@ dij = engine.run_dij(spots, 20_000, seed=1)                     # sparse matrice
 plan = dij.plan(weights)                                        # dose, let_d, alpha, ...
 ```
 
-`examples/proton_dij_demo.py` runs forward spots, a two-field plan, and its LET and RBE.
+`examples/proton_dij_demo.py` runs forward spots, a two-field plan, and its LET and RBE, on a
+synthetic phantom:
+
+![Three single spots, an optimized two-field plan, its dose-averaged LET and its dose-volume histograms](assets/proton_dij_demo.png)
 
 ## Physics
 
@@ -63,23 +68,24 @@ plan = dij.plan(weights)                                        # dose, let_d, a
 | Coulomb scattering | small angles condensed, large angles as discrete screened Rutherford events | analytic |
 | Elastic on hydrogen | isotropic in the centre of mass; both protons are followed | cross-section table |
 | Elastic on nuclei | two exponentials in momentum transfer, diffraction peak and wide angles; the recoil stays | cross-section table; shape fitted to Geant4 for C, N, O, P and Ca |
-| Inelastic | Tripathi's formula scaled to evaluated values; inclusive emission of protons, deuterons and alphas | closed form fitted to Geant4's binary cascade for C, N, O, P and Ca, or histograms |
+| Inelastic | Tripathi's formula scaled to evaluated values; inclusive emission of protons, deuterons, alphas and neutrons | closed form fitted to Geant4's binary cascade for C, N, O, P and Ca, or histograms |
+| Neutrons | free flights; elastic on hydrogen and nuclei, reactions | evaluated tables; same closed form or histograms |
 
 Two interfaces keep the data open. `IonDataSource` supplies stopping, scattering and
 cross-sections per species and material. `InelasticModel` supplies emission as histograms
-per product, energy and target; `HistogramModel` reads them from tables.
+per projectile, product, energy and target; `HistogramModel` reads them from tables.
 
 The energy grid is in equivalent proton energy, so one grid serves every ion.
 
 ### Stated approximations
 
 - Knock-on electrons are deposited where they are made.
-- Neutrons and photons leave without a dose; their energy is booked. TOPAS deposits
-  0.2 to 1.2 MeV more per proton in a 20 cm wide phantom.
+- Photons from reactions leave without a dose; their energy is booked. Neutrons are followed
+  down to 0.5 MeV; see [Neutron dose](#neutron-dose) for their approximations.
 - The elastic shape does not depend on energy: fitted at 70 to 250 MeV, rough below 50.
 - Emission is inclusive: every mean is right, but one event conserves energy only on average.
-- The emission constants hold for incident protons only, and are rough below 50 MeV. Beyond
-  calcium the proton yields are held.
+- The emission constants hold for incident protons and neutrons only, and are rough below
+  50 MeV. Beyond calcium the yields are held.
 - Outside the grid is vacuum. There is no air gap, range shifter or magnetic field.
 - One tissue type per run for alpha and beta.
 - LET is that of unit-density water. For protons, LETd covers primary and secondary protons.
@@ -100,6 +106,14 @@ beam, 1 mm bins, 1 to 2 x 10^5 TOPAS histories and 2 x 10^6 of ours.
 | 150 MeV, 3 cm bone at 3 cm | 138.18 mm | 138.44 mm | 1.006 | 4.13 / 4.02 mm |
 | 150 MeV, 6 cm lung at 3 cm | 202.83 mm | 203.03 mm | 0.999 | 4.78 / 4.68 mm |
 
+Depth dose, its difference and LETd for the five cases (slabs shaded):
+
+![Depth dose, dose difference and LETd against TOPAS for five cases](assets/proton_topas_depth.png)
+
+Lateral spread at 150 MeV in water:
+
+![Lateral dose profiles at three depths, and the radii holding 50, 90 and 98 % of the dose, against TOPAS](assets/proton_topas_lateral.png)
+
 What the differences come from, tested one at a time at 150 MeV:
 
 - **Transport: converged.** R80 moves by 0.02 mm between steps of 2 % and 20 % of the energy.
@@ -110,11 +124,9 @@ What the differences come from, tested one at a time at 150 MeV:
   width at mid-range and above it near the end, so it does not say which is right.
 - **Peak height:** the excess appears only with nuclear reactions switched on.
 - **Emission spectra** decide the halo and part of the depth dose; see the next section.
-- **Halo:** the radius holding 98 % of the dose is 5 to 9 % short between 50 and 85 % of the
-  range (2 to 4 % at 100 MeV) and 5 to 13 % short near the entrance. At 150 MeV in water,
-  8 to 11 cm deep, it is 26.9 against 29.0 mm. Most of the rest is the neutron and gamma dose
-  this engine does not score: adding TOPAS's own leaves 2 to 3 % at every depth there. What
-  is left is the primary's own tail (15.2 against 15.9 mm). Elastic recoils agree.
+- **Halo:** without neutrons the radius holding 98 % of the dose is 2 to 12 % short, with them
+  0 to 7 %; see [Neutron dose](#neutron-dose). What is left at 150 MeV in water, 2 to 3 %, is
+  mostly the primary's own tail (15.2 against 15.9 mm, 8 to 11 cm deep). Elastic recoils agree.
 - **Wide-angle elastic scattering** is what gives the primary that tail. With a single
   exponential the primary's radius was 14.8 mm. The second term was fitted to scattering
   angles sampled from Geant4, not to these doses. A shape tuned to oxygen alone comes
@@ -138,7 +150,8 @@ What the differences come from, tested one at a time at 150 MeV:
 dose: 16 constants for C, N, O, P and Ca. Its first version had angles that ignored the beam
 energy, which made the halo 16 to 22 % too wide near the entrance, and no shelf of protons
 knocked out near full energy, which made it 6 to 13 % too narrow deeper in. The alternatives,
-run through the same five cases (difference in the radius holding 98 % of the dose):
+run through the same five cases without neutrons (difference in the radius holding 98 % of the
+dose):
 
 | Emission model | 5 to 15 % of the range | 50 to 85 % of the range | Depth dose, rms |
 |---|---|---|---|
@@ -148,8 +161,8 @@ run through the same five cases (difference in the radius holding 98 % of the do
 | ICRU 63, from MCsquare's files | -13 to -35 % | -2 to -8 % | 0.5 to 1.0 % |
 | ENDF/B-VIII.0, up to 150 MeV | -20 to -39 % | -2 to -12 % | 0.3 to 0.6 % |
 
-The refit does as well as the tables it was fitted to, so a better halo now needs neutral
-dose or better data, not a better formula. TOPAS uses the same cascade, which favours the
+The refit does as well as the tables it was fitted to, so a better halo needed the
+neutron dose, not a better formula. TOPAS uses the same cascade, which favours the
 Geant4-based rows: the spread to ICRU 63 and ENDF is a measure of how uncertain the halo is,
 and only measurements can say which is right. The two evaluations agree with each other and
 emit far more deuterons from oxygen than Geant4 (10 against 0.1 % of the energy at 150 MeV).
@@ -161,7 +174,61 @@ angle constant fitted to ICRU data
 simulated Geant4 events
 ([Li et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC10795429/)); the Mayo Clinic code
 runs a cascade on the GPU ([Wan Chan Tseung et al. 2015](https://arxiv.org/pdf/1409.8336)).
-ARCHER and the Mayo code neglect neutrons, as this engine does.
+ARCHER and the Mayo code neglect neutrons.
+
+### Neutron dose
+
+Neutrons and photons from reactions deposit 0.37 % of the energy at 150 MeV in water (0.46 and
+0.07 MeV per proton in TOPAS), but far from the axis, so they matter for the halo. Neutrons are
+followed by default; `IonWarpEngine(..., neutrons=False)` drops them and leaves every other
+deposit as it was. Photons are not followed: a seventh of the neutron dose.
+
+A neutron is one more queued species. It flies straight between collisions (Woodcock's method,
+so voxel faces cost nothing) and knocks a proton out of hydrogen, scatters on a nucleus, or
+reacts. Its charged products are transported by the code that was already there.
+
+- **Cross-sections:** evaluated data (G4NDL) from 0.5 to 14 MeV, averaged over resonances, and
+  Barashenkov's evaluation above, for H, C, N, O, P and Ca.
+- **Emission:** 17 more constants, fitted to the same Geant4 cascade. Fast neutrons from
+  neutrons follow the proton formula unchanged, by charge symmetry; only protons turning into
+  neutrons and the reverse, and the evaporation yields, needed new ones.
+- **Approximations:** neutron-proton scattering is isotropic in the centre of mass; elastic
+  scattering on nuclei takes the protons' momentum transfer; below 0.5 MeV a neutron
+  deposits its energy where it is; no radiative capture.
+
+Dose with a neutron among its ancestors, MeV per proton, against separate TOPAS runs:
+
+| Case | TOPAS | This engine | With Geant4's emission tables |
+|---|---|---|---|
+| 100 MeV, water | 0.140 | 0.151 (+8 %) | 0.137 (-2 %) |
+| 150 MeV, water | 0.466 | 0.495 (+6 %) | 0.457 (-2 %) |
+| 200 MeV, water | 0.991 | 1.075 (+8 %) | 1.012 (+2 %) |
+| 150 MeV, bone slab | 0.557 | 0.553 (-1 %) | 0.513 (-8 %) |
+| 150 MeV, lung slab | 0.403 | 0.437 (+8 %) | 0.404 (0 %) |
+
+The last column shows that the transport is right and the excess is the closed form's. In five
+rings out to 9.5 cm the closed form is between 6 % low and 17 % high. By depth it is
+about 20 % high at most, except in the first centimetres: up to 45 % there, on a small dose.
+
+![Neutron dose by depth against TOPAS, and the error of the 98 % radius with and without neutrons](assets/proton_topas_neutrons.png)
+
+What it does to the comparison above (difference in the radius holding 98 % of the dose, over
+six depth windows from 5 to 95 % of the range, and depth dose rms):
+
+| Case | 98 % radius, without | with | Depth dose, without | with |
+|---|---|---|---|---|
+| 100 MeV, water | -6.1 to -1.6 % | -3.0 to +1.5 % | 0.31 % | 0.32 % |
+| 150 MeV, water | -9.4 to -5.9 % | -3.3 to -1.9 % | 0.33 % | 0.43 % |
+| 200 MeV, water | -11.1 to -5.3 % | -6.7 to +1.6 % | 0.73 % | 0.50 % |
+| 150 MeV, bone slab | -12.1 to -3.8 % | -4.8 to -0.6 % | 0.44 % | 0.51 % |
+| 150 MeV, lung slab | -8.8 to -1.7 % | -3.3 to +1.7 % | 0.49 % | 0.57 % |
+
+The depth dose of the 150 MeV cases gets slightly worse: it was already a little high
+there, and the neutrons add to it.
+
+Cost: 2 to 3 % more time forward, 1.5 % for the 1156-spot matrix, which gets 6 % more entries.
+About one proton in ten makes a neutron at 150 MeV, and a neutron needs a handful of flights
+where a proton needs hundreds of steps.
 
 ### What carries over to heavier ions
 
@@ -173,14 +240,15 @@ The refit does not stand in the way of ions, but its constants are not a model f
 - **Reusable in form, with new constants:** evaporation from the target nucleus.
 - **New:** the projectile's own fragments, which keep its velocity and carry the dose tail
   behind the Bragg peak. They need a yield per fragment and a narrow momentum spread.
-- **Interface changes:** `InelasticModel.emission` must be told the projectile, the emission
-  tables need an index for it, and the angular form must allow narrower cones. It is capped at
-  a mean cosine of 0.995, about 6 degrees rms, too wide for heavy fragments.
+- **Interface:** `InelasticModel.emission` and the emission tables have known the projectile
+  since neutrons came in, so an ion is one more block of rows. The angular form must still
+  allow narrower cones: it is capped at a mean cosine of 0.995, about 6 degrees rms, too wide
+  for heavy fragments.
 
 ## Speed
 
 RTX A6000, water phantom of 20 x 20 x 40 cm, medians of three runs after a warm-up, all five
-tallies on:
+tallies on, neutrons off (they add 2 to 3 % forward, 1.5 % to the matrix):
 
 | Run | Time | Protons per second |
 |---|---|---|
@@ -221,29 +289,7 @@ In the order that seems most useful. Size is relative to this prototype.
 | Dij options of the main engine: stochastic truncation, masks, compact storage, region sums | small | already written for photons and electrons |
 | Validation tier against measurements and TOPAS on CT | large | the bulk of the work for a supported feature |
 | Magnetic field | small to medium | electron rotation can be reused |
-| Neutron dose | small to medium | tested outside the package, see below: accurate enough and about 2 % slower |
-| Heavy ions: total cross-sections and fragmentation | large | species, stopping, scattering, queue and biology already handle any ion; carbon runs today without reactions. Needs projectile fragments and the interface changes listed above |
-
-### Neutron dose, tested
-
-Neutrons and photons from reactions deposit 0.37 % of the energy at 150 MeV in water (0.46 and
-0.07 MeV per proton in TOPAS), but far from the axis, so they matter for the halo. A patched
-copy of the engine followed the neutrons as one more queued species: free flights between
-collisions, no condensed history. A collision knocks out a proton from hydrogen, which the
-existing code transports, scatters on oxygen, or reacts with it. Water only, with cross-sections
-and reaction products from Geant4, isotropic neutron-proton scattering, and neutrons below
-3 MeV deposited on the spot.
-
-- **Dose:** 0.466 against 0.460 MeV per proton, within 7 % in every depth window; between 1 and
-  9.5 cm from the axis within 6 %, inside 1 cm 15 % high.
-- **Halo:** at 150 MeV the 98 % radius goes from 6 to 10 % short to 2 to 4 % short; at 200 MeV
-  from 6 to 11 % to 0 to 7 %; at 100 MeV from 2 to 6 % to within 3 %.
-- **Cost:** 1 to 2.5 % more time forward, 1.5 % for the 1156-spot matrix, which gets 5 % more
-  entries. Few protons make a neutron (roughly one in ten at 150 MeV), and a neutron
-  needs a handful of flights where a proton needs hundreds of steps.
-
-Still needed: other elements than oxygen, closed forms or tables for the neutron data, the
-reference engine, and tests. Photons are not worth it: a seventh of the neutron dose.
+| Heavy ions: total cross-sections and fragmentation | large | species, stopping, scattering, queue and biology already handle any ion; carbon runs today without reactions. Needs projectile fragments |
 
 ## Decisions for the maintainer
 

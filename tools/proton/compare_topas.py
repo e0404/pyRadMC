@@ -91,7 +91,9 @@ def read_topas(folder: Path, case: str) -> Maps:
     )
 
 
-def simulate(case: str, histories: int, inelastic: InelasticModel | None = None) -> Maps:
+def simulate(
+    case: str, histories: int, inelastic: InelasticModel | None = None, neutrons: bool = True
+) -> Maps:
     """Run the Warp engine on one case, water with TOPAS's I = 78 eV."""
     energy, depth, slab = CASES[case]
     grid = VoxelGrid.uniform_water((50, 50, depth), (0.4, 0.4, 0.1), (-10.0, -10.0, 0.0))
@@ -107,7 +109,8 @@ def simulate(case: str, histories: int, inelastic: InelasticModel | None = None)
     data = AnalyticIonData(mean_excitation_ev={WATER: 78.0}, inelastic_model=inelastic)
     tables = build_ion_tables(data, 1.01 * energy, materials=materials)
     spot = IonSpotBeamletSource(energy, [[0.0, 0.0, -0.01]], 0.0, 0.0).field()
-    result = IonWarpEngine(grid, tables, scoring=cylinder).run(spot, histories, seed=7)
+    engine = IonWarpEngine(grid, tables, scoring=cylinder, neutrons=neutrons)
+    result = engine.run(spot, histories, seed=7)
     return Maps(result.dose * np.asarray(cylinder.voxel_mass), result.let_d)
 
 
@@ -198,6 +201,7 @@ def main() -> None:
     parser.add_argument("--histories", type=int, default=2_000_000)
     parser.add_argument("--emission", choices=READERS, help="default: the package's closed form")
     parser.add_argument("--tables", type=Path, help="folder of the emission tables")
+    parser.add_argument("--no-neutrons", action="store_true", help="drop the neutron dose")
     parser.add_argument("--plot", type=Path, help="folder for depth.png and lateral.png")
     args = parser.parse_args()
     if (args.emission is None) != (args.tables is None):
@@ -205,7 +209,10 @@ def main() -> None:
     model = READERS[args.emission](args.tables) if args.emission else None
     results = {}
     for case in args.case or CASES:
-        results[case] = (simulate(case, args.histories, model), read_topas(args.topas, case))
+        results[case] = (
+            simulate(case, args.histories, model, not args.no_neutrons),
+            read_topas(args.topas, case),
+        )
         report(case, *results[case])
     if args.plot:
         plot(results, args.plot)

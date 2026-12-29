@@ -48,7 +48,7 @@ from pyradmc.backends.warp.kernels import (
     finalize_run,
     truncation_chunk_layout,
 )
-from pyradmc.data.ions.species import PROTON
+from pyradmc.data.ions.species import NEUTRON, PROTON
 from pyradmc.data.ions.tables import IonTables
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonFieldSource, IonSpotBeamletSource
@@ -57,7 +57,7 @@ from pyradmc.rng.host import HostRNG
 from pyradmc.scoring.dij import DijAssembler, resolve_truncation
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.ion import ION_RANGE_CUT, ION_STEP_ENERGY_FRACTION
+from pyradmc.transport.ion import ION_RANGE_CUT, ION_STEP_ENERGY_FRACTION, neutron_majorant
 
 __all__ = ["IonWarpEngine"]
 
@@ -80,6 +80,9 @@ class IonWarpEngine:
         Dose grid, rectilinear or cylindrical; default the transport grid.
     device
         Warp device name.
+    neutrons
+        Follow the neutrons of nuclear reactions. Without them the dose loses its widest
+        halo, some 0.3 % of the total at 150 MeV; every other deposit stays the same.
     chunk_size
         Source ions in flight at a time. Scheduling only, never the result.
     """
@@ -90,6 +93,7 @@ class IonWarpEngine:
     device: str = "cuda:0"
     step_fraction: float = ION_STEP_ENERGY_FRACTION
     range_cut: float = ION_RANGE_CUT
+    neutrons: bool = True
     chunk_size: int = 1 << 20
     _cache: dict = field(default_factory=dict, repr=False)
 
@@ -105,7 +109,7 @@ class IonWarpEngine:
         self._voxel_mass = wp.array(self._mass.reshape(-1), dtype=wp.float64, device=dev)
         d = IonData()
         for name in ("values", "mass_ratio", "emit_yield", "emit_x", "emit_slope", "emit_local",
-                     "elastic_shape", "recoil_mass"):  # fmt: skip
+                     "elastic_shape", "recoil_mass", "neutron_sigma"):  # fmt: skip
             array = np.ascontiguousarray(getattr(tab, name), dtype=np.float32)
             setattr(d, name, wp.array(array, dtype=float, device=dev))
         d.emit_species = wp.array(tab.emit_species.astype(np.int32), dtype=int, device=dev)
@@ -115,6 +119,10 @@ class IonWarpEngine:
         d.emit_log_min, d.emit_inv_dlog = tab.emit_log_min, tab.emit_inv_dlog
         d.n_channels, d.n_emit_nodes = tab.n_channels, tab.emit_local.shape[1]
         d.n_quantiles = tab.emit_x.shape[2] - 1
+        majorant = neutron_majorant(self.grid, tab).astype(np.float32)
+        d.neutron_majorant = wp.array(majorant, dtype=float, device=dev)
+        d.neutron_log_min, d.neutron_inv_dlog = tab.neutron_log_min, tab.neutron_inv_dlog
+        d.n_neutron_nodes, d.proton = majorant.size, tab.proton
         d.step_fraction, d.range_cut = self.step_fraction, self.range_cut
         self._data = d
 
@@ -153,13 +161,15 @@ class IonWarpEngine:
                 raise RuntimeError(f"ion queue overflow: {n} descendants for {capacity} slots")
             active, idle = idle, active
 
-    def _species(self, source: Source | BeamletSource) -> int:
-        """Table index of the source's ion; refuses energies above the tables."""
+    def _set_species(self, source: Source | BeamletSource) -> None:
+        """Note what the source emits; refuse energies above the tables."""
         ion = getattr(source, "species", PROTON)
         if source.max_energy / ion.mass_ratio > self.tables.e_max * (1.0 + 1.0e-5):
             raise ValueError(f"source reaches {source.max_energy} MeV, above the ion tables")
-        self._data.own_species = self.tables.index(ion)
-        return self._data.own_species
+        self._ion, self._first = ion, self.tables.index(ion)
+        # A neutron deposits nothing itself: its LETd is that of the protons it sets free.
+        self._data.own_species = self.tables.proton if ion == NEUTRON else self._first
+        self._data.follow_neutrons = int(self.neutrons or ion == NEUTRON)
 
     def _spot_arrays(self, spots: IonSpotBeamletSource) -> list:
         """Device copies of a spot source's sampling arrays."""
@@ -173,7 +183,7 @@ class IonWarpEngine:
         spots: list | None, tally: wp.array, books: wp.array, emitted: wp.array,
     ) -> None:  # fmt: skip
         """Transport ``n`` histories, from number ``first``, of each beamlet of a group."""
-        species, dev = self._data.own_species, self.device
+        species, dev = self._first, self.device
         q = self._queue(0, max(4096, _QUEUE_FACTOR * self.chunk_size))
         cdf = getattr(source, "cdf", None)
         weights = np.ones((1, 1)) if cdf is None else cdf[None, :]
@@ -237,9 +247,8 @@ class IonWarpEngine:
 
     def _provenance(self, seed: int) -> IonProvenance:
         return IonProvenance(
-            __version__, "warp", self.device, seed,
-            self.tables.species[self._data.own_species].name,
-            self.step_fraction, self.range_cut, self.tables.provenance,
+            __version__, "warp", self.device, seed, self._ion.name, self.step_fraction,
+            self.range_cut, bool(self._data.follow_neutrons), self.tables.provenance,
         )  # fmt: skip
 
     # --- runs ------------------------------------------------------------------------
@@ -248,7 +257,7 @@ class IonWarpEngine:
         """Transport ``n_histories`` ions of an open source in ``n_batches`` equal batches."""
         if n_histories % n_batches:
             raise ValueError("n_histories must be a multiple of n_batches")
-        self._species(source)
+        self._set_species(source)
         spots = self._spot_arrays(source.beamlets) if isinstance(source, IonFieldSource) else None
         dev, size = self.device, n_histories // n_batches
         tally = self._tally(self._scoring.n_voxels)
@@ -281,7 +290,7 @@ class IonWarpEngine:
         if n_histories_per_beamlet % n_batches:
             raise ValueError("n_histories_per_beamlet must be a multiple of n_batches")
         truncation = resolve_truncation(truncation, {"electron"})
-        self._species(source)
+        self._set_species(source)
         spots = self._spot_arrays(source) if isinstance(source, IonSpotBeamletSource) else None
         dev, n_vox = self.device, self._scoring.n_voxels
         size, stride = n_histories_per_beamlet // n_batches, 0

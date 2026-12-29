@@ -18,7 +18,7 @@ import warp as wp
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, _scoring_index
 from pyradmc.backends.warp.physics import warp_physics
 from pyradmc.data.ions.species import PROTON_MASS_MEV
-from pyradmc.data.ions.tables import COLUMNS
+from pyradmc.data.ions.tables import COLUMNS, NEUTRON_CUT_MEV
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, spawn_stream, uniform
 
 __all__ = [
@@ -94,6 +94,13 @@ class IonData:
     n_quantiles: int
     elastic_shape: wp.array2d(dtype=float)
     recoil_mass: wp.array(dtype=float)
+    neutron_majorant: wp.array(dtype=float)
+    neutron_sigma: wp.array3d(dtype=float)
+    neutron_log_min: float
+    neutron_inv_dlog: float
+    n_neutron_nodes: int
+    proton: int
+    follow_neutrons: int
     own_species: int
     step_fraction: float
     range_cut: float
@@ -182,19 +189,139 @@ def _value(tab: IonData, row: int, i: int, w: float, column: int) -> float:
 
 
 @wp.func
-def _file_recoil(
+def _file_end(
     tab: IonData, tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64),
-    si: GridInfo, column: int, mat: int, x: float, y: float, z: float, energy: float,
+    si: GridInfo, column: int, sp: int, mat: int, x: float, y: float, z: float, energy: float,
+    is_own: int,
 ):  # fmt: skip
-    """Mirror of the reference loop's ``_file_recoil``."""
-    sp = tab.n_species - 1
+    """Mirror of the reference loop's ``_file_end``."""
     i, w = ion_grid_node(
         wp.max(energy / tab.mass_ratio[sp], 1.0e-6), tab.log_eps_min, tab.inv_dlog, tab.n_nodes
     )
     row = sp * tab.n_materials + mat
     _file(tally, books, si, column, x, y, z, energy,
           _value(tab, row, i, w, _LET_END), _value(tab, row, i, w, _ALPHA_END),
-          _value(tab, row, i, w, _SQRT_BETA_END), 0)  # fmt: skip
+          _value(tab, row, i, w, _SQRT_BETA_END), is_own)  # fmt: skip
+
+
+@wp.func
+def _file_recoil(
+    tab: IonData, tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64),
+    si: GridInfo, column: int, mat: int, x: float, y: float, z: float, energy: float,
+):  # fmt: skip
+    """Mirror of the reference loop's ``_file_recoil``."""
+    _file_end(tab, tally, books, si, column, tab.n_species - 1, mat, x, y, z, energy, 0)
+
+
+@wp.func
+def _react(
+    tab: IonData, tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64),
+    si: GridInfo, out: IonQueue, out_count: wp.array(dtype=int), rng: WarpRNGState,
+    projectile: int, mat: int, column: int, t: float, x: float, y: float, z: float,
+    ux: float, uy: float, uz: float,
+):  # fmt: skip
+    """Mirror of the reference loop's ``_react``."""
+    j, v = ion_grid_node(t, tab.emit_log_min, tab.emit_inv_dlog, tab.n_emit_nodes)
+    target = projectile * tab.n_materials + mat
+    local = t * (tab.emit_local[target, j] * (1.0 - v) + tab.emit_local[target, j + 1] * v)
+    _file_recoil(tab, tally, books, si, column, mat, x, y, z, local)
+    spent = float(local)
+    for channel in range(tab.n_channels):
+        kind = tab.emit_species[channel]
+        if kind == tab.n_species and tab.follow_neutrons == 0:
+            continue
+        r = target * tab.n_channels + channel
+        mean = tab.emit_yield[r, j] * (1.0 - v) + tab.emit_yield[r, j + 1] * v
+        for _product in range(sample_emission_count(mean, rng)):
+            share, bend = sample_emission(tab.emit_x, tab.emit_slope, r, j, v, tab.n_quantiles, rng)
+            ox, oy, oz = rotate_direction_one_minus_cos(ux, uy, uz, bend, _TWO_PI * uniform(rng))
+            _push(out, out_count, kind, column, share * t, x, y, z, ox, oy, oz,
+                  spawn_stream(rng))  # fmt: skip
+            spent += share * t
+    _book(books, BOOK_NEUTRAL, t - spent)
+
+
+@wp.func
+def _neutron_value(tab: IonData, mat: int, i: int, w: float, k: int) -> float:
+    return tab.neutron_sigma[mat, i, k] * (1.0 - w) + tab.neutron_sigma[mat, i + 1, k] * w
+
+
+@wp.func
+def _flights(
+    tab: IonData, tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64),
+    gi: GridInfo, si: GridInfo, density: wp.array3d(dtype=float),
+    material: wp.array3d(dtype=wp.uint8), out: IonQueue, out_count: wp.array(dtype=int),
+    rng: WarpRNGState, column: int, t0: float, x0: float, y0: float, z0: float,
+    ux0: float, uy0: float, uz0: float,
+):  # fmt: skip
+    """Mirror of the reference loop's ``_flights``; the neutron is inside the grid."""
+    t = float(t0)
+    x = float(x0)
+    y = float(y0)
+    z = float(z0)
+    ux = float(ux0)
+    uy = float(uy0)
+    uz = float(uz0)
+    for _flight in range(_MAX_STEPS):
+        if t < NEUTRON_CUT_MEV:
+            ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+            iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+            iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+            is_own = 0
+            if tab.own_species == tab.proton:
+                is_own = 1
+            _file_end(tab, tally, books, si, column, tab.proton, int(material[ix, iy, iz]),
+                      x, y, z, t, is_own)  # fmt: skip
+            return
+        i, w = ion_grid_node(t, tab.neutron_log_min, tab.neutron_inv_dlog, tab.n_neutron_nodes)
+        top = tab.neutron_majorant[i] * (1.0 - w) + tab.neutron_majorant[i + 1] * w
+        if top <= 0.0:
+            _book(books, BOOK_ESCAPED, t)
+            return
+        flight = -wp.log(1.0 - uniform(rng)) / top
+        x += flight * ux
+        y += flight * uy
+        z += flight * uz
+        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+            _book(books, BOOK_ESCAPED, t)
+            return
+        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+        rho = density[ix, iy, iz]
+        mat = int(material[ix, iy, iz])
+        sig_h = rho * _neutron_value(tab, mat, i, w, 0)
+        sig_el = rho * _neutron_value(tab, mat, i, w, 1)
+        sig_in = rho * _neutron_value(tab, mat, i, w, 2)
+        pick = uniform(rng) * top
+        if pick >= sig_h + sig_el + sig_in:
+            continue
+        phi = _TWO_PI * uniform(rng)
+        turn = 0.0
+        if pick < sig_h:
+            t1, b1, t2, b2 = proton_proton_elastic(t, PROTON_MASS_MEV, rng)
+            ox, oy, oz = rotate_direction_one_minus_cos(ux, uy, uz, b2, phi + math.pi)
+            _push(out, out_count, tab.proton, column, t2, x, y, z, ox, oy, oz,
+                  spawn_stream(rng))  # fmt: skip
+            t = t1
+            turn = b1
+        elif pick < sig_h + sig_el:
+            t1, b1, recoil = nucleus_elastic(
+                t, tab.elastic_shape[mat, 0], tab.elastic_shape[mat, 1], tab.elastic_shape[mat, 2],
+                tab.recoil_mass[mat], PROTON_MASS_MEV, rng,
+            )  # fmt: skip
+            _file_recoil(tab, tally, books, si, column, mat, x, y, z, recoil)
+            t = t1
+            turn = b1
+        else:
+            _react(tab, tally, books, si, out, out_count, rng, 1, mat, column, t, x, y, z,
+                   ux, uy, uz)  # fmt: skip
+            return
+        vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, turn, phi)
+        ux = vx
+        uy = vy
+        uz = vz
+    wp.atomic_add(books, BOOK_STALLED, wp.int64(1))
 
 
 @wp.kernel
@@ -211,7 +338,7 @@ def ion_kernel(
     tally: wp.array2d(dtype=wp.int64),
     books: wp.array(dtype=wp.int64),
 ):
-    """Transport one queued ion to its end; the reference loop's ``_steps``."""
+    """Transport one queued particle to its end; the reference loop's ``_steps``."""
     p = start + wp.tid()
     rng = WarpRNGState()
     rng.slots = q.rng
@@ -225,7 +352,6 @@ def ion_kernel(
     ux = float(q.ux[p])
     uy = float(q.uy[p])
     uz = float(q.uz[p])
-    ratio = tab.mass_ratio[sp]
     is_own = 0
     if sp == tab.own_species:
         is_own = 1
@@ -241,6 +367,11 @@ def ion_kernel(
         y += (d + _NUDGE) * uy
         z += (d + _NUDGE) * uz
 
+    if sp == tab.n_species:
+        _flights(tab, tally, books, gi, si, density, material, out, out_count, rng, column,
+                 t, x, y, z, ux, uy, uz)  # fmt: skip
+        return
+    ratio = tab.mass_ratio[sp]
     flight = float(-wp.log(1.0 - uniform(rng)))
     for _step in range(_MAX_STEPS):
         if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
@@ -355,24 +486,8 @@ def ion_kernel(
             t = t1
             turn = b1
         else:
-            j, v = ion_grid_node(t, tab.emit_log_min, tab.emit_inv_dlog, tab.n_emit_nodes)
-            local = t * (tab.emit_local[mat, j] * (1.0 - v) + tab.emit_local[mat, j + 1] * v)
-            _file_recoil(tab, tally, books, si, column, mat, x, y, z, local)
-            charged = float(local)
-            for channel in range(tab.n_channels):
-                r = mat * tab.n_channels + channel
-                mean = tab.emit_yield[r, j] * (1.0 - v) + tab.emit_yield[r, j + 1] * v
-                for _product in range(sample_emission_count(mean, rng)):
-                    share, b1 = sample_emission(
-                        tab.emit_x, tab.emit_slope, r, j, v, tab.n_quantiles, rng
-                    )
-                    ox, oy, oz = rotate_direction_one_minus_cos(
-                        ux, uy, uz, b1, _TWO_PI * uniform(rng)
-                    )
-                    _push(out, out_count, tab.emit_species[channel], column, share * t,
-                          x, y, z, ox, oy, oz, spawn_stream(rng))  # fmt: skip
-                    charged += share * t
-            _book(books, BOOK_NEUTRAL, t - charged)
+            _react(tab, tally, books, si, out, out_count, rng, 0, mat, column, t, x, y, z,
+                   ux, uy, uz)  # fmt: skip
             return
         vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, turn, phi)
         ux = vx

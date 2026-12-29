@@ -36,10 +36,15 @@ struct Actions : G4VUserActionInitialization {
   void Build() const override { SetUserAction(new Gun); }
 };
 
+// A program may ask for another physics list before including this file.
+#ifndef PROTON_TOOLS_PHYSICS
+#define PROTON_TOOLS_PHYSICS QGSP_BIC
+#endif
+
 inline G4RunManager* start_geant4() {
   auto* manager = G4RunManagerFactory::CreateRunManager(G4RunManagerType::Serial);
   manager->SetUserInitialization(new Detector);
-  manager->SetUserInitialization(new QGSP_BIC(0));
+  manager->SetUserInitialization(new PROTON_TOOLS_PHYSICS(0));
   manager->SetUserInitialization(new Actions);
   manager->Initialize();
   manager->BeamOn(1);

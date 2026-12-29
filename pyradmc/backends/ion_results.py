@@ -56,6 +56,8 @@ class IonProvenance:
     species: str
     step_fraction: float
     range_cut: float
+    neutrons: bool
+    """Whether the neutrons of nuclear reactions were followed."""
     data: str
     """Provenance of the ion data source."""
 
@@ -102,7 +104,7 @@ class IonResult:
     energy_unscored: float
     energy_escaped: float
     energy_neutral: float
-    """Energy handed to neutrons, photons and Q-values, which deposit nothing."""
+    """Energy handed to photons and Q-values, and to neutrons where they are not followed."""
     n_histories: int
     n_batches: int
     provenance: IonProvenance

@@ -8,14 +8,19 @@ import numpy as np
 
 from pyradmc import __version__
 from pyradmc.backends.ion_results import ION_CHANNELS, IonBatchTally, IonProvenance, IonResult
-from pyradmc.data.ions.species import PROTON
+from pyradmc.data.ions.species import NEUTRON, PROTON
 from pyradmc.data.ions.tables import IonTables
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import Source
 from pyradmc.rng.host import HostRNG
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
-from pyradmc.transport.ion import ION_RANGE_CUT, ION_STEP_ENERGY_FRACTION, transport_ion_history
+from pyradmc.transport.ion import (
+    ION_RANGE_CUT,
+    ION_STEP_ENERGY_FRACTION,
+    neutron_majorant,
+    transport_ion_history,
+)
 
 __all__ = ["IonReferenceEngine"]
 
@@ -29,6 +34,8 @@ class IonReferenceEngine:
     scoring: ScoringGeometry | None = None
     step_fraction: float = ION_STEP_ENERGY_FRACTION
     range_cut: float = ION_RANGE_CUT
+    neutrons: bool = True
+    """Follow the neutrons of nuclear reactions."""
     rng: HostRNG = field(default_factory=HostRNG)
 
     def run(self, source: Source, n_histories: int, seed: int, n_batches: int = 10) -> IonResult:
@@ -36,7 +43,11 @@ class IonReferenceEngine:
         if n_histories % n_batches:
             raise ValueError("n_histories must be a multiple of n_batches")
         ion = getattr(source, "species", PROTON)
-        own = self.tables.index(ion)
+        first = self.tables.index(ion)
+        # A neutron deposits nothing itself: its LETd is that of the protons it sets free.
+        own = self.tables.proton if ion == NEUTRON else first
+        followed = self.neutrons or ion == NEUTRON
+        majorant = neutron_majorant(self.grid, self.tables) if followed else None
         if source.max_energy / ion.mass_ratio > self.tables.e_max * (1.0 + 1.0e-5):
             raise ValueError(f"source reaches {source.max_energy} MeV, above the ion tables")
         scoring = ScoringGrid.for_grid(self.grid) if self.scoring is None else self.scoring
@@ -61,8 +72,8 @@ class IonReferenceEngine:
                 state = self.rng.init_state(seed, history)
                 p = source.emit(state)
                 escaped, neutral = transport_ion_history(
-                    own, p.energy, (p.x, p.y, p.z), (p.ux, p.uy, p.uz), self.grid, self.tables,
-                    state, deposit, self.step_fraction, self.range_cut,
+                    first, p.energy, (p.x, p.y, p.z), (p.ux, p.uy, p.uz), self.grid, self.tables,
+                    state, deposit, self.step_fraction, self.range_cut, majorant,
                 )  # fmt: skip
                 books["emitted"] += p.energy
                 books["escaped"] += escaped
@@ -71,6 +82,6 @@ class IonReferenceEngine:
             energy[:] = 0.0
         provenance = IonProvenance(
             __version__, "ref", "cpu", seed, ion.name,
-            self.step_fraction, self.range_cut, self.tables.provenance,
+            self.step_fraction, self.range_cut, followed, self.tables.provenance,
         )  # fmt: skip
         return tally.finalize(books, n_histories, provenance)

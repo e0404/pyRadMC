@@ -9,7 +9,9 @@ Each reader returns a :class:`pyradmc.data.ions.HistogramModel`:
 - :func:`endf`: the ENDF/B-VIII.0 proton sublibrary (https://www.nndc.bnl.gov/endf-b8.0/),
   up to 150 MeV. Its angles are Kalbach systematics in the centre of mass.
 
-None of these data are in the repository; see the README.
+Reactions of neutrons are Geant4's in the first and the package's closed form in the other
+two; ICRU 63 as MCsquare keeps it has no emitted neutrons. None of these data are in the
+repository; see the README.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ ELEMENTS = {
     20: (40, "calcium", "p-020_Ca_040.endf"),
 }
 PRODUCTS = ("proton", "deuteron", "alpha")
+PROJECTILES = ("proton", "neutron")
 ENERGIES = (10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 70.0, 100.0, 120.0, 150.0, 200.0, 250.0)
 N_BINS = 200
 
@@ -46,24 +49,27 @@ def _safe_ratio(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def geant4(folder: str | Path) -> HistogramModel:
-    """Read the binary cascade's proton-induced emission, ``emission_proton_*.txt``."""
+    """Read the binary cascade's emission by protons and neutrons, ``emission_*.txt``."""
     counts, cosines, local = {}, {}, {}
-    for path in sorted(Path(folder).glob("emission_proton_*.txt")):
+    files = [(p, f) for p in PROJECTILES for f in Path(folder).glob(f"emission_{p}_*.txt")]
+    for beam, path in files:
         for line in path.read_text().splitlines():
             words = line.split()
             if not words or words[0] not in ("Y", "H", "C"):
                 continue
             z, energy, name = int(words[1]), float(words[3]), words[4]
             if words[0] == "H":
-                counts[z, energy, name] = np.array(words[5:], dtype=float)
+                counts[beam, z, energy, name] = np.array(words[5:], dtype=float)
             elif words[0] == "C":
-                cosines[z, energy, name] = np.clip(np.array(words[5:], dtype=float), -0.95, 0.995)
+                cosines[beam, z, energy, name] = np.clip(
+                    np.array(words[5:], dtype=float), -0.95, 0.995
+                )
             else:
-                local.setdefault((z, energy), 0.0)
+                local.setdefault((beam, z, energy), 0.0)
                 if name not in (*PRODUCTS, "neutron", "gamma"):
-                    local[z, energy] += float(words[6]) / energy
+                    local[beam, z, energy] += float(words[6]) / energy
     if not counts:
-        raise FileNotFoundError(f"no emission_proton_*.txt with data in {folder}")
+        raise FileNotFoundError(f"no emission_*.txt with data in {folder}")
     records = [(*key, counts[key], cosines[key]) for key in counts]
     return HistogramModel(records, local, "Geant4 binary cascade")
 
@@ -132,11 +138,13 @@ def icru63(folder: str | Path) -> HistogramModel:
         spectra, recoils = _read_icru(Path(folder) / element / "ICRU_Nuclear_inelastic.dat")
         known = sorted(recoils)
         for energy in ENERGIES:
-            local[z, energy] = float(np.interp(energy, known, [recoils[e] for e in known]))
+            local["proton", z, energy] = float(
+                np.interp(energy, known, [recoils[e] for e in known])
+            )
             for product in PRODUCTS:
                 if (energy, product) in spectra:
                     records.append(
-                        (z, energy, product, *_to_bins(spectra[energy, product], energy))
+                        ("proton", z, energy, product, *_to_bins(spectra[energy, product], energy))
                     )
     return HistogramModel(records, local, "ICRU 63, as tabulated by MCsquare")
 
@@ -222,7 +230,7 @@ def _read_endf(
     path: Path, target_z: int, target_a: int
 ) -> tuple[dict[tuple[str, float], tuple[np.ndarray, np.ndarray]], dict[float, float]]:
     """Lab histograms per ``(product, energy)``, and the recoils' energy fraction."""
-    names = {1001: "proton", 1002: "deuteron", 2004: "alpha"}
+    names = {1: "neutron", 1001: "proton", 1002: "deuteron", 2004: "alpha"}
     section = _Section(path, " 6  5")
     histograms, recoils = {}, {}
     for _ in range(int(section.record()[4])):
@@ -241,7 +249,7 @@ def _read_endf(
             energy = row[1] * 1.0e-6
             lines, extra, words, points = (int(v) for v in row[2:])
             data = section.values(words).reshape(points, extra + 2)[lines:]
-            if z == 0 or len(data) < 2:  # neutrons and photons leave
+            if product == 0 or len(data) < 2:  # photons leave
                 continue
             count = np.interp(energy, yields[:, 0] * 1.0e-6, yields[:, 1])
             out, density = data[:, 0] * 1.0e-6, data[:, 1] * 1.0e6
@@ -268,8 +276,10 @@ def endf(folder: str | Path) -> HistogramModel:
         histograms, recoils = _read_endf(Path(folder) / name, z, a)
         known = sorted(recoils)
         for energy in (e for e in ENERGIES if e <= 150.0):
-            local[z, energy] = float(np.interp(energy, known, [recoils[e] for e in known]))
-            for product in PRODUCTS:
+            local["proton", z, energy] = float(
+                np.interp(energy, known, [recoils[e] for e in known])
+            )
+            for product in (*PRODUCTS, "neutron"):
                 nodes = np.array(sorted(e for p, e in histograms if p == product))
                 if energy < nodes[0]:
                     continue
@@ -279,5 +289,5 @@ def endf(folder: str | Path) -> HistogramModel:
                 (n0, c0), (n1, c1) = histograms[product, lo], histograms[product, hi]
                 n = (1.0 - w) * n0 + w * n1
                 c = _safe_ratio((1.0 - w) * n0 * c0 + w * n1 * c1, n)
-                records.append((z, energy, product, n, c))
+                records.append(("proton", z, energy, product, n, c))
     return HistogramModel(records, local, "ENDF/B-VIII.0 proton sublibrary")

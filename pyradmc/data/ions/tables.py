@@ -22,12 +22,13 @@ import numpy.typing as npt
 
 from pyradmc.data.ions.nuclear import elastic_shape, nuclear_mass_mev
 from pyradmc.data.ions.source import IonDataSource
-from pyradmc.data.ions.species import ALPHA, DEUTERON, PROTON, IonSpecies
+from pyradmc.data.ions.species import ALPHA, DEUTERON, NEUTRON, PROTON, IonSpecies
 from pyradmc.data.materials import MATERIALS, STANDARD_ATOMIC_WEIGHT, WATER
 
 __all__ = [
     "COLUMNS",
     "DEFAULT_SPECIES",
+    "NEUTRON_CUT_MEV",
     "BiologicalModel",
     "IonTables",
     "WedenbergModel",
@@ -64,6 +65,13 @@ _NODES_PER_LOG = 100
 _NUCLEAR_NODES = 24
 _NUCLEAR_EPS_MIN = 5.0
 _QUANTILES = 128
+_NEUTRON_NODES = 64
+
+NEUTRON_CUT_MEV: float = 0.5
+"""Lower end of the neutron tables, where a neutron stops: its energy is deposited there."""
+
+_PROJECTILES = (PROTON, NEUTRON)
+"""Whose reactions the emission tables hold, in the order of their row blocks."""
 
 
 class BiologicalModel(Protocol):
@@ -103,10 +111,15 @@ class WedenbergModel:
 class IonTables:
     """Host copy of the flattened ion data (float64); the Warp engine uploads float32.
 
-    ``emit_*`` hold the inelastic products. Row ``material * n_channels + channel`` of
-    ``emit_x`` is the inverse CDF of ``x = T_out / T_in`` on equal probability steps, and
-    ``emit_slope`` the slope ``a`` of ``exp(a cos theta)`` at the same quantile. Row
-    ``material`` of ``elastic_shape`` is :func:`~pyradmc.data.ions.nuclear.elastic_shape`.
+    ``emit_*`` hold the inelastic products. Row ``(projectile * n_materials + material) *
+    n_channels + channel``, projectile 0 a proton and 1 a neutron, of ``emit_x`` is the
+    inverse CDF of ``x = T_out / T_in`` on equal probability steps, and ``emit_slope`` the
+    slope ``a`` of ``exp(a cos theta)`` at the same quantile. ``emit_species`` indexes
+    ``species``; one past its end is a neutron, always the last channel.
+
+    ``neutron_sigma[material, node]`` holds a neutron's cross-sections on hydrogen, elastic on
+    nuclei and inelastic, cm^2/g, on a logarithmic grid of its energy. Row ``material`` of
+    ``elastic_shape`` is :func:`~pyradmc.data.ions.nuclear.elastic_shape`.
     """
 
     species: tuple[IonSpecies, ...]
@@ -125,6 +138,9 @@ class IonTables:
     emit_local: npt.NDArray[np.float64]
     elastic_shape: npt.NDArray[np.float64]
     recoil_mass: npt.NDArray[np.float64]
+    neutron_log_min: float
+    neutron_inv_dlog: float
+    neutron_sigma: npt.NDArray[np.float64]
     provenance: str
 
     @property
@@ -134,11 +150,18 @@ class IonTables:
 
     @property
     def n_channels(self) -> int:
-        """Charged products of an inelastic event."""
+        """Products of an inelastic event that are followed."""
         return int(self.emit_species.size)
 
+    @property
+    def proton(self) -> int:
+        """Row block of the proton; 0 without one, when nothing makes neutrons either."""
+        return self.species.index(PROTON) if PROTON in self.species else 0
+
     def index(self, ion: IonSpecies) -> int:
-        """Row block of a species."""
+        """Row block of a species; a neutron, which has none, is one past the last."""
+        if ion == NEUTRON and PROTON in self.species:
+            return len(self.species)
         if ion not in self.species:
             raise ValueError(f"{ion.name} is not among the tables' species")
         return self.species.index(ion)
@@ -147,6 +170,8 @@ class IonTables:
         """Interpolate one quantity, as the kernels do: linear in ``ln eps``."""
         if eps > self.e_max * (1.0 + 1.0e-5):
             raise ValueError(f"{eps} MeV is above the tables' {self.e_max} MeV")
+        if ion == NEUTRON:
+            raise ValueError("a neutron has no row in the ion tables; see neutron_sigma")
         row = self.index(ion) * self.n_materials + material
         nodes = self.log_eps_min + np.arange(self.n_nodes) / self.inv_dlog
         return float(np.interp(math.log(eps), nodes, self.values[row, :, COLUMNS.index(name)]))
@@ -179,6 +204,8 @@ def build_ion_tables(
     if e_max > source.energy_max:
         raise ValueError(f"{e_max} MeV is above the source's {source.energy_max} MeV")
     ions = tuple(species)
+    if NEUTRON in ions:
+        raise ValueError("a neutron is not an ion of the tables; it is followed with protons")
     n_mat = source.n_materials
     present = range(n_mat) if materials is None else sorted(set(materials))
     # The integration grid reaches 1 keV; the tables keep its nodes from _EPS_MIN up.
@@ -232,6 +259,7 @@ def build_ion_tables(
         mass_ratio=np.array([ion.mass_ratio for ion in ions]),
         elastic_shape=shape,
         recoil_mass=mass,
+        **_neutron_tables(source, present, n_mat, e_max),
         provenance=source.provenance,
         **emit,
     )
@@ -251,26 +279,47 @@ def _elastic_targets(n_mat: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[n
     return shape, mass
 
 
+def _neutron_tables(
+    source: IonDataSource, present: Sequence[int], n_mat: int, e_max: float
+) -> dict[str, Any]:
+    """Neutron cross-sections per material from the cut up to ``e_max``."""
+    energies = np.geomspace(NEUTRON_CUT_MEV, max(e_max, 2.0 * NEUTRON_CUT_MEV), _NEUTRON_NODES)
+    sigma = np.zeros((n_mat, _NEUTRON_NODES, 3))
+    for m in present:
+        for k, energy in enumerate(energies):
+            eps = float(energy) / NEUTRON.mass_ratio
+            sigma[m, k] = source.nuclear_cross_sections(eps, m, NEUTRON)
+    return {
+        "neutron_log_min": math.log(NEUTRON_CUT_MEV),
+        "neutron_inv_dlog": (_NEUTRON_NODES - 1) / math.log(float(energies[-1] / energies[0])),
+        "neutron_sigma": sigma,
+    }
+
+
 def _emission_tables(
     source: IonDataSource, ions: tuple[IonSpecies, ...], present: Sequence[int],
     n_mat: int, e_max: float,
 ) -> dict[str, Any]:  # fmt: skip
     """Mix the elements' emission histograms by reaction rate and invert them.
 
-    A product that is not among the transported ``ions`` stays at the event: its energy
-    joins the local fraction.
+    A charged product that is not among the transported ``ions`` stays at the event: its
+    energy joins the local fraction. The neutron channel comes last, so that switching it off
+    leaves the random numbers of the charged products alone.
     """
     model = source.inelastic_model
     channels = [p for p in model.products if p in ions]
+    channels += [p for p in model.products if p == NEUTRON]
     n_ch = max(1, len(channels))
     energies = np.geomspace(_NUCLEAR_EPS_MIN, max(e_max, 2.0 * _NUCLEAR_EPS_MIN), _NUCLEAR_NODES)
     x_mid = 0.5 * (model.x_edges[1:] + model.x_edges[:-1])
     u = np.linspace(0.0, 1.0, _QUANTILES + 1)
-    yields = np.zeros((n_mat * n_ch, _NUCLEAR_NODES))
-    quantile = np.zeros((n_mat * n_ch, _NUCLEAR_NODES, _QUANTILES + 1))
+    n_rows = len(_PROJECTILES) * n_mat
+    yields = np.zeros((n_rows * n_ch, _NUCLEAR_NODES))
+    quantile = np.zeros((n_rows * n_ch, _NUCLEAR_NODES, _QUANTILES + 1))
     slopes = np.zeros_like(quantile)
-    local = np.zeros((n_mat, _NUCLEAR_NODES))
-    for m in present if PROTON in ions else ():
+    local = np.zeros((n_rows, _NUCLEAR_NODES))
+    blocks = [(p * n_mat, m, beam) for p, beam in enumerate(_PROJECTILES) for m in present]
+    for block, m, beam in blocks if PROTON in ions else ():
         targets = [
             (z, round(STANDARD_ATOMIC_WEIGHT[z]), w / STANDARD_ATOMIC_WEIGHT[z])
             for z, w in MATERIALS[m].composition
@@ -281,14 +330,14 @@ def _emission_tables(
             rate = np.array([n * _reaction_weight(z, a, e) for z, a, n in targets])
             rate /= rate.sum()
             for product in model.products:
-                parts = [model.emission(product, e, z, a) for z, a, _ in targets]
+                parts = [model.emission(product, e, z, a, beam) for z, a, _ in targets]
                 total = sum(r * h for r, (h, _) in zip(rate, parts, strict=True))
                 turned = sum(r * h * c for r, (h, c) in zip(rate, parts, strict=True))
                 count = float(np.sum(total))
                 if product not in channels:
-                    local[m, k] += float(np.sum(total * x_mid))
+                    local[block + m, k] += float(np.sum(total * x_mid))
                     continue
-                row = m * n_ch + channels.index(product)
+                row = (block + m) * n_ch + channels.index(product)
                 yields[row, k] = count
                 if count <= 0.0:
                     continue
@@ -297,12 +346,14 @@ def _emission_tables(
                 quantile[row, k] = np.interp(u, cdf / cdf[-1], model.x_edges)
                 cosine = np.divide(turned, total, out=np.zeros_like(x_mid), where=total > 0.0)
                 slopes[row, k] = np.interp(quantile[row, k], x_mid, _invert_langevin(cosine))
-            local[m, k] += sum(
-                float(r) * model.local_fraction(e, z, a)
+            local[block + m, k] += sum(
+                float(r) * model.local_fraction(e, z, a, beam)
                 for r, (z, a, _) in zip(rate, targets, strict=True)
             )
     return {
-        "emit_species": np.array([ions.index(p) for p in channels] or [0], dtype=np.int32),
+        "emit_species": np.array(
+            [len(ions) if p == NEUTRON else ions.index(p) for p in channels] or [0], dtype=np.int32
+        ),
         "emit_log_min": math.log(float(energies[0])),
         "emit_inv_dlog": (_NUCLEAR_NODES - 1) / math.log(float(energies[-1] / energies[0])),
         "emit_yield": yields,

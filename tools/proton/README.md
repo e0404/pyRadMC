@@ -8,7 +8,8 @@ test runs them.
 |---|---|---|
 | `topas/make_inputs.py`, `topas/run.sh` | write and run the TOPAS cases | TOPAS |
 | `compare_topas.py` | range, depth dose, halo and LETd against those runs; plots | TOPAS results, a GPU |
-| `geant4/run.sh` | dump cross-sections, reaction products and elastic angles from Geant4 | Geant4, CMake |
+| `plot_neutrons.py` | neutron dose and its effect on the halo, as a figure | TOPAS results, a GPU |
+| `geant4/run.sh` | dump cross-sections, reaction products and elastic angles of protons and neutrons | Geant4, CMake |
 | `fit_emission.py` | the constants of `ExponentialCascade` | Geant4 dump |
 | `fit_elastic.py` | the constants of `elastic_shape` | Geant4 dump |
 | `emission_tables.py` | read Geant4, ICRU 63 or ENDF emission as a `HistogramModel` | the tables |
@@ -27,6 +28,9 @@ sh topas/run.sh ../../local_topas
 python compare_topas.py ../../local_topas --plot ../../local_topas
 ```
 
+`--no-neutrons` drops the neutron dose. The `neutrons` group of `make_inputs.py` gives the dose
+with a neutron among its ancestors, for all five cases.
+
 The `origins` and `let` groups of `make_inputs.py` are the runs behind the statements on where
 the halo comes from and on TOPAS's two LETd definitions. Run `origins` with `JOBS` set to
 the number of cores: those inputs must stay single-threaded, because TOPAS's process filters
@@ -41,7 +45,9 @@ python fit_emission.py ../../local_geant4
 python fit_elastic.py ../../local_geant4
 ```
 
-The constants in the code are these results, rounded.
+The constants in the code are these results, rounded. The neutron cross-sections in
+`nuclear.py` are the `NX` lines of `neutron_*.txt` up to 14 MeV and the `XS` lines of
+`emission_neutron_*.txt` above.
 
 ## Other emission data
 

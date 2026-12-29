@@ -11,8 +11,10 @@ from pyradmc.data.ions import (
     ALPHA,
     CARBON12,
     COLUMNS,
+    NEUTRON,
     PROTON,
     AnalyticIonData,
+    HistogramModel,
     WedenbergModel,
     build_ion_tables,
 )
@@ -20,8 +22,10 @@ from pyradmc.data.ions.nuclear import (
     ExponentialCascade,
     elastic_shape,
     inelastic_cross_section_mb,
+    neutron_cross_sections_mb,
     pp_elastic_cross_section_mb,
 )
+from pyradmc.data.ions.species import IonSpecies
 from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, WATER
 
 # NIST PSTAR (doi:10.18434/T4NC7P), retrieved 2026-12-28: T (MeV), electronic stopping
@@ -212,7 +216,10 @@ def test_inelastic_energy_partition_on_oxygen() -> None:
     assert share["proton"] == pytest.approx(0.54, abs=0.05)
     assert share["deuteron"] == pytest.approx(0.016, abs=0.01)
     assert share["alpha"] == pytest.approx(0.035, abs=0.01)
-    assert sum(share.values()) + model.local_fraction(150.0, 8, 16) < 0.75  # rest is neutral
+    assert share["neutron"] == pytest.approx(0.25, abs=0.03)
+    # What is left is photons and the reaction's Q-value.
+    total = sum(share.values()) + model.local_fraction(150.0, 8, 16)
+    assert total == pytest.approx(0.88, abs=0.05)
 
 
 # Protons per reaction in Geant4 11.4.2's binary cascade, sampled 2026-12-28: z, a, T (MeV),
@@ -249,19 +256,132 @@ def test_emitted_protons_follow_the_cascade(
     assert (n * x)[x > 0.7].sum() == pytest.approx(fast_share, abs=0.04)
 
 
+# The same quantities for the channels with a neutron, sampled 2026-12-29: projectile,
+# product, z, a, T, multiplicity, share of T, mean cosine, share of T above 0.7 T.
+CASCADE_NEUTRONS = [
+    (PROTON, NEUTRON, 6, 12, 150.0, 0.93, 0.231, 0.65, 0.032),
+    (PROTON, NEUTRON, 8, 16, 70.0, 0.55, 0.146, 0.61, 0.006),
+    (PROTON, NEUTRON, 8, 16, 100.0, 0.69, 0.198, 0.67, 0.024),
+    (PROTON, NEUTRON, 8, 16, 150.0, 0.82, 0.251, 0.68, 0.066),
+    (PROTON, NEUTRON, 8, 16, 200.0, 0.87, 0.266, 0.62, 0.086),
+    (PROTON, NEUTRON, 20, 40, 150.0, 1.07, 0.232, 0.63, 0.052),
+    (NEUTRON, PROTON, 6, 12, 150.0, 0.98, 0.235, 0.62, 0.044),
+    (NEUTRON, PROTON, 8, 16, 100.0, 0.83, 0.240, 0.58, 0.049),
+    (NEUTRON, PROTON, 8, 16, 200.0, 1.01, 0.282, 0.59, 0.098),
+    (NEUTRON, PROTON, 20, 40, 150.0, 1.75, 0.292, 0.52, 0.083),
+    (NEUTRON, NEUTRON, 6, 12, 150.0, 1.71, 0.483, 0.58, 0.150),
+    (NEUTRON, NEUTRON, 8, 16, 100.0, 1.37, 0.451, 0.54, 0.151),
+    (NEUTRON, NEUTRON, 8, 16, 200.0, 1.64, 0.541, 0.59, 0.219),
+    (NEUTRON, NEUTRON, 20, 40, 150.0, 1.77, 0.428, 0.59, 0.141),
+]
+
+
+@pytest.mark.parametrize(
+    ("beam", "product", "z", "a", "energy", "count", "share", "cosine", "fast_share"),
+    CASCADE_NEUTRONS,
+)
+def test_channels_with_a_neutron_follow_the_cascade(
+    beam: IonSpecies, product: IonSpecies, z: int, a: int, energy: float,
+    count: float, share: float, cosine: float, fast_share: float,
+) -> None:  # fmt: skip
+    model = ExponentialCascade()
+    x = 0.5 * (model.x_edges[1:] + model.x_edges[:-1])
+    n, c = model.emission(product, energy, z, a, projectile=beam)
+    middle = (x > 0.2) & (x < 0.5)
+    assert n.sum() == pytest.approx(count, rel=0.2)
+    assert (n * x).sum() == pytest.approx(share, abs=0.05)
+    assert np.average(c[middle], weights=(n * x)[middle]) == pytest.approx(cosine, abs=0.17)
+    assert (n * x)[x > 0.7].sum() == pytest.approx(fast_share, abs=0.05)
+
+
+def test_neutrons_scatter_and_react_as_protons_do_without_the_charge() -> None:
+    """Fast nucleon-to-like-nucleon emission is one curve; only the evaporation differs."""
+    model = ExponentialCascade()
+    x = 0.5 * (model.x_edges[1:] + model.x_edges[:-1])
+    pp, _ = model.emission(PROTON, 150.0, 20, 40)
+    nn, _ = model.emission(NEUTRON, 150.0, 20, 40, projectile=NEUTRON)
+    np.testing.assert_allclose(nn[x > 0.3], pp[x > 0.3], rtol=0.02)
+    assert nn[x < 0.05].sum() < pp[x < 0.05].sum()
+    with pytest.raises(ValueError, match="alpha"):
+        model.emission(PROTON, 150.0, 8, 16, projectile=ALPHA)
+
+
+@pytest.mark.parametrize(
+    ("z", "a", "energy", "elastic", "inelastic"),
+    [
+        (1, 1, 1.0, 4257.0, 0.0),
+        (1, 1, 14.0, 689.0, 0.0),
+        (1, 1, 100.0, 72.7, 0.0),
+        (8, 16, 14.0, 929.0, 678.0),
+        (8, 16, 100.0, 345.0, 300.0),
+        (20, 40, 150.0, 380.0, 560.0),
+    ],
+)
+def test_neutron_cross_section_anchors(
+    z: int, a: int, energy: float, elastic: float, inelastic: float
+) -> None:
+    """G4NDL below 20 MeV (averaged over resonances), Barashenkov above; mb."""
+    got = neutron_cross_sections_mb(z, a, energy)
+    assert got == pytest.approx((elastic, inelastic), rel=0.02)
+
+
+def test_neutron_mean_free_path_in_water(data: AnalyticIonData) -> None:
+    """Free paths of centimetres to tens of centimetres: why neutron dose is a halo."""
+    paths = [1.0 / sum(data.nuclear_cross_sections(e, WATER, NEUTRON)) for e in (1.0, 14.0, 150.0)]
+    assert 1.5 < paths[0] < 3.5
+    assert 8.0 < paths[1] < 12.0
+    assert 45.0 < paths[2] < 65.0
+    off = AnalyticIonData(nuclear_interactions=False)
+    assert sum(off.nuclear_cross_sections(14.0, WATER, NEUTRON)) == 0.0
+
+
+def test_neutron_tables(data: AnalyticIonData) -> None:
+    tables = build_ion_tables(data, 230.0, materials=[WATER, CORTICAL_BONE])
+    assert NEUTRON not in tables.species
+    assert tables.index(NEUTRON) == len(tables.species)
+    nodes = np.exp(tables.neutron_log_min + np.arange(tables.neutron_sigma.shape[1])
+                   / tables.neutron_inv_dlog)  # fmt: skip
+    assert nodes[-1] == pytest.approx(230.0)
+    for material in (WATER, CORTICAL_BONE):
+        got = [np.interp(math.log(80.0), np.log(nodes), tables.neutron_sigma[material, :, k])
+               for k in range(3)]  # fmt: skip
+        assert got == pytest.approx(data.nuclear_cross_sections(80.0, material, NEUTRON), rel=0.02)
+    # One neutron channel, last, and rows for both projectiles.
+    assert list(tables.emit_species) == [0, 1, 2, 3]
+    assert tables.emit_yield.shape[0] == 2 * tables.n_materials * 4
+    with pytest.raises(ValueError, match="neutron"):
+        build_ion_tables(data, 100.0, species=(NEUTRON,), materials=[WATER])
+
+
+def test_histograms_are_kept_apart_by_projectile() -> None:
+    """Tables for protons alone leave neutron reactions to the closed form."""
+    n = 50
+    flat = [("proton", 8, e, "proton", np.full(n, 1.0 / n), np.zeros(n)) for e in (50.0, 200.0)]
+    model = HistogramModel(flat, {("proton", 8, 50.0): 0.1, ("proton", 8, 200.0): 0.1}, "flat")
+    assert model.emission(PROTON, 100.0, 8, 16)[0].sum() == pytest.approx(1.0)
+    assert model.emission(NEUTRON, 100.0, 8, 16)[0].sum() == 0.0
+    assert model.local_fraction(100.0, 8, 16) == pytest.approx(0.1)
+    form = ExponentialCascade(n)
+    for product in (PROTON, NEUTRON):
+        a = model.emission(product, 100.0, 8, 16, projectile=NEUTRON)[0]
+        b = form.emission(product, 100.0, 8, 16, projectile=NEUTRON)[0]
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("beam", [PROTON, NEUTRON])
 @pytest.mark.parametrize(("z", "a"), [(6, 12), (8, 16), (20, 40), (74, 184)])
-def test_emission_stays_physical_outside_the_fit(z: int, a: int) -> None:
+def test_emission_stays_physical_outside_the_fit(z: int, a: int, beam: IonSpecies) -> None:
     """From 5 to 400 MeV and up to tungsten: no energy created, cosines valid."""
     model = ExponentialCascade()
     x = 0.5 * (model.x_edges[1:] + model.x_edges[:-1])
     for energy in np.geomspace(5.0, 400.0, 12):
-        charged = model.local_fraction(float(energy), z, a)
+        total = model.local_fraction(float(energy), z, a, projectile=beam)
         for product in model.products:
-            n, c = model.emission(product, float(energy), z, a)
+            n, c = model.emission(product, float(energy), z, a, projectile=beam)
             assert np.all(np.isfinite(n)) and np.all(n >= 0.0)
             assert np.all(np.abs(c) <= 1.0)
-            charged += float((n * x).sum())
-        assert charged < 1.0
+            total += float((n * x).sum())
+        assert total < 1.0
     # The yields are fitted from C to Ca and held beyond.
     heavy = model.emission(PROTON, 150.0, 74, 184)[0].sum()
     assert heavy == pytest.approx(model.emission(PROTON, 150.0, 20, 40)[0].sum())

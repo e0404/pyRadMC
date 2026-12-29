@@ -5,7 +5,7 @@ Research code outside the package's certified scope (AGENTS.md section 6).
 
 from pyradmc.data.ions.nuclear import ExponentialCascade, HistogramModel, InelasticModel
 from pyradmc.data.ions.source import AnalyticIonData, IonDataSource
-from pyradmc.data.ions.species import ALPHA, CARBON12, DEUTERON, PROTON, IonSpecies
+from pyradmc.data.ions.species import ALPHA, CARBON12, DEUTERON, NEUTRON, PROTON, IonSpecies
 from pyradmc.data.ions.tables import (
     COLUMNS,
     BiologicalModel,
@@ -19,6 +19,7 @@ __all__ = [
     "CARBON12",
     "COLUMNS",
     "DEUTERON",
+    "NEUTRON",
     "PROTON",
     "AnalyticIonData",
     "BiologicalModel",

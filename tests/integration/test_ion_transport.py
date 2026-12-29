@@ -12,6 +12,7 @@ from pyradmc.backends.ref.ion_engine import IonReferenceEngine
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
 from pyradmc.data.ions import (
     CARBON12,
+    NEUTRON,
     PROTON,
     AnalyticIonData,
     IonTables,
@@ -22,6 +23,8 @@ from pyradmc.data.materials import CORTICAL_BONE, WATER
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
 from pyradmc.geometry.source import Primary, Source
+from pyradmc.rng.host import HostRNG
+from pyradmc.transport.ion import neutron_majorant, transport_ion_history
 from tests.conftest import SEED, assert_chi2_consistent_batched
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a CUDA device")
@@ -105,12 +108,10 @@ def test_warp_matches_the_reference(tables: IonTables) -> None:
     assert_chi2_consistent_batched(
         ref.dose, ref.dose_sigma, 20, dev.dose, dev.dose_sigma, 20, mask=hot
     )
-    e, d = (r.energy_neutral / r.energy_emitted for r in (ref, dev))
-    assert e == pytest.approx(d, rel=0.2)
 
 
 def test_warp_matches_the_reference_in_let_and_alpha(tables: IonTables) -> None:
-    """Region sums over independent replicates, by Welch's test.
+    """Region sums and the neutral energy over independent replicates, by Welch's test.
 
     Not voxel by voxel: rare secondaries of high LET give a few thousand histories a
     standard error that is far too small wherever none of them happened to stop.
@@ -119,12 +120,102 @@ def test_warp_matches_the_reference_in_let_and_alpha(tables: IonTables) -> None:
 
     def sums(engine, n: int, seed: int) -> list[float]:
         r = engine.run(SPOTS.field(), n, seed, n_batches=2)
-        return [float((r.dose * q)[:, :, z].sum()) for q in (r.let_d, r.alpha) for z in regions]
+        out = [float((r.dose * q)[:, :, z].sum()) for q in (r.let_d, r.alpha) for z in regions]
+        return [*out, r.energy_neutral / n]
 
     ref = [sums(IonReferenceEngine(GRID, tables), 300, SEED + k) for k in range(10)]
     dev = [sums(IonWarpEngine(GRID, tables), 40_000, SEED + 100 + k) for k in range(10)]
     p = stats.ttest_ind(np.array(ref), np.array(dev), axis=0, equal_var=False).pvalue
     assert p.min() > 0.01 / p.size
+
+
+def bone_slab() -> VoxelGrid:
+    density, material = np.ones(GRID.shape), np.full(GRID.shape, WATER, dtype=np.int32)
+    density[:, :, 10:35], material[:, :, 10:35] = 1.85, CORTICAL_BONE
+    return VoxelGrid(GRID.shape, GRID.spacing, density, material, GRID.origin)
+
+
+def test_neutron_free_flight_through_a_slab(tables: IonTables) -> None:
+    """The uncollided fraction is ``exp(-integral of rho sigma)``, across materials."""
+    grid, n, energy = bone_slab(), 3000, 20.0
+    majorant = neutron_majorant(grid, tables)
+    neutron = tables.index(NEUTRON)
+    rng = HostRNG()
+    free = 0
+    for k in range(n):
+        out, _ = transport_ion_history(
+            neutron, energy, (0.0, 0.0, -1.0), (0.0, 0.0, 1.0), grid, tables,
+            rng.init_state(SEED, k), lambda *_: None, majorant=majorant,
+        )  # fmt: skip
+        free += out == energy
+    data = AnalyticIonData()
+    depth = 7.0 * sum(data.nuclear_cross_sections(energy, WATER, NEUTRON))
+    depth += 5.0 * 1.85 * sum(data.nuclear_cross_sections(energy, CORTICAL_BONE, NEUTRON))
+    p = np.exp(-depth)
+    assert free / n == pytest.approx(p, abs=4.0 * np.sqrt(p * (1.0 - p) / n))
+
+
+def test_neutron_majorant_bounds_every_voxel(tables: IonTables) -> None:
+    grid = bone_slab()
+    majorant = neutron_majorant(grid, tables)
+    for material, rho in ((WATER, 1.0), (CORTICAL_BONE, 1.85)):
+        assert np.all(majorant >= rho * tables.neutron_sigma[material].sum(axis=1) - 1e-12)
+
+
+@pytest.mark.parametrize("energy", [5.0, 60.0])
+def test_warp_neutrons_match_the_reference(tables: IonTables, energy: float) -> None:
+    """A neutron beam through bone: dose by region and energy that leaves, by Welch's test."""
+    grid, source = bone_slab(), single(energy, species=NEUTRON)
+    regions = [(slice(None), slice(None), slice(a, b)) for a, b in ((0, 10), (10, 35), (35, 60))]
+    regions += [(slice(5, 10), slice(5, 10), slice(None))]
+
+    def sums(engine, n: int, seed: int) -> list[float]:
+        r = engine.run(source, n, seed, n_batches=1)
+        books_close(r)
+        mass = grid.density * grid.voxel_volume
+        return [float((r.dose * mass)[z].sum()) for z in regions] + [
+            r.energy_escaped / n,
+            r.energy_neutral / n,
+        ]
+
+    ref = [sums(IonReferenceEngine(grid, tables), 400, SEED + k) for k in range(12)]
+    dev = [sums(IonWarpEngine(grid, tables), 50_000, SEED + 100 + k) for k in range(12)]
+    p = stats.ttest_ind(np.array(ref), np.array(dev), axis=0, equal_var=False).pvalue
+    assert p.min() > 0.01 / p.size
+
+
+def test_neutrons_only_add_dose_and_can_be_switched_off(tables: IonTables) -> None:
+    """The charged part of a run is the same, to the bit, with and without them."""
+    on, off = (
+        IonWarpEngine(GRID, tables, neutrons=flag).run(single(110.0), 100_000, SEED)
+        for flag in (True, False)
+    )
+    assert np.all(on.dose >= off.dose)
+    assert on.energy_deposited > off.energy_deposited
+    assert on.energy_neutral < off.energy_neutral
+    assert (on.provenance.neutrons, off.provenance.neutrons) == (True, False)
+    books_close(on)
+    books_close(off)
+
+
+def test_neutron_dose_in_water_matches_topas() -> None:
+    """150 MeV protons, 20 cm of water, within 9.5 cm of the axis.
+
+    OpenTOPAS 4.3 (QGSP_BIC_HP) deposits 0.460 MeV per proton by neutrons and what they
+    set free, half of it more than 3.4 cm from the axis.
+    """
+    tab = build_ion_tables(AnalyticIonData(), 160.0, materials=[WATER])
+    grid = VoxelGrid.uniform_water((40, 40, 20), (0.5, 0.5, 1.0), (-10.0, -10.0, 0.0))
+    n = 400_000
+    maps = [
+        IonWarpEngine(grid, tab, neutrons=flag).run(single(150.0), n, SEED).dose * 0.25
+        for flag in (True, False)
+    ]
+    extra = maps[0] - maps[1]
+    mid = -10.0 + 0.5 * (np.arange(40) + 0.5)
+    r = np.hypot(*np.meshgrid(mid, mid, indexing="ij"))
+    assert extra[r < 9.5].sum() == pytest.approx(0.460, rel=0.1)
+    assert extra[r < 3.4].sum() == pytest.approx(0.230, rel=0.12)
 
 
 def test_runs_are_bit_reproducible_and_do_not_depend_on_chunks(tables: IonTables) -> None:

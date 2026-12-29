@@ -19,7 +19,7 @@ from typing import NamedTuple
 from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.berger_seltzer import CLASSICAL_ELECTRON_RADIUS_CM
 from pyradmc.data.ions import nuclear, stopping
-from pyradmc.data.ions.species import PROTON, IonSpecies
+from pyradmc.data.ions.species import NEUTRON, PROTON, IonSpecies
 from pyradmc.data.materials import AVOGADRO, MATERIALS, STANDARD_ATOMIC_WEIGHT
 
 __all__ = ["AnalyticIonData", "CoulombSplit", "IonDataSource", "NuclearCrossSections"]
@@ -94,7 +94,7 @@ class IonDataSource(ABC):
     def nuclear_cross_sections(
         self, eps: float, material: int, ion: IonSpecies
     ) -> NuclearCrossSections:
-        """Macroscopic nuclear cross-sections."""
+        """Macroscopic nuclear cross-sections of an ion or of :data:`NEUTRON`."""
 
 
 class AnalyticIonData(IonDataSource):
@@ -124,8 +124,8 @@ class AnalyticIonData(IonDataSource):
     nuclear_interactions
         ``False`` drops every nuclear channel; an instrument for tests.
 
-    Stated approximations: nuclear interactions are for protons only (deuterons, alphas
-    and heavier ions lose energy and scatter, but do not react); Coulomb-nuclear
+    Stated approximations: nuclear interactions are for protons and neutrons only
+    (deuterons, alphas and heavier ions lose energy and scatter, but do not react); Coulomb-nuclear
     interference is neglected.
     """
 
@@ -208,12 +208,19 @@ class AnalyticIonData(IonDataSource):
     def nuclear_cross_sections(
         self, eps: float, material: int, ion: IonSpecies
     ) -> NuclearCrossSections:
-        """Sum the elements' cross-sections by mass fraction; zero but for protons."""
-        if ion != PROTON or not self._nuclear:
+        """Sum the elements' cross-sections by mass fraction; zero but for nucleons."""
+        if ion not in (PROTON, NEUTRON) or not self._nuclear:
             return NuclearCrossSections(0.0, 0.0, 0.0)
         hydrogen = elastic = inelastic = 0.0
         for z, w in MATERIALS[material].composition:
             per_mb = 1.0e-27 * AVOGADRO * w / STANDARD_ATOMIC_WEIGHT[z]
+            if ion == NEUTRON:
+                a = round(STANDARD_ATOMIC_WEIGHT[z])
+                scattered, reacted = nuclear.neutron_cross_sections_mb(z, a, eps * ion.mass_ratio)
+                hydrogen += per_mb * scattered if z == 1 else 0.0
+                elastic += per_mb * scattered if z > 1 else 0.0
+                inelastic += per_mb * reacted
+                continue
             if z == 1:
                 hydrogen += per_mb * nuclear.pp_elastic_cross_section_mb(eps)
                 continue

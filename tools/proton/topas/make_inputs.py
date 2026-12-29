@@ -1,17 +1,18 @@
 """Write the TOPAS inputs the proton prototype is compared with.
 
 A zero-width monoenergetic pencil enters a 20 x 20 cm phantom; scoring is cylindrical in
-1 mm bins. Three groups:
+1 mm bins. Four groups:
 
 - ``cases``: energy deposit, deposit by the primary, and LETd, for the five cases of
   ``docs/proton-prototype.md``, and one run with electromagnetic physics alone.
 - ``origins``: the 150 MeV water case split by where the dose comes from. One thread per run:
   TOPAS's process filters recognise only one thread's processes, so parallel runs lose
   most of the split. Sixteen seeds instead.
+- ``neutrons``: the deposit by neutrons and everything they set free, for the five cases.
 - ``let``: LETd by TOPAS's default (step) scorer and by its stopping-power look-up, for all
   protons and for primaries, at several step limits, in one wide ring.
 
-Usage: ``python make_inputs.py OUTPUT_DIR [cases] [origins] [let]``, then ``run.sh``.
+Usage: ``python make_inputs.py OUTPUT_DIR [cases] [origins] [neutrons] [let]``, then ``run.sh``.
 """
 
 from __future__ import annotations
@@ -194,6 +195,17 @@ def origins() -> dict[str, str]:
     return out
 
 
+def neutrons() -> dict[str, str]:
+    """Deposit with a neutron among the ancestors, for every case."""
+    out = {}
+    for seed, (case, (energy, depth, _, slab)) in enumerate(CASES.items(), start=700):
+        name = f"neutrons_{case}"
+        out[name] = base(energy, depth, 100_000, slab, seed=seed) + scorer(
+            name, "Neu", "EnergyDeposit", 'sv:OnlyIncludeIfParticleOrAncestorNamed = 1 "neutron"'
+        )
+    return out
+
+
 def let() -> dict[str, str]:
     """LETd by both of TOPAS's definitions, against step limit and material."""
     runs: dict[str, tuple[float, int, Slab | None, float | None]] = {
@@ -216,7 +228,7 @@ def let() -> dict[str, str]:
     return out
 
 
-GROUPS = {"cases": cases, "origins": origins, "let": let}
+GROUPS = {"cases": cases, "origins": origins, "neutrons": neutrons, "let": let}
 
 
 def main() -> None:
