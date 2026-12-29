@@ -12,8 +12,8 @@ and linear-quadratic parameters in one pass.
 
 - **Range** is within 0.3 mm of TOPAS (Geant4 11.4.2) from 100 to 200 MeV, in water and
   behind bone and lung slabs. Nothing was fitted to a depth dose.
-- **Integral depth dose** up to 1 cm before the peak differs by 0.3 to 0.7 % rms, 2.0 % at
-  most; within the last centimetre by up to 2.9 %. The peak is up to 2 % high.
+- **Integral depth dose** up to 1 cm before the peak differs by 0.3 to 0.7 % rms, about
+  2 % at most; within the last centimetre by up to 2.9 %. The peak is up to 2 % high.
 - **Speed** on an RTX A6000: 4 million protons per second at 150 MeV on 2 mm voxels; an influence
   matrix of 1156 spots with 20,000 protons each takes 11 s, LET and alpha/beta included.
 - **What limits accuracy is nuclear and scattering data, not the transport.** The gaps
@@ -85,6 +85,8 @@ The energy grid is in equivalent proton energy, so one grid serves every ion.
 - LET is that of unit-density water. For protons, LETd covers primary and secondary protons.
 
 ## Comparison with TOPAS
+
+The scripts behind this section, and those that fitted the constants, are in `tools/proton/`.
 
 OpenTOPAS 4.3 with `g4em-standard_opt4`, `QGSP_BIC_HP` and high-precision elastic
 scattering, 0.05 mm cuts, water with I = 78 eV on both sides; a zero-width monoenergetic
@@ -219,8 +221,29 @@ In the order that seems most useful. Size is relative to this prototype.
 | Dij options of the main engine: stochastic truncation, masks, compact storage, region sums | small | already written for photons and electrons |
 | Validation tier against measurements and TOPAS on CT | large | the bulk of the work for a supported feature |
 | Magnetic field | small to medium | electron rotation can be reused |
-| Neutron dose | large | only as a local approximation; true neutron transport is a different project |
+| Neutron dose | small to medium | tested outside the package, see below: accurate enough and about 2 % slower |
 | Heavy ions: total cross-sections and fragmentation | large | species, stopping, scattering, queue and biology already handle any ion; carbon runs today without reactions. Needs projectile fragments and the interface changes listed above |
+
+### Neutron dose, tested
+
+Neutrons and photons from reactions deposit 0.37 % of the energy at 150 MeV in water (0.46 and
+0.07 MeV per proton in TOPAS), but far from the axis, so they matter for the halo. A patched
+copy of the engine followed the neutrons as one more queued species: free flights between
+collisions, no condensed history. A collision knocks out a proton from hydrogen, which the
+existing code transports, scatters on oxygen, or reacts with it. Water only, with cross-sections
+and reaction products from Geant4, isotropic neutron-proton scattering, and neutrons below
+3 MeV deposited on the spot.
+
+- **Dose:** 0.466 against 0.460 MeV per proton, within 7 % in every depth window; between 1 and
+  9.5 cm from the axis within 6 %, inside 1 cm 15 % high.
+- **Halo:** at 150 MeV the 98 % radius goes from 6 to 10 % short to 2 to 4 % short; at 200 MeV
+  from 6 to 11 % to 0 to 7 %; at 100 MeV from 2 to 6 % to within 3 %.
+- **Cost:** 1 to 2.5 % more time forward, 1.5 % for the 1156-spot matrix, which gets 5 % more
+  entries. Few protons make a neutron (roughly one in ten at 150 MeV), and a neutron
+  needs a handful of flights where a proton needs hundreds of steps.
+
+Still needed: other elements than oxygen, closed forms or tables for the neutron data, the
+reference engine, and tests. Photons are not worth it: a seventh of the neutron dose.
 
 ## Decisions for the maintainer
 

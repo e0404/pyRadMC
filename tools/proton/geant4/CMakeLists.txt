@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(proton_nuclear_dump)
+find_package(Geant4 REQUIRED)
+include(${Geant4_USE_FILE})
+foreach(program emission elastic)
+  add_executable(${program} ${program}.cc)
+  target_link_libraries(${program} ${Geant4_LIBRARIES})
+endforeach()
