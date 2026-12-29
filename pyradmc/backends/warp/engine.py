@@ -39,6 +39,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
@@ -1866,6 +1867,32 @@ def _check_majorant(books: dict[str, int]) -> None:
         )
 
 
+def _ready_kernels(
+    device: str, modules: Sequence[ModuleType], made_kernels: Sequence[wp.Kernel | None]
+) -> None:
+    """Load and look up every kernel worker threads may launch, on the calling thread.
+
+    Neither step is thread-safe in Warp. Its first lookup of a CUDA kernel inserts
+    into a process-wide table without a lock (``wp_cuda_get_kernel`` in ``warp.cu``,
+    Warp 1.16.0) that every launch reads: two batch lanes colliding there left a run
+    looping for ever in the lookup. After this call the workers only read the table.
+
+    ``modules`` are Python modules whose module-level kernels are all taken, launched
+    or not (about 0.05 ms a kernel); ``made_kernels`` are the ones built by a factory,
+    which no module attribute names. Constructing a :class:`warp.Launch` is Warp's
+    public way to resolve a kernel without running it.
+    """
+    target = wp.get_device(device)
+    block_dim = 1 if target.is_cpu else 256  # wp.launch's own defaults
+    for module in modules:
+        for kernel in vars(module).values():
+            if isinstance(kernel, wp.Kernel):
+                wp.Launch(kernel, target, block_dim=block_dim)
+    for kernel in made_kernels:
+        if kernel is not None:
+            wp.Launch(kernel, target, block_dim=block_dim)
+
+
 def _launch(kernel, dim, inputs, device: str, stream, max_blocks: int = 0) -> None:
     """Launch on the device's current stream, or on an explicit lane stream.
 
@@ -3567,8 +3594,6 @@ class WarpEngine:
                 wp.array(source.selection_cdf.astype(np.float32), dtype=float, device=device),
             )
             emitted = counters.book("emitted")
-            if lanes > 1:  # warp module loading is not thread-safe
-                wp.load_module(segments_module, device=device)
 
         n_voxels = scoring.n_voxels
         # Dose finalize on the device: per-voxel batch sums of dose and dose^2, folded
@@ -3589,12 +3614,16 @@ class WarpEngine:
         emitter = ProgressEmitter(progress, n_histories)
 
         if lanes > 1:
-            # Lanes launch from their own host threads and warp module loading is
-            # not thread-safe: load the selected model's electron kernel module
-            # here (the shared module for the default models, else its own).
-            for kernel in self._kernels_for(tab, device, matching_tolerance):
-                if kernel is not None:
-                    wp.load_module(kernel.module, device=device)
+            # Lanes launch from their own host threads: every kernel they can reach
+            # is loaded and looked up here first (see _ready_kernels).
+            lane_modules: list[ModuleType] = [kernels]
+            if is_segment_plan:
+                lane_modules.append(segments_module)
+            _ready_kernels(
+                device,
+                lane_modules,
+                [generator, *self._kernels_for(tab, device, matching_tolerance)],
+            )
             # Shared counters use integer atomics and therefore need only one clear
             # for the whole concurrent run (done above). Each lane owns the state
             # whose writes are not commutative (queues, RNG slots, and its batch dose
@@ -5113,47 +5142,50 @@ class WarpEngine:
             emitter=emitter,
             reduction=reduction,
         )
-        # Kernel modules are loaded up front whenever any host thread beyond this
-        # one will launch (device workers or batch lanes): warp's module loading is
-        # not thread-safe. Everything after takes its device explicitly, so the
-        # threads share no warp state.
+        # Every kernel is loaded and looked up here whenever any host thread beyond
+        # this one will launch (device workers or batch lanes): neither is thread-safe
+        # in warp (see _ready_kernels). Everything after takes its device explicitly,
+        # so the threads share no warp state.
         if len(device_list) > 1 or concurrent_batches > 1:
             # A non-default physics model has its kernel in a module of its own
-            # (kernels.make_photon_kernel, kernels.make_electron_kernel); load
-            # those too.
+            # (kernels.make_photon_kernel, kernels.make_electron_kernel); a wrapped
+            # user sampler becomes a kernel here, not on the first worker to need it.
             codes = _kernel_physics_codes(resolved)
-            model_kernels = (
-                kernels.make_photon_kernel(codes["pair"]),
+            made_kernels = [
+                kernels.make_photon_kernel(codes["pair"], codes["air_gap"]),
                 *(
                     kernels.make_electron_kernel(
                         codes["bremsstrahlung"],
                         codes["positron"],
+                        codes["air_gap"],
                         field=self._field_kernel,
                         matching=matching_tolerance >= 0.0,
                         leptons=leptons,
                     )
                     for leptons in _lepton_launches(codes["positron"])
                 ),
-            )
-            for d in device_list:
-                wp.load_module(kernels, device=d)
-                if aperture.is_device_edge_set(source):
-                    wp.load_module(aperture, device=d)
-                if truncation_mode == "stochastic":
-                    wp.load_module(sparsify, device=d)
-                if regions is not None:
-                    from pyradmc.backends.warp import region_tally
+            ]
+            if source.warp_beamlet_sampler is not None:
+                made_kernels.append(
+                    kernels.make_beamlet_generator_kernel(source.warp_beamlet_sampler)
+                )
+            worker_modules: list[ModuleType] = [kernels]
+            if aperture.is_device_edge_set(source):
+                worker_modules.append(aperture)
+            if truncation_mode == "stochastic":
+                worker_modules.append(sparsify)
+            if regions is not None:
+                from pyradmc.backends.warp import region_tally
 
-                    wp.load_module(region_tally, device=d)
-                if stored_voxels is not None or storage == "compact":
-                    wp.load_module(dij_output, device=d)
-                for model_kernel in model_kernels:
-                    wp.load_module(model_kernel.module, device=d)
+                worker_modules.append(region_tally)
+            if stored_voxels is not None or storage == "compact":
+                worker_modules.append(dij_output)
             if type(source) is SegmentedFanSource:
                 from pyradmc.backends.warp import segments
 
-                for d in device_list:
-                    wp.load_module(segments, device=d)
+                worker_modules.append(segments)
+            for d in device_list:
+                _ready_kernels(d, worker_modules, made_kernels)
         if len(device_list) == 1:
             shard_results = [self._run_dij_shard(device_list[0], _next_group, **args)]
         else:

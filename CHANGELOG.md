@@ -535,6 +535,14 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Fixed
 
+- A CUDA run on more than one worker thread (`concurrent_batches` above 1, or several
+  `devices`) could hang for ever, without an error, at its first launches. Warp's first
+  lookup of a kernel writes to a table it does not lock (seen in Warp 1.16.0), and two
+  threads could collide there. The Warp engine now looks up every kernel on the calling
+  thread before the workers start; this also covers the kernels of custom samplers and
+  of the Dij air-gap models, which a worker used to build or load itself, and those of
+  the in-kernel aperture edges. No dose changes.
+
 - **Warp scatters electrons in a transported air gap with air's own table (Warp only,
   2026-12-26).** With `air_gap="transport"` the Goudsmit-Saunderson grid held the voxel
   materials alone, so air outside a phantom without air read another material's table. The
