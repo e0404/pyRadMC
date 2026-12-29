@@ -7,7 +7,9 @@ import math
 import numpy as np
 import pytest
 
-from pyradmc.data.ions import PROTON
+from pyradmc.data.ions import PROTON, AnalyticIonData, build_ion_tables
+from pyradmc.data.materials import WATER
+from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.physics.ion import (
     nucleus_elastic,
     proton_proton_elastic,
@@ -16,6 +18,8 @@ from pyradmc.physics.ion import (
     sample_hard_deflection,
     sample_soft_deflection,
 )
+from pyradmc.rng.host import HostRNG
+from pyradmc.transport.ion import transport_ion_history
 from tests.conftest import SEED
 
 N = 40_000
@@ -108,3 +112,22 @@ def test_exponential_cosine_mean(slope: float) -> None:
     cosine = 1.0 - np.array([sample_exponential_cosine(slope, rng) for _ in range(N)])
     expected = 1.0 / math.tanh(slope) - 1.0 / slope
     assert cosine.mean() == pytest.approx(expected, abs=4.0 * cosine.std() / math.sqrt(N))
+
+
+def test_a_beam_along_a_voxel_edge_is_transported() -> None:
+    """On two faces at once the planned step can be zero; the history goes on.
+
+    One nudge leaves the first face and the proton is still exactly on the second, zero
+    distance away: a quarter of the histories of a pencil beam aimed along an edge.
+    """
+    tables = build_ion_tables(AnalyticIonData(nuclear_interactions=False), 60.0, materials=[WATER])
+    grid = VoxelGrid.uniform_water((4, 4, 40), (1.0, 1.0, 0.1), (-2.0, -2.0, 0.0))
+    rng = HostRNG()
+    scored: list[float] = []
+    for history in range(20):
+        escaped, neutral = transport_ion_history(
+            0, 50.0, (0.0, 0.0, -1.0), (0.0, 0.0, 1.0), grid, tables,
+            rng.init_state(SEED, history), lambda *deposit: scored.append(deposit[3]),
+        )  # fmt: skip
+        assert escaped == neutral == 0.0
+    assert math.fsum(scored) == pytest.approx(20 * 50.0, rel=1e-12)

@@ -446,7 +446,7 @@ def ion_kernel(
         z += chord * uz + nz
         walked = first + chord + wp.abs(nx * ux + ny * uy + nz * uz)
 
-        mid = stop + (_value(tab, row, i, w, _STOP) - stop) * walked / plan
+        mid = stop + (_value(tab, row, i, w, _STOP) - stop) * walked / wp.max(plan, 1.0e-30)
         path = rho * walked
         loss = sample_energy_loss(
             mid * path, _value(tab, row, i, w, _STRAG2) * path,

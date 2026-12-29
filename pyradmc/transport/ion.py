@@ -197,7 +197,8 @@ def _steps(
             x, y, z = x + rest * ux, y + rest * uy, z + rest * uz
 
         # Stopping power at the middle of the walked, not the planned, path.
-        mid = stop + (q("stop") - stop) * walked / plan
+        # On two faces at once the plan is zero, and so is the difference.
+        mid = stop + (q("stop") - stop) * walked / max(plan, 1.0e-30)
         loss = sample_energy_loss(
             mid * rho * walked, q("strag2") * rho * walked, q("strag3") * rho * walked, t, rng
         )
