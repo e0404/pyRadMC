@@ -52,6 +52,13 @@ parameters and formulations, each cited at its point of use — includes:
     Motz, Olsen & Koch (1969), doi:10.1103/RevModPhys.41.581
     Eyges (1948), doi:10.1103/PhysRev.74.1534
     Woodcock et al. (1965), ANL-7050
+    Constants fitted to NIST PSTAR proton stopping powers (doi:10.18434/T4NC7P)
+    Constants fitted to nucleon cross-sections, reaction products and elastic scattering of
+        Geant4 11.4.2 (Barashenkov evaluation, binary cascade, CHIPS)
+    Neutron cross-sections of C, N, O, P and Ca from 0.5 to 20 MeV, averaged onto 12 energies
+        from ENDF/B-VIII.0 (Brown et al., Nucl. Data Sheets 148 (2018) 1)
+    Charagi & Gupta (1990), doi:10.1103/PhysRevC.41.1610; Hackenburg (2006),
+        doi:10.1103/PhysRevC.73.044002; Tripathi et al. (1996), nucleon and ion cross-sections
     Siebers et al. (2000), restricted stopping-power ratios for dose-to-water
     Ali & Rogers (2012), analytic MV photon spectrum parameterization
 

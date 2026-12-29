@@ -1,6 +1,6 @@
 """Ion interaction data (proton prototype; docs/proton-prototype.md).
 
-Research code outside the package's certified scope (AGENTS.md section 6).
+Research code: in scope, not certified, not public API (AGENTS.md sections 1 and 8).
 """
 
 from pyradmc.data.ions.nuclear import ExponentialCascade, HistogramModel, InelasticModel

@@ -1,16 +1,14 @@
 r"""Nuclear interactions of ions: cross-sections and the inelastic emission model.
 
-Cross-sections are a universal law times a correction that carries it onto evaluated
-data where there is any, the scheme the tabulated electron scattering power uses:
+Cross-sections are closed forms, except for slow neutrons:
 
-- **Reaction**: Tripathi, Cucinotta & Wilson, Nucl. Instrum. Meth. B 117 (1996) 347,
-  doi:10.1016/0168-583X(96)00331-X, for any projectile and target. For protons it is
-  multiplied by the ratio to Barashenkov's evaluation at C, N, O, P and Ca, interpolated
-  in energy and target charge.
-- **Proton-nucleus elastic**: the same evaluation, ``sigma / A`` interpolated.
-- **Proton-proton elastic**: the same evaluation, isotropic in the centre of mass.
-- **Neutrons**: evaluated tables below 20 MeV, the same evaluation as protons above,
-  ``sigma / A^{2/3}`` interpolated in energy and target charge.
+- **Reaction**: for nucleons a fit in energy and mass number. For heavier ions Tripathi,
+  Cucinotta & Wilson, Nucl. Instrum. Meth. B 117 (1996) 347,
+  doi:10.1016/0168-583X(96)00331-X, for any projectile and target.
+- **Nucleon-nucleus elastic**: a fit in energy and mass number.
+- **Proton-proton elastic**: a fit in energy, isotropic in the centre of mass.
+- **Neutrons on nuclei below 20 MeV**: ENDF/B-VIII.0 averaged onto 12 energies.
+- **Neutron-proton elastic**: effective-range theory and Charagi & Gupta's formula, unfitted.
 
 What an inelastic event emits is an :class:`InelasticModel`: per product and incident
 energy, a multiplicity histogram in ``x = T_out / T_in`` with a mean direction cosine.
@@ -23,7 +21,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -45,57 +43,55 @@ __all__ = [
     "elastic_shape",
     "inelastic_cross_section_mb",
     "neutron_cross_sections_mb",
+    "np_elastic_cross_section_mb",
     "nuclear_mass_mev",
+    "nucleon_elastic_mb",
+    "nucleon_reaction_mb",
     "pp_elastic_cross_section_mb",
 ]
 
 _AMU_MEV = 931.494_102
+_NUCLEON_MASS_MEV = 938.918
+_HBAR_C_MEV_FM = 197.327
 Histogram = npt.NDArray[np.float64]
 
-# Barashenkov evaluation as tabulated by Geant4 11.4.2's G4BGGNucleonInelasticXS and
-# G4BGGNucleonElasticXS, read 2026-12-28; mb, for the target of mass number A.
-_ANCHOR_E = np.array([10, 15, 20, 30, 40, 50, 70, 100, 125, 150, 175, 200, 225, 250.0])
-_REACTION: dict[int, tuple[int, list[float]]] = {
-    6: (12, [162, 330, 440, 420, 370, 320, 263, 222, 214, 211, 207, 210, 209, 208]),
-    7: (14, [242, 440, 490, 462, 425, 377, 303, 270, 264, 252, 245, 245, 242, 240]),
-    8: (16, [285, 485, 535, 500, 432, 390, 320, 293, 286, 279, 278, 276, 273, 270]),
-    15: (31, [507, 730, 815, 777, 677, 607, 508, 465, 455, 454, 454, 450, 450, 449]),
-    20: (40, [560, 800, 900, 895, 800, 715, 605, 573, 552, 540, 540, 535, 532, 530]),
-}
-_ELASTIC: dict[int, tuple[int, list[float]]] = {
-    6: (12, [900, 1040, 1015, 870, 740, 620, 437, 253, 170, 125, 100, 84, 78, 72]),
-    7: (14, [966, 1040, 1060, 963, 835, 713, 502, 282, 182, 132, 110, 100, 93, 86]),
-    8: (16, [1021, 1085, 1125, 1055, 963, 817, 605, 352, 234, 159, 120, 102, 97, 92]),
-    15: (31, [1118, 1188, 1170, 1338, 1366, 1262, 993, 623, 433, 301, 231, 186, 183, 180]),
-    20: (40, [1282, 1330, 1215, 1405, 1560, 1465, 1200, 767, 550, 400, 301, 255, 248, 240]),
-}
+# Fitted by tools/proton/fit_cross_sections.py, 2026-12-29, to the nucleon-nucleus cross-sections
+# of Geant4 11.4.2 for C, N, O, P and Ca from 10 (neutrons 20) to 250 MeV, Barashenkov's
+# evaluation. The formulas are at nucleon_reaction_mb, nucleon_elastic_mb and
+# pp_elastic_cross_section_mb.
+_REACTION = (45.4, 0.138, 2.7, 70.1, -0.148, 34.9, 2.65, 12.4, 4.58)
+_ELASTIC = (14.3, 0.346, 228.0, -0.0762, 66.8, 0.253, 1.38, 0.249, 0.638, 3.65, 1.3, 1.48)
+_PP_ELASTIC = (23.0, 3080.0, 60.2, 1.37)
 
-_PP_ELASTIC = np.array(
-    [298, 202, 149, 93.8, 66.5, 51.1, 35.7, 27.3, 24.7, 23.6, 23.2, 23.0, 23.0, 23.0]
-)
-
-# Neutrons: mass number, elastic and reaction cross-section in mb. Up to 14 MeV the evaluated
-# library G4NDL 4.7.1, averaged over ln E within +-15 % to smooth its resonances; above, the
-# Barashenkov evaluation. Read from Geant4 11.4.2, 2026-12-29.
-_NEUTRON_E = np.array([0.5, 1, 2, 3, 5, 7, 10, 14, 20, 30, 50, 70, 100, 125, 150, 200, 250.0])
-_NEUTRON: dict[int, tuple[int, list[float], list[float]]] = {
-    1: (1, [6149, 4257, 2908, 2284, 1625, 1261, 937, 689, 422, 279, 159, 108, 72.7, 57.9, 49.2,
-            40.2, 36.3], [0.0] * 17),
-    6: (12, [3399, 2576, 1790, 2035, 1289, 1037, 731, 910, 945, 860, 610, 430, 247, 164, 120, 84,
-             72], [0, 0, 0, 0, 59, 297, 511, 487, 510, 430, 330, 270, 228, 221, 216, 210, 208]),
-    7: (14, [2570, 1787, 1644, 1278, 1111, 991, 852, 975, 970, 940, 703, 495, 276, 176, 126,
-             100, 86], [35, 16, 114, 264, 316, 403, 492, 598, 580, 485, 387, 310, 276, 270, 258,
-                        245, 240]),
-    8: (16, [6575, 4687, 1592, 1767, 1420, 849, 784, 929, 1010, 1025, 787, 580, 345, 229, 156,
-             102, 92], [0, 0, 0, 1, 52, 231, 561, 678, 650, 530, 420, 345, 300, 292, 282, 276,
-                        270]),
-    15: (31, [4302, 3950, 3097, 2548, 1655, 1157, 834, 757, 999, 1277, 1226, 962, 597, 414,
-              291, 186, 185], [0, 0, 434, 689, 1044, 1143, 1200, 1149, 986, 839, 642, 538, 491, 474,
-                               464, 450, 445]),
-    20: (40, [1415, 3805, 3172, 3258, 2273, 1679, 1315, 983, 990, 1320, 1410, 1165, 740, 526, 380,
-              240, 235], [0, 1, 50, 294, 1086, 1284, 1287, 1227, 1125, 980, 770, 640, 600, 576,
-                          560, 550, 535]),
-}  # fmt: skip
+# Slow neutrons, where resonances rule out a formula: elastic and reaction cross-section in mb by
+# target charge, ENDF/B-VIII.0 averaged over ln T between the midpoints of this grid and
+# rounded (tools/proton/average_neutrons.py, 2026-12-29).
+_SLOW_NEUTRON_MEV = (0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 14.0, 20.0)
+_SLOW_NEUTRON = {
+    6: (
+        (3430, 3050, 2590, 2110, 1790, 1990, 2220, 1190, 1030, 740, 913, 936),
+        (0, 0, 0, 0, 0, 0, 0, 73, 308, 493, 486, 503),
+    ),
+    7: (
+        (2550, 1950, 1750, 1980, 1590, 1280, 1440, 1070, 982, 853, 972, 980),
+        (32, 75, 17, 86, 115, 242, 440, 303, 399, 487, 596, 546),
+    ),
+    8: (
+        (6750, 2800, 4220, 2700, 1410, 1650, 2430, 1300, 836, 779, 935, 1040),
+        (0, 0, 0, 0, 0, 0, 49, 66, 300, 572, 671, 616),
+    ),
+    15: (
+        (3600, 2630, 3340, 3040, 2420, 2180, 1930, 1700, 1340, 1030, 961, 1020),
+        (0, 0, 0, 50, 438, 800, 827, 832, 890, 965, 910, 825),
+    ),
+    20: (
+        (3150, 3150, 3150, 3150, 3150, 3280, 2970, 2210, 1680, 1300, 942, 899),
+        (0, 0, 0, 2, 41, 253, 729, 1130, 1310, 1300, 1240, 1160),
+    ),
+}
+_SLOW_NEUTRON_MASS = {6: 12, 7: 14, 8: 16, 15: 31, 20: 40}
+_FAST_NEUTRON_MEV = 30.0
+"""From here up neutrons take the formulas; between the last grid point and here, a blend."""
 
 _RMS_RADIUS_FM = {
     (1, 1): 0.84, (1, 2): 2.128, (2, 4): 1.676, (6, 12): 2.471, (7, 14): 2.57,
@@ -146,42 +142,74 @@ def _tripathi(ion: IonSpecies, z: int, a: int, energy_per_u: float) -> float:
     return float(10.0 * math.pi * 1.1**2 * (p3 + t3 + delta) ** 2 * (1.0 - barrier / e_cm))
 
 
-def _anchored(
-    table: Mapping[int, tuple[int, list[float]]], z: int, energy: float, law: Histogram
+def nucleon_reaction_mb(
+    energy: float, a: float, *, neutron: bool, constants: Sequence[float] = _REACTION
 ) -> float:
-    """Ratio of the evaluation to ``law`` at charge ``z``: linear in ln E and in ln Z."""
-    charges = sorted(table)
-    ratios = [
-        float(np.interp(math.log(energy), np.log(_ANCHOR_E), np.array(table[c][1]) / law[k]))
-        for k, c in enumerate(charges)
-    ]
-    return float(np.interp(math.log(z), np.log(charges), ratios))
+    r"""Reaction cross-section of a nucleon on a nucleus heavier than hydrogen, mb.
+
+    .. math::
+
+        \sigma = A^{2/3} \left[ c_0 \left(1 - c_1 (12/A)^{c_2}\right)
+            + \frac{c_3 (A/16)^{c_4}}{1 + (T / c_5)^{c_6}} \right] g(T)
+
+    a plateau and the rise below 100 MeV, one curve for both nucleons, with the Coulomb
+    barrier ``g = 1 / (1 + exp((c_7 - T) / c_8))`` for protons only.
+
+    Stated approximation: a fit in ``T`` and ``A`` (see the constants). From 30 to 250 MeV
+    it is within 2.9 % rms of the evaluation for protons and 4.2 % for neutrons, element by
+    element, and within 12 % down to 15 MeV. At 10 MeV it is 32 % above for C and 23 % below for
+    P, where ENDF/B-VIII.0 and that evaluation are themselves up to a factor of two apart.
+    """
+    c = constants
+    plateau = c[0] * (1.0 - c[1] * (12.0 / a) ** c[2])
+    rise = c[3] * (a / 16.0) ** c[4] / (1.0 + (energy / c[5]) ** c[6])
+    gate = 1.0 if neutron else 1.0 / (1.0 + math.exp((c[7] - energy) / c[8]))
+    return float(a ** (2.0 / 3.0) * (plateau + rise) * gate)
 
 
-_REACTION_LAW = np.array(
-    [
-        [_tripathi(PROTON, c, _REACTION[c][0], float(e)) for e in _ANCHOR_E]
-        for c in sorted(_REACTION)
-    ]
-)
-_ELASTIC_LAW = np.array([[float(_ELASTIC[c][0])] * _ANCHOR_E.size for c in sorted(_ELASTIC)])
+def nucleon_elastic_mb(energy: float, a: float, constants: Sequence[float] = _ELASTIC) -> float:
+    r"""Nuclear elastic cross-section of a nucleon on a nucleus heavier than hydrogen, mb.
+
+    With ``m = A / 16``,
+
+    .. math::
+
+        \sigma = A^{2/3} \left( c_0 m^{c_1} + c_2 m^{c_3}
+            e^{-(T / c_4 m^{c_5})^{c_6 m^{c_7}}} \right) \left(1 - c_8
+            e^{-(\ln (T / c_9 m^{c_{10}}) / c_{11})^2}\right)
+
+    the diffraction plateau and its fall, and the dip where the wave through the nucleus and
+    the one around it cancel. One curve for both nucleons.
+
+    Stated approximation: a fit in ``T`` and ``A`` (see the constants). From 30 to 250 MeV it is
+    within 5.2 % rms of the evaluation for protons and 4.1 % for neutrons (N 7 %).
+    """
+    c, m = constants, a / 16.0
+    fall = math.exp(-((energy / (c[4] * m ** c[5])) ** (c[6] * m ** c[7])))
+    dip = c[8] * math.exp(-((math.log(energy / (c[9] * m ** c[10])) / c[11]) ** 2))
+    high = (c[0] * m ** c[1] + c[2] * m ** c[3] * fall) * (1.0 - dip)
+    return float(a ** (2.0 / 3.0) * high)
 
 
 def inelastic_cross_section_mb(ion: IonSpecies, z: int, a: int, energy: float) -> float:
     """Reaction cross-section in mb at ``energy`` MeV per nucleon.
 
     Zero on hydrogen: right for protons below the pion threshold, a stated approximation
-    for heavier ions. Below the lowest anchor (10 MeV) the ratio is held.
+    for heavier ions.
     """
     if z == 1:
         return 0.0
-    bare = _tripathi(ion, z, a, energy)
-    return bare if ion.a != 1 else bare * _anchored(_REACTION, z, energy, _REACTION_LAW)
+    if ion.a == 1:
+        return nucleon_reaction_mb(energy, a, neutron=False)
+    return _tripathi(ion, z, a, energy)
 
 
 def elastic_cross_section_mb(z: int, a: int, energy: float) -> float:
-    """Proton-nucleus nuclear elastic cross-section, mb; ``sigma / A`` interpolated."""
-    return 0.0 if z == 1 else a * _anchored(_ELASTIC, z, energy, _ELASTIC_LAW)
+    """Proton-nucleus nuclear elastic cross-section, mb.
+
+    Held at its 10 MeV value below, where the Coulomb barrier is not modelled.
+    """
+    return 0.0 if z == 1 else nucleon_elastic_mb(max(energy, 10.0), a)
 
 
 def elastic_shape(a: float) -> tuple[float, float, float]:
@@ -199,33 +227,71 @@ def elastic_shape(a: float) -> tuple[float, float, float]:
     return 39.0e-6 * float(a ** (1.0 / 3.0)), 0.05, 18.4e-6
 
 
-def pp_elastic_cross_section_mb(energy: float) -> float:
-    """Proton-proton elastic cross-section, mb: the same evaluation, log-log interpolated.
+def pp_elastic_cross_section_mb(energy: float, constants: Sequence[float] = _PP_ELASTIC) -> float:
+    r"""Proton-proton elastic cross-section, mb: :math:`c_0 + (c_1/T) e^{-(T/c_2)^{c_3}}`.
 
-    Held at its 10 MeV value below: such a collision moves energy over less than the
-    range of a 10 MeV proton, 1.2 mm.
+    Stated approximation: a fit to the same evaluation, within 1.1 % from 30 to 250 MeV and
+    2.6 % from 10 MeV. Held at its 10 MeV value below: such a collision moves energy over less
+    than the range of a 10 MeV proton, 1.2 mm.
     """
-    log_sigma = np.interp(math.log(energy), np.log(_ANCHOR_E), np.log(_PP_ELASTIC))
-    return math.exp(float(log_sigma))
+    c, t = constants, max(energy, 10.0)
+    return float(c[0] + c[1] / t * math.exp(-((t / c[2]) ** c[3])))
+
+
+def np_elastic_cross_section_mb(energy: float) -> float:
+    r"""Neutron-proton elastic cross-section, mb, from two published closed forms.
+
+    Up to 20 MeV effective-range theory for the two S waves,
+
+    .. math::
+
+        \sigma = \pi \left[ \frac{3}{k^2 + (1/a_t - r_t k^2/2)^2}
+            + \frac{1}{k^2 + (1/a_s - r_s k^2/2)^2} \right],
+
+    with the scattering lengths and effective ranges of Hackenburg, Phys. Rev. C 73 (2006)
+    044002, doi:10.1103/PhysRevC.73.044002; above, the formula of Charagi & Gupta, Phys.
+    Rev. C 41 (1990) 1610, doi:10.1103/PhysRevC.41.1610. Nothing is fitted here. Within
+    2 % of ENDF/B-VIII.0 up to its end at 20 MeV, and of Barashenkov's evaluation from 70 to 250
+    MeV. Between them the latter is lower, by 12 % at 20 MeV, where ENDF supports the formula.
+    """
+    if energy < 20.0:
+        k2 = _NUCLEON_MASS_MEV * energy / (2.0 * _HBAR_C_MEV_FM**2)
+        waves = [
+            weight / (k2 + (1.0 / length - 0.5 * effective * k2) ** 2)
+            for weight, length, effective in ((3.0, 5.4112, 1.7436), (1.0, -23.7148, 2.750))
+        ]
+        return 10.0 * math.pi * sum(waves)
+    beta = math.sqrt(1.0 - (1.0 + energy / _NUCLEON_MASS_MEV) ** -2)
+    return -70.67 - 18.18 / beta + 25.26 / beta**2 + 113.85 * beta
 
 
 def neutron_cross_sections_mb(z: int, a: int, energy: float) -> tuple[float, float]:
     """Elastic and reaction cross-section of a neutron of ``energy`` MeV, mb.
 
-    ``sigma / A^{2/3}`` linear in ln E and ln Z between the tabulated elements, held outside
-    them and outside 0.5 to 250 MeV. Radiative capture is left out: below 1 mb here.
+    On nuclei, from 30 MeV up, the formulas the protons use. Up to 20 MeV the averaged table,
+    ``sigma / A^{2/3}`` linear in ln T and ln Z between its elements and held outside them;
+    linear in ln T between the two. Averaging removes the resonances: right for a mean free path
+    over many collisions, not for the transmission through a thin layer. Radiative capture is
+    left out: below 1 mb here.
     """
-    charges = [1] if z == 1 else sorted(c for c in _NEUTRON if c > 1)
-    at = [
-        [float(np.interp(math.log(energy), np.log(_NEUTRON_E), column)) for column in columns]
-        for columns in (_NEUTRON[c][1:] for c in charges)
-    ]
-    areas = np.array([_NEUTRON[c][0] ** (2.0 / 3.0) for c in charges])
-    elastic, reaction = (
-        a ** (2.0 / 3.0) * float(np.interp(math.log(z), np.log(charges), column / areas))
-        for column in np.array(at).T
-    )
-    return elastic, reaction
+    if z == 1:
+        return np_elastic_cross_section_mb(energy), 0.0
+    if energy >= _FAST_NEUTRON_MEV:
+        return nucleon_elastic_mb(energy, a), nucleon_reaction_mb(energy, a, neutron=True)
+    fast = neutron_cross_sections_mb(z, a, _FAST_NEUTRON_MEV)
+    grid = np.log((*_SLOW_NEUTRON_MEV, _FAST_NEUTRON_MEV))
+    charges = sorted(_SLOW_NEUTRON)
+    out = []
+    for channel in (0, 1):
+        slow = [
+            float(np.interp(math.log(energy), grid[:-1], _SLOW_NEUTRON[c][channel]))
+            / _SLOW_NEUTRON_MASS[c] ** (2.0 / 3.0)
+            for c in charges
+        ]
+        value = a ** (2.0 / 3.0) * float(np.interp(math.log(z), np.log(charges), slow))
+        blend = max(0.0, (math.log(energy) - grid[-2]) / (grid[-1] - grid[-2]))
+        out.append((1.0 - blend) * value + blend * fast[channel])
+    return out[0], out[1]
 
 
 class InelasticModel(ABC):

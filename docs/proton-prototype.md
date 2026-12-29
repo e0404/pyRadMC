@@ -1,8 +1,8 @@
 # Proton transport prototype
 
-**Status: a prototype on a branch, not a supported feature.** Hadron beams are out of
-scope under `AGENTS.md` section 6; this page is what the maintainer asked for in order to
-judge whether that should change. Nothing here is validated for any clinical use.
+**Status: a prototype on a branch, not a supported feature and not certified.** Proton and
+ion beams have been in scope since 2026-12-29 (`AGENTS.md` section 1); this page is the study
+that decision was based on. Nothing here is validated for any clinical use.
 
 ## Where it stands
 
@@ -63,13 +63,13 @@ synthetic phantom:
 
 | Process | Model | Source |
 |---|---|---|
-| Stopping power | Bethe with density effect, scaled to PSTAR at anchor energies; PSTAR's shape below 1 MeV; Barkas effective charge for ions | analytic |
+| Stopping power | Bethe with density effect and a shell correction; Varelas-Biersack form below 1 MeV; Barkas effective charge for ions | closed form, two constants per medium fitted to PSTAR |
 | Straggling | shifted log-normal with the exact mean, variance and third cumulant of the collision spectrum | analytic |
 | Coulomb scattering | small angles condensed, large angles as discrete screened Rutherford events | analytic |
-| Elastic on hydrogen | isotropic in the centre of mass; both protons are followed | cross-section table |
-| Elastic on nuclei | two exponentials in momentum transfer, diffraction peak and wide angles; the recoil stays | cross-section table; shape fitted to Geant4 for C, N, O, P and Ca |
-| Inelastic | Tripathi's formula scaled to evaluated values; inclusive emission of protons, deuterons, alphas and neutrons | closed form fitted to Geant4's binary cascade for C, N, O, P and Ca, or histograms |
-| Neutrons | free flights; elastic on hydrogen and nuclei, reactions | evaluated tables; same closed form or histograms |
+| Elastic on hydrogen | isotropic in the centre of mass; both protons are followed | closed form fitted to an evaluation |
+| Elastic on nuclei | two exponentials in momentum transfer, diffraction peak and wide angles; the recoil stays | closed forms; cross-section fitted to an evaluation, shape to Geant4, for C, N, O, P and Ca |
+| Inelastic | cross-section fitted for nucleons, Tripathi's formula for heavier ions; inclusive emission of protons, deuterons, alphas and neutrons | closed form fitted to Geant4's binary cascade for C, N, O, P and Ca, or histograms |
+| Neutrons | free flights; elastic on hydrogen and nuclei, reactions | published formulas on hydrogen; on nuclei averaged ENDF/B-VIII.0 below 20 MeV, the nucleon fits above; same emission |
 
 Two interfaces keep the data open. `IonDataSource` supplies stopping, scattering and
 cross-sections per species and material. `InelasticModel` supplies emission as histograms
@@ -80,6 +80,11 @@ The energy grid is in equivalent proton energy, so one grid serves every ion.
 ### Stated approximations
 
 - Knock-on electrons are deposited where they are made.
+- Cross-sections on nuclei are one fit in energy and mass number. From 30 to 250 MeV they are
+  within 2 to 3 % rms of the evaluation for proton reactions and 3 to 5 % for proton elastic
+  scattering, up to 9 % at single energies. At 10 MeV proton reactions are up to 32 % off, where
+  ENDF and that evaluation differ by up to a factor of two. Below 20 MeV neutrons use averaged
+  evaluated data instead. See `pyradmc/data/ions/nuclear.py`.
 - Photons from reactions leave without a dose; their energy is booked. Neutrons are followed
   down to 0.5 MeV; see [Neutron dose](#neutron-dose) for their approximations.
 - The elastic shape does not depend on energy: fitted at 70 to 250 MeV, rough below 50.
@@ -100,11 +105,11 @@ beam, 1 mm bins, 1 to 2 x 10^5 TOPAS histories and 2 x 10^6 of ours.
 
 | Case | R80, this engine | R80, TOPAS | Peak ratio | Radius holding half the dose, 1 cm before the peak |
 |---|---|---|---|---|
-| 100 MeV, water | 77.53 mm | 77.60 mm | 1.018 | 1.75 / 1.70 mm |
-| 150 MeV, water | 158.35 mm | 158.67 mm | 1.016 | 4.11 / 4.00 mm |
-| 200 MeV, water | 260.60 mm | 260.82 mm | 1.004 | 7.13 / 7.01 mm |
-| 150 MeV, 3 cm bone at 3 cm | 138.18 mm | 138.44 mm | 1.006 | 4.13 / 4.02 mm |
-| 150 MeV, 6 cm lung at 3 cm | 202.83 mm | 203.03 mm | 0.999 | 4.78 / 4.68 mm |
+| 100 MeV, water | 77.54 mm | 77.60 mm | 1.017 | 1.75 / 1.70 mm |
+| 150 MeV, water | 158.42 mm | 158.67 mm | 1.016 | 4.08 / 4.00 mm |
+| 200 MeV, water | 260.68 mm | 260.82 mm | 1.003 | 7.12 / 7.01 mm |
+| 150 MeV, 3 cm bone at 3 cm | 138.25 mm | 138.44 mm | 1.007 | 4.12 / 4.02 mm |
+| 150 MeV, 6 cm lung at 3 cm | 202.86 mm | 203.03 mm | 1.002 | 4.77 / 4.68 mm |
 
 Depth dose, its difference and LETd for the five cases (slabs shaded):
 
@@ -150,8 +155,8 @@ What the differences come from, tested one at a time at 150 MeV:
 dose: 16 constants for C, N, O, P and Ca. Its first version had angles that ignored the beam
 energy, which made the halo 16 to 22 % too wide near the entrance, and no shelf of protons
 knocked out near full energy, which made it 6 to 13 % too narrow deeper in. The alternatives,
-run through the same five cases without neutrons (difference in the radius holding 98 % of the
-dose):
+run through the same five cases without neutrons, and with cross-sections still interpolated
+from the evaluation (difference in the radius holding 98 % of the dose):
 
 | Emission model | 5 to 15 % of the range | 50 to 85 % of the range | Depth dose, rms |
 |---|---|---|---|
@@ -187,8 +192,10 @@ A neutron is one more queued species. It flies straight between collisions (Wood
 so voxel faces cost nothing) and knocks a proton out of hydrogen, scatters on a nucleus, or
 reacts. Its charged products are transported by the code that was already there.
 
-- **Cross-sections:** evaluated data (G4NDL) from 0.5 to 14 MeV, averaged over resonances, and
-  Barashenkov's evaluation above, for H, C, N, O, P and Ca.
+- **Cross-sections:** on hydrogen effective-range theory and, from 20 MeV, the formula of Charagi
+  and Gupta, neither fitted here; at 20 MeV they are 1.4 % below ENDF/B-VIII.0. On nuclei
+  ENDF/B-VIII.0 for C, N, O, P and Ca averaged onto 12 energies from 0.5 to 20 MeV, which keeps
+  the broad structure and drops the resonances, and from 30 MeV the fits that protons use.
 - **Emission:** 17 more constants, fitted to the same Geant4 cascade. Fast neutrons from
   neutrons follow the proton formula unchanged, by charge symmetry; only protons turning into
   neutrons and the reverse, and the evaporation yields, needed new ones.
@@ -200,15 +207,15 @@ Dose with a neutron among its ancestors, MeV per proton, against separate TOPAS 
 
 | Case | TOPAS | This engine | With Geant4's emission tables |
 |---|---|---|---|
-| 100 MeV, water | 0.140 | 0.151 (+8 %) | 0.137 (-2 %) |
-| 150 MeV, water | 0.466 | 0.495 (+6 %) | 0.457 (-2 %) |
-| 200 MeV, water | 0.991 | 1.075 (+8 %) | 1.012 (+2 %) |
-| 150 MeV, bone slab | 0.557 | 0.553 (-1 %) | 0.513 (-8 %) |
-| 150 MeV, lung slab | 0.403 | 0.437 (+8 %) | 0.404 (0 %) |
+| 100 MeV, water | 0.140 | 0.154 (+10 %) | 0.141 (+1 %) |
+| 150 MeV, water | 0.466 | 0.499 (+7 %) | 0.458 (-2 %) |
+| 200 MeV, water | 0.991 | 1.080 (+9 %) | 1.012 (+2 %) |
+| 150 MeV, bone slab | 0.557 | 0.560 (0 %) | 0.519 (-7 %) |
+| 150 MeV, lung slab | 0.403 | 0.439 (+9 %) | 0.403 (0 %) |
 
-The last column shows that the transport is right and the excess is the closed form's. In five
-rings out to 9.5 cm the closed form is between 6 % low and 17 % high. By depth it is
-about 20 % high at most, except in the first centimetres: up to 45 % there, on a small dose.
+The last column shows that the transport is right and the excess is the emission formula's. In
+five rings out to 9.5 cm the closed form is between 3 % low and 18 % high. By depth, in 2 cm
+windows, it is at most 18 % high, except in the first 4 cm: up to 56 % there, on a small dose.
 
 ![Neutron dose by depth against TOPAS, and the error of the 98 % radius with and without neutrons](assets/proton_topas_neutrons.png)
 
@@ -217,14 +224,13 @@ six depth windows from 5 to 95 % of the range, and depth dose rms):
 
 | Case | 98 % radius, without | with | Depth dose, without | with |
 |---|---|---|---|---|
-| 100 MeV, water | -6.1 to -1.6 % | -3.0 to +1.5 % | 0.31 % | 0.32 % |
-| 150 MeV, water | -9.4 to -5.9 % | -3.3 to -1.9 % | 0.33 % | 0.43 % |
-| 200 MeV, water | -11.1 to -5.3 % | -6.7 to +1.6 % | 0.73 % | 0.50 % |
-| 150 MeV, bone slab | -12.1 to -3.8 % | -4.8 to -0.6 % | 0.44 % | 0.51 % |
-| 150 MeV, lung slab | -8.8 to -1.7 % | -3.3 to +1.7 % | 0.49 % | 0.57 % |
+| 100 MeV, water | -5.7 to -2.2 % | -4.4 to +1.6 % | 0.32 % | 0.31 % |
+| 150 MeV, water | -9.6 to -6.9 % | -4.5 to -2.6 % | 0.36 % | 0.40 % |
+| 200 MeV, water | -11.1 to -5.8 % | -6.7 to +1.2 % | 0.76 % | 0.48 % |
+| 150 MeV, bone slab | -12.3 to -4.6 % | -4.7 to -0.9 % | 0.49 % | 0.48 % |
+| 150 MeV, lung slab | -8.8 to -2.3 % | -4.4 to +1.1 % | 0.49 % | 0.54 % |
 
-The depth dose of the 150 MeV cases gets slightly worse: it was already a little high
-there, and the neutrons add to it.
+The depth dose improves at 200 MeV and hardly changes in the other cases.
 
 Cost: 2 to 3 % more time forward, 1.5 % for the 1156-spot matrix, which gets 6 % more entries.
 About one proton in ten makes a neutron at 150 MeV, and a neutron needs a handful of flights
@@ -281,7 +287,7 @@ In the order that seems most useful. Size is relative to this prototype.
 | Work | Size | Why |
 |---|---|---|
 | Settle the residuals above: scattering width, peak height, halo | medium | needs measured data, not only another code |
-| ENDF/B-VIII.0 emission as an optional second model, built locally | small | independent of Geant4; read and run once outside the package. Ends at 150 MeV |
+| Data routes: ENDF/B-VIII.0 downloaded, verified and cached; Geant4 data found on the system | small to medium | the [data rule](data.md) needs them; ENDF is independent of Geant4 and was read and run once outside the package. It ends at 150 MeV |
 | Material conversion for CT: more tissues, stopping-power ratios | medium | decides range accuracy in patients; registry has few materials |
 | Air gap and range shifter | small | the electron air gap is a template |
 | Beam model fitted to measured spots and depth doses | medium | source and spectra exist, a fitting tool does not |
@@ -291,11 +297,46 @@ In the order that seems most useful. Size is relative to this prototype.
 | Magnetic field | small to medium | electron rotation can be reused |
 | Heavy ions: total cross-sections and fragmentation | large | species, stopping, scattering, queue and biology already handle any ion; carbon runs today without reactions. Needs projectile fragments |
 
-## Decisions for the maintainer
+## Decisions
 
-1. Whether hadrons enter `AGENTS.md` section 6, and as protons only or as ions.
-2. Which definition of LETd to gate against.
-3. Which reference to validate against: measurements, TOPAS, or both.
-4. Whether nuclear data may be shipped, or are built locally like the EPICS tables. The
-   default needs neither: it is constants fitted to Geant4. The licence of the ICRU 63 numbers
-   in MCsquare's files is unclear, and Geant4's says nothing about derived tables.
+Taken by the maintainer on 2026-12-29 (`docs/decisions.md`):
+
+1. Protons and ions are in scope.
+2. The arm is validated against general-purpose Monte Carlo codes, and against measurements where
+   available. Certification needs both.
+3. Nuclear data are not shipped: they are downloaded and cached, or found on the system
+   ([data](data.md)).
+
+4. **LET** is unrestricted and dose-averaged, in unit-density water, with each step's LET from the
+   stopping power. This is the harmonised definition of a European multi-centre study (Hahn et
+   al., Acta Oncol. 61 (2022) 206, doi:10.1080/0284186X.2021.1992007), which leaves the last
+   point open; Cortes-Giraldo and Carabe (Phys. Med. Biol. 60 (2015) 2645,
+   doi:10.1088/0031-9155/60/7/2645) recommend the stopping power because the result does not
+   depend on simulation parameters. The other conventions become options, see below.
+5. **The analytic source holds formulas and fitted constants,** and a table only where a formula
+   cannot do the job. There is one: slow neutrons on nuclei, 12 energies averaged from
+   ENDF/B-VIII.0.
+
+### Planned: LET options
+
+| Option | Default | Alternatives |
+|---|---|---|
+| Averaging | dose | track (fluence) |
+| Medium | unit-density water | the local medium |
+| LET of a step | stopping power | energy deposited over step length, to compare with codes that score it; depends on the step size |
+| Particles | protons of every generation (the harmonised definition, and what is scored today) | all charged, heavier ions included; primaries only |
+
+The particle option matters most. Reference engine, 150 MeV in water, dose-averaged LET in
+keV/um:
+
+| Depth | Primaries only | All protons | All charged | All protons, track-averaged |
+|---|---|---|---|---|
+| 7.5 to 8.5 cm | 0.73 | 1.17 | 2.80 | 0.77 |
+| 14.5 to 15 cm | 1.81 | 2.19 | 3.25 | 1.88 |
+| 15.5 to 16 cm | 9.18 | 9.32 | 9.63 | 5.32 |
+
+"Primaries only" is a run without nuclear reactions. Heavier fragments are not transported, so
+"all charged" takes their LET from the table where they are made. When it is selected, alpha and
+beta must keep their own particle set, because RBE models such as Wedenberg's are fitted to LETd
+of protons; and the recoils and fragments, which then carry more than half of the plateau's
+LETd, have been compared with no other code.

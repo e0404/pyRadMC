@@ -20,6 +20,7 @@ from pyradmc.data.ions import (
 )
 from pyradmc.data.ions.nuclear import (
     ExponentialCascade,
+    elastic_cross_section_mb,
     elastic_shape,
     inelastic_cross_section_mb,
     neutron_cross_sections_mb,
@@ -307,22 +308,65 @@ def test_neutrons_scatter_and_react_as_protons_do_without_the_charge() -> None:
 
 
 @pytest.mark.parametrize(
-    ("z", "a", "energy", "elastic", "inelastic"),
+    ("z", "a", "energy", "elastic", "inelastic", "within"),
     [
-        (1, 1, 1.0, 4257.0, 0.0),
-        (1, 1, 14.0, 689.0, 0.0),
-        (1, 1, 100.0, 72.7, 0.0),
-        (8, 16, 14.0, 929.0, 678.0),
-        (8, 16, 100.0, 345.0, 300.0),
-        (20, 40, 150.0, 380.0, 560.0),
+        (1, 1, 1.0, 4257.0, 0.0, 0.02),
+        (1, 1, 14.0, 689.0, 0.0, 0.02),
+        (1, 1, 100.0, 72.7, 0.0, 0.02),
+        (6, 12, 7.0, 1040.0, 298.0, 0.05),
+        (8, 16, 14.0, 929.0, 678.0, 0.05),
+        (8, 16, 50.0, 787.0, 420.0, 0.07),
+        (8, 16, 100.0, 345.0, 300.0, 0.07),
+        (20, 40, 150.0, 380.0, 560.0, 0.07),
     ],
 )
-def test_neutron_cross_section_anchors(
+def test_neutron_cross_sections_follow_the_evaluation(
+    z: int, a: int, energy: float, elastic: float, inelastic: float, within: float
+) -> None:
+    """G4NDL below 20 MeV (averaged over resonances), Barashenkov above; mb.
+
+    ``within`` is 2 % for scattering on hydrogen, which is published theory; 5 % where a table
+    is interpolated; and above 30 MeV the fit's largest difference on these nuclei.
+    """
+    got = neutron_cross_sections_mb(z, a, energy)
+    assert got == pytest.approx((elastic, inelastic), rel=within)
+
+
+def test_slow_neutrons_keep_what_a_formula_cannot_follow() -> None:
+    """The dip at 2 MeV and the (n, alpha) reactions of oxygen; no reaction in carbon at 3 MeV."""
+    dip, _ = neutron_cross_sections_mb(8, 16, 2.0)
+    assert dip < 0.7 * min(neutron_cross_sections_mb(8, 16, e)[0] for e in (1.0, 4.0))
+    assert neutron_cross_sections_mb(8, 16, 4.0)[1] == pytest.approx(49.0, rel=0.05)
+    assert neutron_cross_sections_mb(6, 12, 3.0)[1] == 0.0
+
+
+@pytest.mark.parametrize(("z", "a"), [(1, 1), (6, 12), (8, 16), (13, 27), (20, 40), (26, 56)])
+def test_neutron_cross_sections_have_no_step(z: int, a: int) -> None:
+    """Where the table meets the formula, and at both ends of the interpolation."""
+    for joint in (0.5, 20.0, 30.0):
+        below, above = (neutron_cross_sections_mb(z, a, joint * f) for f in (0.9999, 1.0001))
+        assert below == pytest.approx(above, rel=0.002 if z > 1 else 0.02)
+
+
+@pytest.mark.parametrize(
+    ("z", "a", "energy", "elastic", "inelastic"),
+    [(8, 16, 50.0, 817.0, 390.0), (8, 16, 125.0, 234.5, 286.0), (6, 12, 70.0, 437.0, 263.0),
+     (15, 31, 150.0, 301.0, 454.0), (20, 40, 100.0, 767.0, 573.0)],
+)  # fmt: skip
+def test_proton_cross_sections_follow_the_evaluation(
     z: int, a: int, energy: float, elastic: float, inelastic: float
 ) -> None:
-    """G4NDL below 20 MeV (averaged over resonances), Barashenkov above; mb."""
-    got = neutron_cross_sections_mb(z, a, energy)
-    assert got == pytest.approx((elastic, inelastic), rel=0.02)
+    """One fit in energy and mass number for all elements, against Barashenkov; mb."""
+    got = elastic_cross_section_mb(z, a, energy), inelastic_cross_section_mb(PROTON, z, a, energy)
+    assert got == pytest.approx((elastic, inelastic), rel=0.06)
+
+
+@pytest.mark.parametrize(("energy", "expected"), [(0.01, 422.9), (0.08, 824.1), (0.5, 412.8)])
+def test_low_energy_stopping_power_of_water(
+    data: AnalyticIonData, energy: float, expected: float
+) -> None:
+    """PSTAR, across the maximum."""
+    assert data.stopping_power(energy, WATER, PROTON) == pytest.approx(expected, rel=0.02)
 
 
 def test_neutron_mean_free_path_in_water(data: AnalyticIonData) -> None:

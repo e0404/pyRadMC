@@ -1,31 +1,30 @@
 r"""Electronic stopping power and collision straggling of ions, in closed form.
 
-The Bethe formula with the Sternheimer density effect, carried onto NIST PSTAR below
-100 MeV, for the media of :mod:`pyradmc.data.materials`:
+The Bethe formula with the Sternheimer density effect and a shell correction fitted to NIST
+PSTAR, for the media of :mod:`pyradmc.data.materials`:
 
 .. math::
 
     \frac{S}{\rho} = \frac{K n_e z^2}{\beta^2} \left[ \tfrac12
         \ln\frac{2 m_e c^2 \beta^2 \gamma^2 W_{max}}{I^2} - \beta^2
-        - \frac{\delta}{2} \right]
+        - \frac{\delta}{2} + \Delta L \right]
 
 (ICRU Report 49, 1993; Workman et al. (PDG), PTEP 2022, 083C01, sec. 34,
 doi:10.1093/ptep/ptac097).
 
-Stated approximations: the shell and Barkas corrections are the ratio of PSTAR to this
-formula at a few energies, interpolated in ``ln T`` (1.3 % at 5 MeV, 0.1 % at 50 MeV in
-water); a medium PSTAR does not have takes water's ratio. Below :data:`BETHE_MIN_MEV`
-every medium takes PSTAR's *water* shape, scaled to its own value there. Ions carry
+Stated approximations: the shell and Barkas corrections are one term with two constants per
+medium, :func:`shell_correction` (1.3 % at 5 MeV, 0.1 % at 50 MeV in water), which leaves up
+to 0.5 % to PSTAR below 3 MeV and 0.12 % above; a medium PSTAR does not have takes water's.
+Below :data:`BETHE_MIN_MEV` every medium takes the shape of water, :func:`low_energy_shape`
+(within 1.7 % of PSTAR), scaled to its own value there. Ions carry
 Barkas' effective charge. Nuclear (elastic recoil) stopping is neglected (below 0.1 %
 above 1 MeV).
 """
 
 from __future__ import annotations
 
-import functools
 import math
-
-import numpy as np
+from collections.abc import Sequence
 
 from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.berger_seltzer import TWO_PI_RE2_MC2, density_effect
@@ -43,6 +42,8 @@ __all__ = [
     "BETHE_MIN_MEV",
     "collision_spectrum",
     "effective_charge",
+    "low_energy_shape",
+    "shell_correction",
     "stopping_power",
     "straggling_moments",
     "velocity",
@@ -51,28 +52,15 @@ __all__ = [
 BETHE_MIN_MEV: float = 1.0
 """Equivalent proton energy below which the PSTAR water shape replaces Bethe."""
 
-# NIST PSTAR electronic stopping power of liquid water, (T MeV, S MeV cm^2/g);
-# doi:10.18434/T4NC7P, retrieved 2026-12-28.
-_WATER_LOW = np.array(
-    [
-        (0.001, 133.7), (0.002, 189.1), (0.003, 231.6), (0.005, 299.0), (0.009, 401.2),
-        (0.0125, 466.0), (0.0175, 537.2), (0.0225, 594.6), (0.0275, 642.1), (0.035, 698.9),
-        (0.045, 753.8), (0.055, 790.1), (0.065, 811.9), (0.075, 822.3), (0.085, 823.9),
-        (0.095, 819.0), (0.125, 780.1), (0.175, 695.9), (0.225, 628.6), (0.275, 573.7),
-        (0.35, 507.5), (0.45, 440.1), (0.55, 388.8), (0.65, 348.9), (0.75, 317.2),
-        (0.85, 291.4), (0.95, 270.0), (1.0, 260.6),
-    ]
-)  # fmt: skip
-
-
-_ANCHOR_E = (1.0, 2.0, 4.0, 8.0, 20.0, 50.0)
-# PSTAR electronic stopping power at those energies, by registry material (same source).
-_PSTAR_ANCHORS: dict[int, tuple[float, ...]] = {
-    WATER: (260.6, 158.5, 93.98, 54.56, 26.05, 12.44),
-    AIR: (222.7, 137, 81.92, 47.81, 22.93, 10.98),
-    ADIPOSE: (275.2, 166.7, 98.29, 56.73, 26.94, 12.82),
-    CORTICAL_BONE: (219.4, 135.4, 81.37, 47.75, 23.06, 11.11),
+# Fitted by tools/proton/fit_stopping.py, 2026-12-29, to NIST PSTAR's electronic stopping power
+# (doi:10.18434/T4NC7P). The formulas are at shell_correction and low_energy_shape.
+_SHELL: dict[int, tuple[float, float]] = {
+    WATER: (0.4, 2.77),
+    AIR: (0.43, 2.37),
+    ADIPOSE: (0.29, 1.76),
+    CORTICAL_BONE: (0.69, 5.47),
 }
+_LOW_ENERGY = (4086.0, 0.4935, 61.52, 2.093, 88.64)
 
 
 def velocity(eps: float) -> tuple[float, float]:
@@ -111,30 +99,48 @@ def _bethe(eps: float, medium: MaterialData, i_mev: float, mass_mev: float) -> f
     return 2.0 * TWO_PI_RE2_MC2 * medium.electrons_per_gram / beta2 * number
 
 
-@functools.cache
-def _low_energy_ratio(material: int) -> tuple[float, ...]:
-    """PSTAR over the uncorrected Bethe value, at the anchor energies."""
-    source = material if material in _PSTAR_ANCHORS else WATER
-    reference = MATERIALS[source]
-    i_mev = reference.mean_excitation_mev
-    return tuple(
-        s / _bethe(e, reference, i_mev, PROTON_MASS_MEV)
-        for e, s in zip(_ANCHOR_E, _PSTAR_ANCHORS[source], strict=True)
-    )
+def shell_correction(eps: float, constants: tuple[float, float]) -> float:
+    r"""Shell and Barkas corrections to the stopping number: :math:`-(c/T)(1 - e^{-T/T_1})`.
+
+    The leading term of the shell correction falls as :math:`1/\beta^2`, hence as ``1/T``.
+    """
+    c, t1 = constants
+    return -c / eps * (1.0 - math.exp(-eps / t1))
 
 
-def stopping_power(eps: float, material: int, i_mev: float, ion: IonSpecies) -> float:
-    """Unrestricted electronic mass stopping power, MeV cm^2/g; see the module docstring."""
-    charge2 = effective_charge(eps, ion) ** 2
+def low_energy_shape(eps: float, constants: Sequence[float] = _LOW_ENERGY) -> float:
+    r"""Proton stopping power of water below 1 MeV, MeV cm^2/g.
+
+    The form of Varelas & Biersack, Nucl. Instrum. Meth. 79 (1970) 213, that ICRU Report 49
+    uses: :math:`1/S = 1/S_l + 1/S_h`, :math:`S_l = a_0 T^{a_1}`, :math:`S_h = (a_2/T)
+    \ln(1 + a_3/T + a_4 T)`.
+    """
+    a = constants
+    low = a[0] * eps ** a[1]
+    high = a[2] / eps * math.log(1.0 + a[3] / eps + a[4] * eps)
+    return float(low * high / (low + high))
+
+
+def stopping_power(
+    eps: float,
+    material: int,
+    i_mev: float,
+    ion: IonSpecies,
+    shell: tuple[float, float] | None = None,
+) -> float:
+    """Unrestricted electronic mass stopping power, MeV cm^2/g; see the module docstring.
+
+    ``shell`` replaces the medium's constants of :func:`shell_correction`; the fit uses it.
+    """
     e = max(eps, BETHE_MIN_MEV)
-    nodes = [*(math.log(a) for a in _ANCHOR_E), math.log(100.0)]
-    ratio = float(np.interp(math.log(e), nodes, [*_low_energy_ratio(material), 1.0]))
-    value = charge2 * ratio * _bethe(e, MATERIALS[material], i_mev, ion.mass_mev)
+    medium = MATERIALS[material]
+    per_number = 2.0 * TWO_PI_RE2_MC2 * medium.electrons_per_gram / velocity(e)[0]
+    correction = shell_correction(e, shell or _SHELL.get(material, _SHELL[WATER]))
+    value = _bethe(e, medium, i_mev, ion.mass_mev) + per_number * correction
+    value *= effective_charge(eps, ion) ** 2
     if eps >= BETHE_MIN_MEV:
         return value
-    log_e, log_s = np.log(_WATER_LOW[:, 0]), np.log(_WATER_LOW[:, 1])
-    shape = math.exp(float(np.interp(math.log(eps), log_e, log_s))) / float(_WATER_LOW[-1, 1])
-    return value * shape
+    return value * low_energy_shape(eps) / low_energy_shape(BETHE_MIN_MEV)
 
 
 def collision_spectrum(

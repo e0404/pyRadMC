@@ -1,7 +1,7 @@
 # Proton prototype: comparison and fit scripts
 
 These scripts produced the numbers in [`docs/proton-prototype.md`](../../docs/proton-prototype.md)
-and the constants in `pyradmc/data/ions/nuclear.py`. They are not part of the package and no
+and the constants in `pyradmc/data/ions/`. They are not part of the package and no
 test runs them.
 
 | Script | What it does | Needs |
@@ -12,6 +12,9 @@ test runs them.
 | `geant4/run.sh` | dump cross-sections, reaction products and elastic angles of protons and neutrons | Geant4, CMake |
 | `fit_emission.py` | the constants of `ExponentialCascade` | Geant4 dump |
 | `fit_elastic.py` | the constants of `elastic_shape` | Geant4 dump |
+| `fit_cross_sections.py` | the constants of the nucleon cross-sections | Geant4 dump |
+| `average_neutrons.py` | the table of slow neutrons | network |
+| `fit_stopping.py` | the constants of the stopping power | network |
 | `emission_tables.py` | read Geant4, ICRU 63 or ENDF emission as a `HistogramModel` | the tables |
 | `perf.py` | the speed table | a GPU |
 
@@ -43,11 +46,14 @@ kernel, which is not included.
 sh geant4/run.sh ../../local_geant4
 python fit_emission.py ../../local_geant4
 python fit_elastic.py ../../local_geant4
+python fit_cross_sections.py ../../local_geant4
+python fit_stopping.py
+python average_neutrons.py ../../local_endf
 ```
 
-The constants in the code are these results, rounded. The neutron cross-sections in
-`nuclear.py` are the `NX` lines of `neutron_*.txt` up to 14 MeV and the `XS` lines of
-`emission_neutron_*.txt` above.
+The constants in the code are these results, rounded. The fits call the package's own formulas
+with trial constants. `fit_stopping.py` downloads PSTAR from NIST and stores nothing;
+`average_neutrons.py` downloads five evaluations from NNDC into the folder it is given.
 
 ## Other emission data
 
