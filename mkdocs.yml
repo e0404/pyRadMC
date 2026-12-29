@@ -61,6 +61,7 @@ nav:
   - Validation status: validation.md
   - Cross-section data: data.md
   - API reference: api.md
+  - Proton prototype: proton-prototype.md
   - Decision record: decisions.md
   - Contributing: contributing.md
 

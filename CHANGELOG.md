@@ -34,6 +34,10 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **Proton transport prototype (`docs/proton-prototype.md`).** A separate Warp engine and
+  its reference (`IonWarpEngine`, `IonReferenceEngine`) for bi-Gaussian proton spots, with
+  dose, dose-averaged LET and alpha/beta, forward and as influence matrices. Not
+  validated and not part of the public API. Photon and electron doses do not change.
 - **A warning when electrons scatter in a material heavier than iron on the EPICS set
   (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
   `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The

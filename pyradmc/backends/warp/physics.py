@@ -66,6 +66,21 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
     "pyradmc.physics.roulette": None,
     "pyradmc.physics.lorentz": None,
     "pyradmc.physics.air": None,  # after physics.direction, whose frame it calls
+    "pyradmc.physics.ion": (  # with its two private helpers, which the others call
+        "_one_minus_cos_from_tan2",
+        "_spectrum_bin",
+        "ion_grid_node",
+        "ion_grid_value",
+        "nucleus_elastic",
+        "proton_proton_elastic",
+        "sample_emission_count",
+        "sample_energy_loss",
+        "sample_exponential_cosine",
+        "sample_emission",
+        "sample_hard_deflection",
+        "sample_ion_spot",
+        "sample_soft_deflection",
+    ),
     "pyradmc.data.tables": ("lookup_loglinear_1d", "lookup_loglinear_2d"),
     "pyradmc.geometry.grid": (
         "point_inside",

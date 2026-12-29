@@ -1,0 +1,470 @@
+"""Ion transport kernel: the compiled mirror of :mod:`pyradmc.transport.ion`.
+
+The loop is the reference loop, statement for statement, on the same physics functions.
+Three things differ, as in :mod:`pyradmc.backends.warp.kernels`: arithmetic is float32,
+descendants go to a queue with their own random stream instead of a stack, and deposits
+are int64 quanta, so that a run is bit-reproducible on one device. A module of its own:
+nothing here is compiled for, or read by, photon and electron runs.
+
+This module is Warp kernel code: exempt from ``mypy --strict`` (AGENTS.md 5).
+"""
+
+from __future__ import annotations
+
+import math
+
+import warp as wp
+
+from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, _scoring_index
+from pyradmc.backends.warp.physics import warp_physics
+from pyradmc.data.ions.species import PROTON_MASS_MEV
+from pyradmc.data.ions.tables import COLUMNS
+from pyradmc.rng.warp_shim import WarpRNGState, init_slot, spawn_stream, uniform
+
+__all__ = [
+    "BOOK_DEPOSITED",
+    "BOOK_ESCAPED",
+    "BOOK_NEUTRAL",
+    "BOOK_STALLED",
+    "BOOK_UNSCORED",
+    "N_BOOKS",
+    "IonData",
+    "IonQueue",
+    "add_channel",
+    "gather_entries",
+    "generate_spots",
+    "generate_upload",
+    "ion_kernel",
+]
+
+wp.set_module_options({"enable_backward": False, "fast_math": True})
+
+_p = warp_physics()
+distance_to_voxel_boundary = _p.distance_to_voxel_boundary
+ion_grid_node = _p.ion_grid_node
+nucleus_elastic = _p.nucleus_elastic
+nudge_across_face = _p.nudge_across_face
+point_axis_index = _p.point_axis_index
+point_inside = _p.point_inside
+proton_proton_elastic = _p.proton_proton_elastic
+rotate_direction_one_minus_cos = _p.rotate_direction_one_minus_cos
+sample_emission = _p.sample_emission
+sample_emission_count = _p.sample_emission_count
+sample_energy_loss = _p.sample_energy_loss
+sample_hard_deflection = _p.sample_hard_deflection
+sample_ion_spot = _p.sample_ion_spot
+sample_soft_deflection = _p.sample_soft_deflection
+slab_entry_distance = _p.slab_entry_distance
+voxel_face_axis = _p.voxel_face_axis
+
+BOOK_DEPOSITED, BOOK_UNSCORED, BOOK_ESCAPED, BOOK_NEUTRAL, BOOK_STALLED = range(5)
+N_BOOKS = 5
+
+_INV_QUANTUM = 1.0 / ENERGY_QUANTUM_MEV
+_NUDGE = 1.0e-4
+_TWO_PI = 2.0 * math.pi
+_MAX_STEPS = 200_000
+
+(_STOP, _RANGE, _STRAG2, _STRAG3, _SOFT, _SIG_HARD, _SIG_H, _SIG_EL, _SIG_IN, _HARD_LO,
+ _HARD_HI, _CHI_A2, _LET, _ALPHA, _SQRT_BETA, _LET_END, _ALPHA_END, _SQRT_BETA_END,
+ ) = range(len(COLUMNS))  # fmt: skip
+
+
+@wp.struct
+class IonData:
+    """Device copy of :class:`pyradmc.data.ions.tables.IonTables`, and the run's options."""
+
+    values: wp.array3d(dtype=float)
+    mass_ratio: wp.array(dtype=float)
+    n_materials: int
+    n_nodes: int
+    n_species: int
+    log_eps_min: float
+    inv_dlog: float
+    eps_floor: float
+    emit_species: wp.array(dtype=int)
+    emit_yield: wp.array2d(dtype=float)
+    emit_x: wp.array3d(dtype=float)
+    emit_slope: wp.array3d(dtype=float)
+    emit_local: wp.array2d(dtype=float)
+    emit_log_min: float
+    emit_inv_dlog: float
+    n_channels: int
+    n_emit_nodes: int
+    n_quantiles: int
+    elastic_shape: wp.array2d(dtype=float)
+    recoil_mass: wp.array(dtype=float)
+    own_species: int
+    step_fraction: float
+    range_cut: float
+
+
+@wp.struct
+class IonQueue:
+    """One generation of ions, structure of arrays."""
+
+    energy: wp.array(dtype=float)
+    x: wp.array(dtype=float)
+    y: wp.array(dtype=float)
+    z: wp.array(dtype=float)
+    ux: wp.array(dtype=float)
+    uy: wp.array(dtype=float)
+    uz: wp.array(dtype=float)
+    species: wp.array(dtype=int)
+    column: wp.array(dtype=int)
+    rng: wp.array(dtype=wp.uint32)
+    capacity: int
+
+
+@wp.func
+def _store(
+    q: IonQueue, slot: int, species: int, column: int, energy: float, x: float, y: float,
+    z: float, ux: float, uy: float, uz: float, stream: wp.uint32,
+):  # fmt: skip
+    q.energy[slot] = energy
+    q.x[slot] = x
+    q.y[slot] = y
+    q.z[slot] = z
+    q.ux[slot] = ux
+    q.uy[slot] = uy
+    q.uz[slot] = uz
+    q.species[slot] = species
+    q.column[slot] = column
+    q.rng[slot] = stream
+
+
+@wp.func
+def _push(
+    q: IonQueue, count: wp.array(dtype=int), species: int, column: int, energy: float, x: float,
+    y: float, z: float, ux: float, uy: float, uz: float, stream: wp.uint32,
+):  # fmt: skip
+    """Append a descendant. The count keeps running past a full queue: the engine raises."""
+    slot = wp.atomic_add(count, 0, 1)
+    if slot < q.capacity:
+        _store(q, slot, species, column, energy, x, y, z, ux, uy, uz, stream)
+
+
+@wp.func
+def _quanta(energy: float) -> wp.int64:
+    return wp.int64(wp.rint(wp.float64(energy) * wp.float64(_INV_QUANTUM)))
+
+
+@wp.func
+def _book(books: wp.array(dtype=wp.int64), slot: int, energy: float):
+    wp.atomic_add(books, slot, _quanta(energy))
+
+
+@wp.func
+def _file(
+    tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64), si: GridInfo, column: int,
+    x: float, y: float, z: float, energy: float, let: float, alpha: float, sqrt_beta: float,
+    is_own: int,
+):  # fmt: skip
+    """Route one deposit to its scoring voxel, in every channel."""
+    index = _scoring_index(si, x, y, z)
+    if index < 0:
+        _book(books, BOOK_UNSCORED, energy)
+        return
+    _book(books, BOOK_DEPOSITED, energy)
+    k = column * si.n_voxels + index
+    q = _quanta(energy)
+    wp.atomic_add(tally, k, 0, q)
+    if is_own != 0:
+        wp.atomic_add(tally, k, 1, _quanta(energy * let))
+        wp.atomic_add(tally, k, 2, q)
+    wp.atomic_add(tally, k, 3, _quanta(energy * alpha))
+    wp.atomic_add(tally, k, 4, _quanta(energy * sqrt_beta))
+
+
+@wp.func
+def _value(tab: IonData, row: int, i: int, w: float, column: int) -> float:
+    return tab.values[row, i, column] * (1.0 - w) + tab.values[row, i + 1, column] * w
+
+
+@wp.func
+def _file_recoil(
+    tab: IonData, tally: wp.array2d(dtype=wp.int64), books: wp.array(dtype=wp.int64),
+    si: GridInfo, column: int, mat: int, x: float, y: float, z: float, energy: float,
+):  # fmt: skip
+    """Mirror of the reference loop's ``_file_recoil``."""
+    sp = tab.n_species - 1
+    i, w = ion_grid_node(
+        wp.max(energy / tab.mass_ratio[sp], 1.0e-6), tab.log_eps_min, tab.inv_dlog, tab.n_nodes
+    )
+    row = sp * tab.n_materials + mat
+    _file(tally, books, si, column, x, y, z, energy,
+          _value(tab, row, i, w, _LET_END), _value(tab, row, i, w, _ALPHA_END),
+          _value(tab, row, i, w, _SQRT_BETA_END), 0)  # fmt: skip
+
+
+@wp.kernel
+def ion_kernel(
+    q: IonQueue,
+    start: int,
+    out: IonQueue,
+    out_count: wp.array(dtype=int),
+    gi: GridInfo,
+    si: GridInfo,
+    density: wp.array3d(dtype=float),
+    material: wp.array3d(dtype=wp.uint8),
+    tab: IonData,
+    tally: wp.array2d(dtype=wp.int64),
+    books: wp.array(dtype=wp.int64),
+):
+    """Transport one queued ion to its end; the reference loop's ``_steps``."""
+    p = start + wp.tid()
+    rng = WarpRNGState()
+    rng.slots = q.rng
+    rng.idx = p
+    sp = q.species[p]
+    column = q.column[p]
+    t = float(q.energy[p])
+    x = float(q.x[p])
+    y = float(q.y[p])
+    z = float(q.z[p])
+    ux = float(q.ux[p])
+    uy = float(q.uy[p])
+    uz = float(q.uz[p])
+    ratio = tab.mass_ratio[sp]
+    is_own = 0
+    if sp == tab.own_species:
+        is_own = 1
+
+    if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+        d = slab_entry_distance(
+            x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi
+        )
+        if d > 1.0e30:
+            _book(books, BOOK_ESCAPED, t)
+            return
+        x += (d + _NUDGE) * ux
+        y += (d + _NUDGE) * uy
+        z += (d + _NUDGE) * uz
+
+    flight = float(-wp.log(1.0 - uniform(rng)))
+    for _step in range(_MAX_STEPS):
+        if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
+            _book(books, BOOK_ESCAPED, t)
+            return
+        ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
+        iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
+        iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
+        rho = density[ix, iy, iz]
+        mat = int(material[ix, iy, iz])
+        row = sp * tab.n_materials + mat
+        i0, w0 = ion_grid_node(t / ratio, tab.log_eps_min, tab.inv_dlog, tab.n_nodes)
+        if (
+            _value(tab, row, i0, w0, _RANGE) < tab.range_cut * wp.min(1.0, rho)
+            or t <= tab.eps_floor * ratio
+        ):
+            _file(tally, books, si, column, x, y, z, t,
+                  _value(tab, row, i0, w0, _LET_END), _value(tab, row, i0, w0, _ALPHA_END),
+                  _value(tab, row, i0, w0, _SQRT_BETA_END), is_own)  # fmt: skip
+            return
+        stop = _value(tab, row, i0, w0, _STOP)
+        to_face = distance_to_voxel_boundary(
+            x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+            gi.nx, gi.ny, gi.nz,
+        )  # fmt: skip
+        by_energy = tab.step_fraction * t / (stop * rho)
+        plan = wp.min(to_face, by_energy)
+        i, w = ion_grid_node(
+            (t - 0.5 * stop * rho * plan) / ratio, tab.log_eps_min, tab.inv_dlog, tab.n_nodes
+        )
+        sig_hard = _value(tab, row, i, w, _SIG_HARD)
+        sig_h = _value(tab, row, i, w, _SIG_H)
+        sig_el = _value(tab, row, i, w, _SIG_EL)
+        sigma = sig_hard + sig_h + sig_el + _value(tab, row, i, w, _SIG_IN)
+        fires = flight < sigma * rho * plan
+        step = wp.where(fires, flight / wp.max(sigma * rho, 1.0e-30), plan)
+        aims_at_face = (not fires) and to_face <= by_energy
+
+        first = uniform(rng) * step
+        x += first * ux
+        y += first * uy
+        z += first * uz
+        hx = x + 0.0
+        hy = y + 0.0
+        hz = z + 0.0
+        bend = sample_soft_deflection(_value(tab, row, i, w, _SOFT) * rho * step, rng)
+        vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, bend, _TWO_PI * uniform(rng))
+        ux = vx
+        uy = vy
+        uz = vz
+        rest = step - first
+        face = distance_to_voxel_boundary(
+            x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+            gi.nx, gi.ny, gi.nz,
+        )  # fmt: skip
+        crosses = face <= rest or (aims_at_face and face <= 1.05 * rest + _NUDGE)
+        chord = wp.where(crosses, face, rest)
+        nx = 0.0
+        ny = 0.0
+        nz = 0.0
+        if crosses:
+            axis = voxel_face_axis(
+                x, y, z, ux, uy, uz, gi.x_lo, gi.y_lo, gi.z_lo, gi.sx, gi.sy, gi.sz,
+                gi.nx, gi.ny, gi.nz,
+            )  # fmt: skip
+            ax, ay, az = nudge_across_face(axis, ux, uy, uz, _NUDGE)
+            nx = ax
+            ny = ay
+            nz = az
+        x += chord * ux + nx
+        y += chord * uy + ny
+        z += chord * uz + nz
+        walked = first + chord + wp.abs(nx * ux + ny * uy + nz * uz)
+
+        mid = stop + (_value(tab, row, i, w, _STOP) - stop) * walked / plan
+        path = rho * walked
+        loss = sample_energy_loss(
+            mid * path, _value(tab, row, i, w, _STRAG2) * path,
+            _value(tab, row, i, w, _STRAG3) * path, t, rng,
+        )  # fmt: skip
+        _file(tally, books, si, column, hx, hy, hz, loss, _value(tab, row, i, w, _LET),
+              _value(tab, row, i, w, _ALPHA), _value(tab, row, i, w, _SQRT_BETA),
+              is_own)  # fmt: skip
+        t -= loss
+        if t <= 0.0:
+            return
+        if (not fires) or crosses:
+            flight = wp.max(0.0, flight - sigma * path)
+            continue
+
+        flight = -wp.log(1.0 - uniform(rng))
+        pick = uniform(rng) * sigma
+        phi = _TWO_PI * uniform(rng)
+        turn = 0.0
+        if pick < sig_hard:
+            turn = sample_hard_deflection(
+                _value(tab, row, i, w, _HARD_LO), _value(tab, row, i, w, _HARD_HI),
+                _value(tab, row, i, w, _CHI_A2), rng,
+            )  # fmt: skip
+        elif pick < sig_hard + sig_h:
+            t1, b1, t2, b2 = proton_proton_elastic(t, PROTON_MASS_MEV, rng)
+            ox, oy, oz = rotate_direction_one_minus_cos(ux, uy, uz, b2, phi + math.pi)
+            _push(out, out_count, sp, column, t2, x, y, z, ox, oy, oz, spawn_stream(rng))
+            t = t1
+            turn = b1
+        elif pick < sig_hard + sig_h + sig_el:
+            t1, b1, recoil = nucleus_elastic(
+                t, tab.elastic_shape[mat, 0], tab.elastic_shape[mat, 1], tab.elastic_shape[mat, 2],
+                tab.recoil_mass[mat], PROTON_MASS_MEV, rng,
+            )  # fmt: skip
+            _file_recoil(tab, tally, books, si, column, mat, x, y, z, recoil)
+            t = t1
+            turn = b1
+        else:
+            j, v = ion_grid_node(t, tab.emit_log_min, tab.emit_inv_dlog, tab.n_emit_nodes)
+            local = t * (tab.emit_local[mat, j] * (1.0 - v) + tab.emit_local[mat, j + 1] * v)
+            _file_recoil(tab, tally, books, si, column, mat, x, y, z, local)
+            charged = float(local)
+            for channel in range(tab.n_channels):
+                r = mat * tab.n_channels + channel
+                mean = tab.emit_yield[r, j] * (1.0 - v) + tab.emit_yield[r, j + 1] * v
+                for _product in range(sample_emission_count(mean, rng)):
+                    share, b1 = sample_emission(
+                        tab.emit_x, tab.emit_slope, r, j, v, tab.n_quantiles, rng
+                    )
+                    ox, oy, oz = rotate_direction_one_minus_cos(
+                        ux, uy, uz, b1, _TWO_PI * uniform(rng)
+                    )
+                    _push(out, out_count, tab.emit_species[channel], column, share * t,
+                          x, y, z, ox, oy, oz, spawn_stream(rng))  # fmt: skip
+                    charged += share * t
+            _book(books, BOOK_NEUTRAL, t - charged)
+            return
+        vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, turn, phi)
+        ux = vx
+        uy = vy
+        uz = vz
+    wp.atomic_add(books, BOOK_STALLED, wp.int64(1))
+
+
+@wp.kernel
+def generate_spots(
+    q: IonQueue,
+    seed: int,
+    first_history: int,
+    per_column: int,
+    independent: int,
+    first_beamlet: int,
+    field_cdf: wp.array2d(dtype=float),
+    n_field: int,
+    species: int,
+    spots: wp.array2d(dtype=float),
+    edges: wp.array2d(dtype=float),
+    cdf: wp.array2d(dtype=float),
+    n_bins: int,
+    emitted: wp.array(dtype=wp.int64),
+):
+    """Sample source ions: ``per_column`` of each beamlet, or of a field's drawn spots.
+
+    ``independent`` is the stride between beamlets in history numbers: 0 gives every
+    beamlet the same streams (correlated sampling).
+    """
+    tid = wp.tid()
+    column = tid // per_column
+    history = first_history + (tid - column * per_column) + (first_beamlet + column) * independent
+    q.rng[tid] = init_slot(seed, history)
+    rng = WarpRNGState()
+    rng.slots = q.rng
+    rng.idx = tid
+    spot = int(first_beamlet + column)
+    if n_field > 0:
+        spot = _p._spectrum_bin(field_cdf, 0, n_field, uniform(rng))
+    e, x, y, z, ux, uy, uz = sample_ion_spot(spots, edges, cdf, n_bins, spot, rng)
+    _store(q, tid, species, column, e, x, y, z, ux, uy, uz, q.rng[tid])
+    wp.atomic_add(emitted, 0, _quanta(e))
+
+
+@wp.kernel
+def generate_upload(
+    q: IonQueue,
+    seed: int,
+    first_history: int,
+    independent_base: int,
+    column: int,
+    species: int,
+    phase_space: wp.array2d(dtype=float),
+    offset: int,
+    emitted: wp.array(dtype=wp.int64),
+):
+    """Queue host-sampled ions, columns ``(energy, x, y, z, ux, uy, uz)``."""
+    tid = wp.tid()
+    e = phase_space[tid, 0]
+    _store(q, offset + tid, species, column, e, phase_space[tid, 1], phase_space[tid, 2],
+           phase_space[tid, 3], phase_space[tid, 4], phase_space[tid, 5], phase_space[tid, 6],
+           init_slot(seed, first_history + independent_base + tid))  # fmt: skip
+    wp.atomic_add(emitted, 0, _quanta(e))
+
+
+@wp.kernel
+def add_channel(
+    tally: wp.array2d(dtype=wp.int64),
+    channel: int,
+    voxel_mass: wp.array(dtype=wp.float64),
+    n_voxels: int,
+    scale: wp.float64,
+    total: wp.array(dtype=wp.float64),
+):
+    """Fold one batch of one numerator channel into its running mean, and clear it."""
+    tid = wp.tid()
+    n = tally[tid, channel]
+    if n == wp.int64(0):
+        return
+    tally[tid, channel] = wp.int64(0)
+    mass = voxel_mass[tid % n_voxels]
+    if mass > wp.float64(0.0):
+        total[tid] = total[tid] + wp.float64(n) * scale / mass
+
+
+@wp.kernel
+def gather_entries(
+    total: wp.array(dtype=wp.float64),
+    flat: wp.array(dtype=wp.int64),
+    out: wp.array(dtype=wp.float64),
+):
+    """Read a dense map at the entries the dose truncation kept."""
+    tid = wp.tid()
+    out[tid] = total[flat[tid]]
