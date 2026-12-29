@@ -1,7 +1,9 @@
 # pyRadMC
 
-Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
-very-high-energy electron (VHEE) beams.
+Pythonic, multi-modality, fast Monte Carlo dose engine for radiotherapy treatment planning,
+built on [NVIDIA Warp](https://github.com/NVIDIA/warp): photon and electron beams, up to
+very-high-energy electrons (VHEE), with [proton beams as a prototype](proton-prototype.md)
+and heavier ions planned.
 
 !!! warning "Pre-1.0 research software"
 
@@ -50,6 +52,9 @@ enough for beamlet-resolved planning, and readable.
 - **Planning-grade statistics** through variance reduction rather than brute force.
 - **Cross-sections behind an interface**, so analytic and tabulated data are the same
   engine and the same API.
+- **One arm per modality, certified one by one.** Photons, electrons and protons share the
+  grid, the random streams and the scoring conventions, not the transport.
+  [Validation status](validation.md) says what each arm has been compared with.
 - **A static magnetic field is world data.** For MR-linac dose, a
   `MagneticField` (uniform, per voxel, or a trilinear map on its own grid) is handed to
   the engine next to the grid; charged particles are bent by the Lorentz force in both
@@ -63,7 +68,7 @@ enough for beamlet-resolved planning, and readable.
 - No denoising of the Dij. The optimizer exploits statistical noise; it exploits
   denoising bias too, and the latter is spatially correlated and therefore worse.
 - No general geometry. Rectilinear voxel grids only.
-- No hadron or ion beams.
+- No neutron beams. Neutrons are followed only as secondaries of a proton beam.
 - No treatment-planning system in the core.
 
 ## Two things to know before you trust a number

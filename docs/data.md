@@ -186,6 +186,25 @@ stored coverage.
 The [startup measurements](decisions.md#reference-gs-startup) document coverage and
 the tradeoff between lazy and eager initialization.
 
+## Nuclear data for protons and ions
+
+The same rule holds for nuclear data (maintainer decision, 2026-12-29): evaluated libraries
+are not shipped. A library that can be downloaded is to be fetched, verified and cached on
+your machine like EPICS; one you already have is to be named by an argument or an environment
+variable. The proton prototype runs on its analytic source, and **neither route is built
+yet**. The candidates:
+
+| Source | Route | What it offers |
+|---|---|---|
+| ENDF/B-VIII.0, proton sublibrary | download from NNDC (14 MB) | cross-sections and emission spectra up to 150 MeV, independent of Geant4 |
+| Geant4 data sets (G4PARTICLEXS, G4NDL) | an installed Geant4, or CERN's download | proton and neutron cross-sections |
+| Emission spectra sampled from Geant4 | generated with an installed Geant4 (`tools/proton/geant4`) | up to 250 MeV; what the built-in formula is fitted to |
+
+The analytic source itself holds formulas and constants, and one small table where no formula
+works: neutron cross-sections of five elements below 20 MeV, averaged from ENDF/B-VIII.0 onto 12
+energies. The comment at each fit and at the table names the data, the date and the script in
+`tools/proton/` that makes it again.
+
 ## Licence and provenance
 
 The EPICS libraries are the IAEA's. Their terms of use apply to you as the person who

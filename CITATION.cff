@@ -2,8 +2,9 @@ cff-version: 1.2.0
 message: "If you use pyRadMC in work you publish, please cite it as below."
 title: pyRadMC
 abstract: >-
-  A fast, permissively licensed photon and electron Monte Carlo dose engine for radiotherapy
-  treatment planning, up to very-high-energy electron (VHEE) beams. Its primary product is a beamlet-resolved dose influence matrix (Dij),
+  A pythonic, multi-modality, fast Monte Carlo dose engine for radiotherapy treatment
+  planning, built on NVIDIA Warp and permissively licensed: photon and electron beams, up to
+  very-high-energy electrons (VHEE), and a prototype for proton beams. Its primary product is a beamlet-resolved dose influence matrix (Dij),
   computed on CPU and CUDA from a single physics source, with condensed-history electron
   transport and Woodcock delta tracking for photons.
 type: software

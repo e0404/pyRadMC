@@ -9,8 +9,9 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
 
-Fast photon and electron Monte Carlo dose engine for radiotherapy treatment planning, up to
-very-high-energy electron (VHEE) beams.
+Pythonic, multi-modality, fast Monte Carlo dose engine for radiotherapy treatment planning,
+built on [NVIDIA Warp](https://github.com/NVIDIA/warp): photon and electron beams, up to
+very-high-energy electrons (VHEE), with proton beams as a prototype and heavier ions planned.
 
 > **Status: pre-1.0 research software.** The physics, both backends and the influence-matrix
 > pipeline are complete and test-pinned, but the software is young, and the validation it has
@@ -30,6 +31,9 @@ device arrays (`run_dij_device`), for an optimizer that keeps it on the GPU. Wit
 correlated sampling the per-entry sigmas cannot give that (`examples/dij_region_sigma_demo.py`).
 Scanned electron spots, VHEE included, are beamlets of the same matrix
 (`examples/vhee_dij_demo.py`); electron doses are not certified yet.
+Scanned proton spots have a prototype engine of their own, with dose, LET and alpha/beta in
+one pass (`examples/proton_dij_demo.py`, [write-up](docs/proton-prototype.md)); it has been
+compared with one other Monte Carlo code only and is not certified either.
 Measured end to
 end on a laptop RTX 4070 at
 planning statistics: **~1.1e7 histories/s**, i.e. a 100-beamlet 6 MeV field at 2–3 %

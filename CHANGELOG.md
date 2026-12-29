@@ -37,8 +37,13 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 - **Proton transport prototype (`docs/proton-prototype.md`).** A separate Warp engine and
   its reference (`IonWarpEngine`, `IonReferenceEngine`) for bi-Gaussian proton spots, with
   dose, dose-averaged LET and alpha/beta, neutron dose included, forward and as influence
-  matrices. Not validated and not part of the public API. Photon and electron doses do not
+  matrices. Not certified and not part of the public API. Photon and electron doses do not
   change.
+- **Protons and ions are in scope (maintainer decision, 2026-12-29).** pyRadMC is now described
+  as a multi-modality engine with one arm per modality. Each arm is certified on its own, against
+  a general-purpose Monte Carlo code and against measurements; evaluated nuclear data are not
+  shipped. The proton prototype's own cross-sections and stopping powers are closed forms, but for
+  a small averaged table of slow neutrons (`docs/decisions.md`).
 - **A warning when electrons scatter in a material heavier than iron on the EPICS set
   (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
   `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The

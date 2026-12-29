@@ -9,16 +9,28 @@ in a prompt, say so explicitly and ask rather than silently choosing one.
 
 ## 1. What this project is
 
-A fast, permissively licensed photon and electron Monte Carlo engine for radiotherapy
-treatment planning. Its primary product is a **beamlet-resolved dose influence matrix (Dij)**,
-computed on CPU and CUDA GPU from a single physics source.
+A pythonic, multi-modality, fast Monte Carlo engine for radiotherapy treatment planning,
+built on NVIDIA Warp and permissively licensed. Its primary product is a **beamlet-resolved
+dose influence matrix (Dij)**, computed on CPU and CUDA GPU from a single physics source.
 
-It is a DPM-class code: macroscopic condensed-history electron transport with aggressive step
-sizes in low-Z media. Two beam modalities are in scope: **photon beams** of 1 to 20 MeV, and
-**electron beams**, up to very-high-energy electrons (VHEE, roughly 50 to 250 MeV) delivered
-as scanned pencil beams. The physics models are chosen per run (section 2.10). Electron beams are not certified yet (section 8). It is **not** a
-general-purpose Monte Carlo code and must not grow into one. Photon dose in a **static magnetic field** (MR-linac geometries)
-is in scope: the field is world data handed to the engine (section 2.10), never a run option.
+The beam modalities are organised in **arms**. An arm has its own transport and data and
+shares the grid, the RNG, the scoring conventions and the rules in this file:
+
+| Arm | Beams in scope | State |
+|---|---|---|
+| Photon | 1 to 20 MeV | supported |
+| Electron | up to very-high-energy electrons (VHEE, roughly 50 to 250 MeV) as scanned pencil beams | supported, not certified |
+| Proton | scanned pencil beams of therapeutic energy | prototype, not certified |
+| Ion | heavier ions of therapeutic energy, carbon first | planned; electromagnetic transport only |
+
+Section 7 says how an arm is certified, and section 8 what each still lacks. Photon and
+electron transport is DPM-class: macroscopic condensed-history electron transport with
+aggressive step sizes in low-Z media, its physics models chosen per run (section 2.10).
+
+It is **not** a general-purpose Monte Carlo code and must not grow into one: every arm
+transports what a treatment plan's dose needs, on a voxel grid. Photon dose in a **static
+magnetic field** (MR-linac geometries) is in scope: the field is world data handed to the
+engine (section 2.10), never a run option.
 
 Target accuracy: approximately 2 to 3 percent per-beamlet statistical uncertainty (1 sigma) in
 the high-dose region.
@@ -134,7 +146,18 @@ If a routine cannot be written this way, it does not belong in `physics/`.
 
 No physics routine ever hardcodes a cross-section formula. The analytic backend is one
 implementation of `CrossSectionSource`; the tabulated backend is another. This is what makes
-the analytic-now, tabulated-later plan work without a rewrite.
+the analytic-now, tabulated-later plan work without a rewrite. For protons and ions the same
+role is `IonDataSource`'s (`data/ions/source.py`), with `InelasticModel` for the products of
+nuclear reactions.
+
+**Evaluated data libraries are not shipped, nuclear data included (maintainer decision
+2026-12-29).** A library that can be downloaded is fetched on the user's machine, checked
+against a pinned SHA-256, compiled and cached there, as the EPICS set is. One that is already
+installed, such as a Geant4 data directory, is found through an argument or an environment
+variable. Every arm must run without either, on its analytic source. For protons and ions that
+source holds formulas and fitted constants, each with its provenance and the script that fits
+it. A table goes in only where a formula cannot do the job, its licence is permissive, and
+the values are regenerated or rebinned rather than copied.
 
 No physics routine ever sees the difference between the Warp stream and a host generator.
 It calls `uniform(state)` and nothing else.
@@ -219,9 +242,10 @@ misconfiguration downstream, so it is held to these rules:
 pyradmc/
   physics/     pure scalar functions: sampling, kinematics, energy loss
   data/        CrossSectionSource interface; analytic and tabulated backends; materials
+    ions/      IonDataSource interface; species, stopping, nuclear models, ion tables
   geometry/    rectilinear voxel grid, Woodcock majorant, Source/BeamletSource interface,
                static magnetic field (MagneticField + the pure scalar lookup)
-  transport/   photon and electron step loops, particle queues
+  transport/   photon, electron and ion step loops, particle queues
   scoring/     dose scoring, batched Dij assembly
   rng/         RNG interface and per-target shims
   adapters/    optional, out-of-core bridges (CT image; the pyRadPlan adapter, later)
@@ -323,7 +347,8 @@ measurement, never instead of it.
   exploits it. Denoising suppresses variance but introduces spatially correlated bias, which the
   optimizer then exploits instead. Do not add it.
 - General-purpose geometry (CSG, meshes). Rectilinear voxel grids only.
-- Hadron and ion primary beams (protons, light and heavy ions, neutrons).
+- Neutron primary beams. Neutrons are transported only as secondaries of a proton or ion
+  beam, for the dose they carry.
 - Any dependency on pyRadPlan inside the core. The adapter is a separate, later, optional module.
 
 ---
@@ -334,16 +359,26 @@ measurement, never instead of it.
 Development is no longer organised into numbered phases. What existed as a phase gate is
 now two ordinary questions, asked per change:
 
-1. **Is it in scope?** Section 6 says what never is. Beyond that: this is a photon dose
-   engine for treatment planning. A change that makes it a general-purpose Monte Carlo
-   code, or that adds a modality, needs the maintainer's agreement before it is written,
-   not after.
+1. **Is it in scope?** Section 6 says what never is. Beyond that: this is a dose engine for
+   treatment planning with the arms of section 1. A change that makes it a general-purpose
+   Monte Carlo code, or that adds an arm, needs the maintainer's agreement before it is
+   written, not after.
 2. **Is it demonstrated?** A change that adds a capability a user would reach for ships
    with a runnable script under `examples/` that exercises it on a small but physically
    meaningful problem and saves an intuitive figure beside itself — a depth-dose curve
    reads; a printed array does not. Examples run manually, not in CI; keep each under a
    minute on a laptop. A change that alters an accuracy-defining default (section 2.8)
    additionally ships with the measurement that justifies it.
+
+**Arms are certified one by one (maintainer decision 2026-12-29).** An arm is certified when
+it has been validated against at least one general-purpose Monte Carlo code (EGSnrc, Geant4
+or TOPAS, FLUKA, PENELOPE, MCNP) *and* against measurements. Agreement with another code comes
+first and is always required; measurements are added as they become available, and until they
+are, the documentation names the code an arm was compared with and does not call it certified.
+A certificate covers the energies, media and quantities that were compared and nothing else:
+LET and RBE are certified separately from dose. Agreement of the backends with each other is
+not evidence for either. What each arm has passed is listed in `docs/validation.md`;
+declaring one certified is the maintainer's decision.
 
 Documentation is part of the change, not a follow-up: the README status and capability
 list, the docs under `docs/`, and any docstring, comment or test skip-reason the change
@@ -442,6 +477,14 @@ These outlive the work that produced them. Each is a live constraint, not histor
   field, plan or measurement has been compared. Certifying electron beams is the
   maintainer's decision; until then an electron-beam dose is research output, and the
   documentation says so wherever it describes one.
+- **Proton and ion beams are in scope but not certified; protons are a prototype.** The only
+  external evidence is five pencil beams of 100 to 200 MeV in water, bone and lung slabs
+  against TOPAS (docs/proton-prototype.md). Much of the proton nuclear data is fitted to
+  Geant4, which TOPAS runs, so that comparison tests the transport more than the data, and
+  a second code or a measurement counts for more than another TOPAS case. No measurement and
+  no patient CT has been compared, and the prototype is not part of the public API. Heavier
+  ions lose energy and scatter but have no nuclear reactions, hence no fragments: a
+  carbon dose is a demonstration, not an estimate.
 - **Outside the grid is vacuum unless an `AirGap` says otherwise; a forward run
   transports the air and a Dij crosses it analytically.** With an `AirGap` (world data,
   section 2.10) the `air_gap` process decides how the air is crossed, and `"auto"`

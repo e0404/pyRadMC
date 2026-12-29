@@ -4,6 +4,21 @@ Read this before trusting a number. It states what has been gated and against wh
 names the places where the engine is *not* yet validated — those are more useful to you
 than the passes.
 
+## Status by arm
+
+An arm is certified when it has been validated against at least one general-purpose Monte
+Carlo code *and* against measurements (AGENTS.md section 7). "Compared" below means the
+evidence is described on this page or on the one named; it does not mean certified.
+
+| Arm | General-purpose code | Measurements | Certified |
+|---|---|---|---|
+| Photon | EGSnrc: depth dose in water; TOPAS: depth doses in water at 6 and 18 MeV | none compared directly; in a magnetic field, a published Geant4 setup that was itself checked with film | not declared under this rule |
+| Electron, VHEE included | TOPAS: depth doses at 6, 15 and 150 MeV, widths at 100 to 200 MeV | none | no |
+| Proton (prototype) | TOPAS: five pencil beams, 100 to 200 MeV, water, bone and lung slabs ([write-up](proton-prototype.md)); not in the validation tier | none | no |
+| Heavier ions | none | none | no; no nuclear reactions yet |
+
+The table and sections below are about photons and electrons.
+
 ## What is gated
 
 | Quantity | Reference | Criterion | Measured |

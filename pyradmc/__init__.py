@@ -1,4 +1,4 @@
-"""pyradmc: fast photon and electron Monte Carlo for beamlet-resolved treatment planning.
+"""pyradmc: fast multi-modality Monte Carlo for beamlet-resolved treatment planning.
 
 See AGENTS.md for the development contract.
 

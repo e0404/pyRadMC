@@ -6850,3 +6850,50 @@ use the same tables. The CT import assigns no material above cortical bone (mean
 jaws and MLC leaves are not voxels. The analytic set raises for tungsten as before.
 
 **Open.** The shape itself, and its effect on dose, which was not measured.
+
+## Scope: protons and ions, certification by arm, nuclear data, 2026-12-29
+
+Maintainer decisions, taken on the proton prototype (docs/proton-prototype.md). They replace
+the sentence "Hadron and ion beams stay out of scope" of the record of 2026-12-02.
+
+**Protons and ions are in scope.** pyRadMC becomes a pythonic, multi-modality, fast Monte Carlo
+engine built on NVIDIA Warp, with one arm per modality. It stays a treatment-planning engine on
+voxel grids, not a general-purpose code. Neutron primary beams stay out; neutrons are followed
+as secondaries. What the prototype showed: 4 million protons per second at 150 MeV on an RTX
+A6000, range within 0.3 mm of TOPAS, and no change to a photon or electron dose, because the
+ion kernels are a module of their own.
+
+**Each arm is certified on its own,** against at least one general-purpose Monte Carlo code
+and against measurements. Validation is against other codes first, and against measurements
+where they are available. By this rule no arm is certified on the evidence in the repository:
+the photon arm's direct comparisons are with EGSnrc and TOPAS.
+
+**Nuclear data are not shipped.** Libraries are downloaded, verified and cached as EPICS is, or
+found on the system through configuration or an environment variable, such as an installed
+Geant4's data. Neither route is built yet for the proton arm.
+
+**The analytic ion source holds formulas and fitted constants, not tables.** A table is
+acceptable only where it cannot be avoided, under a permissive licence, and regenerated or
+rebinned rather than copied. The prototype interpolated about 350 evaluated cross-sections and 50
+PSTAR values; NIST's reference data are under copyright by default. Replaced by closed forms
+(`tools/proton/fit_cross_sections.py`, `fit_stopping.py`).
+
+A first version used formulas for slow neutrons on nuclei too. They were up to 45 % off between 5
+and 20 MeV and missed (n, alpha) on oxygen, so there the source keeps 120 values: ENDF/B-VIII.0
+averaged onto 12 energies for five elements (`average_neutrons.py`). NNDC distributes the
+library freely, but no formal licence statement was found. The table hardly moves the dose. Its
+gain is that the cross-sections are right.
+
+Two apparent errors were in the reference data instead. Neutron-proton scattering at 20 MeV is
+482 mb in ENDF, 475 mb in the published formula and 422 mb in Barashenkov's evaluation. Proton
+reactions on carbon at 10 MeV are 310 mb in ENDF and 162 mb in Barashenkov's, and the fit gives
+214.
+
+Against TOPAS in five cases R80 moved by 0.01 to 0.08 mm, towards TOPAS, compared with the
+interpolated tables, and the depth-dose rms by at most 0.03 points; the 98 % radius moved by up
+to 1.4 points, and the neutron dose went from 1 % low to 8 % high to 0 to 10 % high.
+
+**LET** is unrestricted, dose-averaged, in unit-density water, from the stopping power, over
+protons of every generation. Averaging, medium, stopping power or deposit over step length, and
+the particles counted, up to all charged ones, are to become options
+(docs/proton-prototype.md, "Planned: LET options").
