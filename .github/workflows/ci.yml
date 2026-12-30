@@ -83,25 +83,32 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[warp,dev]"
-      - name: Identify the GS table construction
+      # The Goudsmit-Saunderson grids are built once, before the parallel tests: on a cold
+      # cache every test worker would otherwise build them for itself. Saving right after
+      # the build keeps them when a test fails or a newer push cancels the run.
+      - name: Identify the GS grids
         id: gs-cache
         shell: bash
         run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          from pyradmc.data.goudsmit_saunderson import _grid_cache_file
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"identity={_grid_cache_file(Path()).stem}", file=output)
-          PY
-      - name: Cache physics data
-        uses: actions/cache@v6
+          identity=$(python -m tests.build_gs_grids --identity | tr -d '\r')
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - name: Restore the GS grids
+        id: gs-restore
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pyradmc
           # No restore-key fallback across construction identities. The source hash
           # also guards changes made before an explicit cache-version bump.
           key: physics-${{ runner.os }}-py${{ matrix.python }}-${{ steps.gs-cache.outputs.identity }}-${{ hashFiles('pyradmc/data/goudsmit_saunderson.py') }}
+      - name: Build the GS grids
+        if: steps.gs-restore.outputs.cache-hit != 'true'
+        run: python -m tests.build_gs_grids
+      - name: Save the GS grids
+        if: steps.gs-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pyradmc
+          key: ${{ steps.gs-restore.outputs.cache-primary-key }}
       # Runners have no CUDA device: warp runs on CPU and the gpu-marked tests skip
       # themselves via wp.is_cuda_available(). The validation and perf tiers are
       # excluded by the default addopts; validation runs on its own schedule.
@@ -112,9 +119,13 @@ jobs:
       # jobs that pass no --cov, which are exactly the pre-3.12 ones, so no job ever
       # asks for a core it lacks. (No branch coverage is configured; that is the one
       # feature the sysmon core does not support.)
+      #
+      # Four workers for the four vCPUs of a standard runner: the tests are mostly
+      # single-threaded. loadfile keeps a file on one worker, so its module-scoped
+      # fixtures run once.
       - env:
           COVERAGE_CORE: sysmon
-        run: pytest -q ${{ matrix.coverage && '--cov' || '' }} --junitxml=junit.xml -o junit_family=legacy
+        run: pytest -q -n 4 --dist loadfile ${{ matrix.coverage && '--cov' || '' }} --junitxml=junit.xml -o junit_family=legacy
       - name: Upload coverage to Codecov
         if: ${{ matrix.coverage && !cancelled() }}
         uses: codecov/codecov-action@v7
