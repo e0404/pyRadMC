@@ -14,8 +14,9 @@ and linear-quadratic parameters in one pass.
   behind bone and lung slabs. Nothing was fitted to a depth dose.
 - **Integral depth dose** up to 1 cm before the peak differs by 0.3 to 0.6 % rms, about
   2 % at most; within the last centimetre by up to 2.9 %. The peak is up to 2 % high.
-- **Speed** on an RTX A6000: 4 million protons per second at 150 MeV on 2 mm voxels; an influence
-  matrix of 1156 spots with 20,000 protons each takes 11 s, LET and alpha/beta included.
+- **Speed** on a laptop RTX 4070: 13 million protons per second at 150 MeV on 2 mm voxels; an
+  influence matrix of 100 spots with 20,000 protons each takes 0.32 s, LET and alpha/beta
+  included. See [Speed](#speed).
 - **Halo**, neutron dose included: the radius holding 98 % of the dose is within 7 % of TOPAS
   in six depth windows, mostly within 5 %; in single centimetres it is up to 9 % off.
 - **What limits accuracy is nuclear and scattering data, not the transport.** The gaps
@@ -33,7 +34,8 @@ the existing Dij assembler.
 | Sampling routines | `pyradmc/physics/ion.py` | direction rotation, RNG shim |
 | Bi-Gaussian spots and spectra | `pyradmc/geometry/ion_spot.py` | `Source`, `BeamletSource`, `Spectrum` |
 | Reference loop and engine | `transport/ion.py`, `backends/ref/ion_engine.py` | voxel stepping |
-| Warp kernel and engine | `backends/warp/ion_kernels.py`, `ion_engine.py` | scoring index, batch folding, truncation kernels |
+| Warp kernel and engine | `backends/warp/ion_kernels.py`, `ion_engine.py` | scoring index |
+| Tallies, folding, truncation | `backends/warp/ion_scoring.py` | the package's hard truncation rule |
 | Results | `backends/ion_results.py` | `DijResult`, `DijAssembler` |
 
 The photon and electron kernels are untouched. The only edit to an existing module
@@ -76,6 +78,46 @@ cross-sections per species and material. `InelasticModel` supplies emission as h
 per projectile, product, energy and target; `HistogramModel` reads them from tables.
 
 The energy grid is in equivalent proton energy, so one grid serves every ion.
+
+### Tables or formulas in the kernel
+
+**One kernel, which reads tables only.** Whatever the source, `build_ion_tables` flattens it
+once on the host and the kernel interpolates. A formula is a way to fill a table, not a second
+backend. Measured on 2026-12-30:
+
+- **Building is cheap:** 0.06 s for water, about 1 s for all seven registry materials. It is not
+  worth a cache on disk.
+- **Interpolation is exact enough:** within 6e-5 for the stopping power of protons in water from
+  1 to 235 MeV, 4e-6 for straggling and 3e-5 for the reaction cross-section. The largest error,
+  0.14 %, is on hydrogen scattering, at the kink at 10 MeV below which the formula is held.
+- **Formulas would hardly be faster.** Stopping power, straggling and the Coulomb split of water
+  take 24 ps as formulas in a kernel and 31 ps from the table (RTX 4070 laptop). A step takes about
+  200 ps and needs at most two evaluations, so a formula kernel could save about 7 % at best.
+- **Formulas cannot replace every column:** range and track-end averages are integrals,
+  emission spectra are inverted histograms, and evaluated data have no formula.
+
+A second kernel would add a second path to validate for those few percent.
+
+### Where data can come from
+
+A source answers four questions (`IonDataSource`) and names an `InelasticModel` for the products.
+Sources can be mixed by subclassing: override the channels a data set has, inherit the rest.
+
+| Source | Gives | Route | State |
+|---|---|---|---|
+| `AnalyticIonData` | everything | built in | default |
+| Geant4 `G4PARTICLEXS` | p and n reactions, n elastic, per element | local folder, `G4PARTICLEXSDATA` | `Geant4IonData`, opt-in |
+| The same set, d, t, He-3 and alpha reactions | reactions of secondaries and ion beams | same folder | needs emission constants for those projectiles first |
+| ENDF/B-VIII.0 proton sublibrary | cross-sections and emission, up to 150 MeV | download, checksum, cache, as for EPICS | read in `tools/proton`, not in the package |
+| TENDL, JENDL-5 | as ENDF, other evaluations and energy limits | same ENDF-6 reader | idea; licence to check |
+| Spectra sampled from an installed Geant4 | emission up to 250 MeV | `tools/proton/geant4`, then `HistogramModel` | works by script |
+| MCsquare `Materials` folder | ICRU 63 emission; stopping powers per material | local folder | emission read in `tools/proton` |
+| PSTAR and ASTAR, SRIM, a measured set | stopping power per material | a user's file | idea; a generic table reader would serve all three |
+
+`Geant4IonData("/path/to/G4PARTICLEXS4.0")` replaces the nucleon cross-sections and nothing else;
+the set has no proton elastic channel. At 180 MeV in water the integral depth dose moves by at most
+0.12 % of its maximum against the default (2 million histories, same random streams). Next in
+usefulness: the ENDF route, because it is independent of Geant4.
 
 ### Stated approximations
 
@@ -253,23 +295,56 @@ The refit does not stand in the way of ions, but its constants are not a model f
 
 ## Speed
 
-RTX A6000, water phantom of 20 x 20 x 40 cm, medians of three runs after a warm-up, all five
-tallies on, neutrons off (they add 2 to 3 % forward, 1.5 % to the matrix):
+RTX 4070 laptop, water phantom of 20 x 20 x 40 cm, 150 MeV forward, 100 spots of 110 to 170 MeV for
+the matrices, all five quantities and neutrons on. Medians of three runs after a warm-up, before and
+after the changes of 2026-12-30, as interleaved processes:
 
-| Run | Time | Protons per second |
-|---|---|---|
-| Forward, 4 M protons, 150 MeV, 3 mm voxels | 0.66 s | 6.0 M |
-| Forward, 4 M, 100 MeV, 2 mm | 0.82 s | 4.9 M |
-| Forward, 4 M, 150 MeV, 2 mm | 1.0 s | 4.0 M |
-| Forward, 4 M, 230 MeV, 2 mm | 1.5 s | 2.7 M |
-| Forward, 4 M, 150 MeV, 1 mm | 4.9 s | 0.8 M |
-| Dij, 1156 spots x 20,000, 110 to 170 MeV, 2 mm | 11.4 s | 2.0 M |
-| Dij, 1156 spots x 2,000 | 7.6 s | 0.3 M |
-| Forward, 150 MeV, 2 mm, Warp on one CPU thread | | 7,500 |
+| Run | Before | After | |
+|---|---|---|---|
+| Forward, 2 M protons, 2 mm, 2 batches | 0.67 s | 0.15 s | 4.4x |
+| Forward, 1 M, 2 mm, 10 batches | 1.7 s | 0.11 s | 15x |
+| Forward, 0.5 M, 1 mm, 2 batches | 3.4 s | 0.27 s | 13x |
+| Dij, 100 spots x 2,000, 2 mm | 2.1 s | 0.14 s | 15x |
+| Dij, 100 spots x 20,000, 2 mm | 2.1 s | 0.32 s | 6.5x |
 
-Nothing has been tuned. The two Dij rows put the cost of folding and compacting the dense
-maps at about 7 s, whatever the number of protons: the first thing to optimize. Forward runs
-fold their batches on the host, which dominates at 1 mm.
+What changed, by effect:
+
+- **Folding visits touched voxels only.** A deposit marks its block of 32 voxels; folding, truncation
+  and clearing skip the rest. The LET and biology numerators add up as integers over the batches
+  and are no longer folded at all. Dense passes were most of a small matrix's time.
+- **Forward batches are folded on the device,** and only touched blocks are copied to the host.
+- **The transport kernel is 3x faster** (2 M protons: 255 to 85 ms). The random state and the energy
+  books of a particle are local to its thread instead of in global memory; before, every deposit of every
+  thread added to one shared address.
+- **LETd's denominator** is filed for the rare deposits that do not count, not for the many that do.
+
+No result changed. With strict floating-point arithmetic on both sides, dose, LETd, the sparsity
+pattern and the energy books are identical to the bit, and the other maps to about 1e-14. In the
+normal build (`fast_math`) the compiler orders float32 operations differently in the new kernel, so a
+few histories take another path: a difference within the noise.
+
+The price is device memory in forward runs: 96 bytes per voxel instead of 40, or 24 with dose alone.
+A beamlet of a matrix takes 56 instead of 88 bytes per voxel, so its groups are larger.
+
+Older numbers for the first version on an RTX A6000, not repeated since: 4.0 M protons per second
+forward at 150 MeV on 2 mm, and 11.4 s for 1156 spots x 20,000.
+
+### What each quantity costs
+
+`IonWarpEngine(..., let=False, biology=False)` leaves quantities out at compile time. The dose is
+the same to the bit under every choice. Time relative to dose alone, wall clock, with the transport
+kernel's share in brackets (medians of seven interleaved rounds):
+
+| Scored | Forward, 4 M | Dij, 100 x 2,000 | Dij, 100 x 20,000 |
+|---|---|---|---|
+| Dose and its error | 1 (1): 0.16 s | 1 (1): 0.12 s | 1 (1): 0.23 s |
+| + LETd | 1.23 (1.07) | 1.22 (1.44) | 1.27 (1.17) |
+| + alpha and sqrt(beta) | 1.25 (1.14) | 1.22 (1.45) | 1.28 (1.25) |
+| All | 1.59 (1.33) | 1.51 (2.03) | 1.65 (1.50) |
+| All, without neutrons | 1.31 (1.23) | 1.42 (1.79) | 1.52 (1.37) |
+
+So a further pair of numerators, such as a second LET definition or another RBE model, costs about a
+quarter of a dose-only run, and 16 bytes per voxel and beamlet of device memory next to 24 for dose.
 
 For scale: FRED reports about 10^7 primaries per second on one card
 ([Schiavi et al. 2017](https://iris.uniroma1.it/handle/11573/1084677)) and 2.9 x 10^5 per
@@ -287,7 +362,7 @@ In the order that seems most useful. Size is relative to this prototype.
 | Work | Size | Why |
 |---|---|---|
 | Settle the residuals above: scattering width, peak height, halo | medium | needs measured data, not only another code |
-| Data routes: ENDF/B-VIII.0 downloaded, verified and cached; Geant4 data found on the system | small to medium | the [data rule](data.md) needs them; ENDF is independent of Geant4 and was read and run once outside the package. It ends at 150 MeV |
+| Data route: ENDF/B-VIII.0 downloaded, verified and cached | small to medium | independent of Geant4; read and run once outside the package. It ends at 150 MeV. The Geant4 route exists for nucleon cross-sections (`Geant4IonData`) |
 | Material conversion for CT: more tissues, stopping-power ratios | medium | decides range accuracy in patients; registry has few materials |
 | Air gap and range shifter | small | the electron air gap is a template |
 | Beam model fitted to measured spots and depth doses | medium | source and spectra exist, a fitting tool does not |

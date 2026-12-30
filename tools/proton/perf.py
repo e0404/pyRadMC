@@ -1,7 +1,8 @@
 """Throughput of the ion engine: medians of three interleaved runs after a warm-up.
 
-Usage: ``python perf.py [--no-neutrons] [NAME...]``, where only cases whose
-name contains one of the words run (``forward``, ``dij``, ``"1 mm"``); all by default.
+Usage: ``python perf.py [--no-neutrons] [--no-let] [--no-biology] [NAME...]``, where only
+cases whose name contains one of the words run (``forward``, ``dij``, ``"1 mm"``); all by
+default.
 Needs the GPU to itself.
 """
 
@@ -29,14 +30,14 @@ N_FORWARD = 4_000_000
 def main() -> None:
     """Time the cases of the speed table in ``docs/proton-prototype.md``."""
     wp.config.quiet = True
-    words = [word for word in sys.argv[1:] if word != "--no-neutrons"]
-    neutrons = "--no-neutrons" not in sys.argv
+    words = [word for word in sys.argv[1:] if not word.startswith("--no-")]
+    options = {name: f"--no-{name}" not in sys.argv for name in ("neutrons", "let", "biology")}
     tables = build_ion_tables(AnalyticIonData(), 240.0, materials=[WATER])
 
     def engine(mm: int) -> IonWarpEngine:
         shape = (200 // mm, 200 // mm, 400 // mm)
         grid = VoxelGrid.uniform_water(shape, (0.1 * mm,) * 3, (-10.0, -10.0, 0.0))
-        return IonWarpEngine(grid, tables, neutrons=neutrons)
+        return IonWarpEngine(grid, tables, **options)
 
     engines = {mm: engine(mm) for mm in (1, 2, 3)}
     cases: dict[str, tuple[Callable[[], object], int]] = {}

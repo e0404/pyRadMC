@@ -38,7 +38,8 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   its reference (`IonWarpEngine`, `IonReferenceEngine`) for bi-Gaussian proton spots, with
   dose, dose-averaged LET and alpha/beta, neutron dose included, forward and as influence
   matrices. Not certified and not part of the public API. Photon and electron doses do not
-  change.
+  change. LETd and alpha/beta can be left out (`let=False`, `biology=False`), and
+  `Geant4IonData` reads nucleon cross-sections from an installed Geant4's data folder.
 - **Protons and ions are in scope (maintainer decision, 2026-12-29).** pyRadMC is now described
   as a multi-modality engine with one arm per modality. Each arm is certified on its own, against
   a general-purpose Monte Carlo code and against measurements; evaluated nuclear data are not

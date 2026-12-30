@@ -2,7 +2,8 @@
 
 Launch and memory management only. A batch is transported in chunks of source ions;
 each chunk's descendants are drained generation by generation through two swapped
-queues. The deposits, and so the results, do not depend on the chunking.
+queues. The deposits, and so the results, do not depend on the chunking. Tallies are folded,
+truncated and cleared on the device (:mod:`pyradmc.backends.warp.ion_scoring`).
 
 Exempt from ``mypy --strict`` with the rest of the Warp backend (AGENTS.md 5).
 """
@@ -16,13 +17,7 @@ import numpy as np
 import warp as wp
 
 from pyradmc import __version__
-from pyradmc.backends.ion_results import (
-    ION_CHANNELS,
-    IonBatchTally,
-    IonDijResult,
-    IonProvenance,
-    IonResult,
-)
+from pyradmc.backends.ion_results import IonDijResult, IonProvenance, IonResult
 from pyradmc.backends.warp.engine import _scoring_info
 from pyradmc.backends.warp.ion_kernels import (
     BOOK_DEPOSITED,
@@ -33,21 +28,25 @@ from pyradmc.backends.warp.ion_kernels import (
     N_BOOKS,
     IonData,
     IonQueue,
-    add_channel,
-    gather_entries,
     generate_spots,
     generate_upload,
-    ion_kernel,
+    make_ion_kernel,
 )
-from pyradmc.backends.warp.kernels import (
-    ENERGY_QUANTUM_MEV,
-    accumulate_dij_batch,
-    column_max,
-    compact_column_chunked,
-    count_kept_per_chunk,
-    finalize_run,
-    truncation_chunk_layout,
+from pyradmc.backends.warp.ion_scoring import (
+    BLOCK,
+    SCORE_BIOLOGY,
+    SCORE_LET,
+    SUMS_PER_LET,
+    IonTally,
+    compact_blocks,
+    count_blocks,
+    finish_blocks,
+    finish_run,
+    fold_beamlets,
+    fold_run,
+    numerators,
 )
+from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
 from pyradmc.data.ions.species import NEUTRON, PROTON
 from pyradmc.data.ions.tables import IonTables
 from pyradmc.geometry.grid import VoxelGrid
@@ -64,6 +63,11 @@ __all__ = ["IonWarpEngine"]
 _QUEUE_FACTOR = 2
 """Queue capacity in source ions per chunk. A 230 MeV proton leaves about one charged
 descendant over its whole range; an overflow raises, it never loses a particle."""
+
+_MAX_COLUMN_ENERGY_MEV = 1.0e10
+"""Emitted energy per beamlet above which a run is refused: 4e7 protons of 230 MeV. The
+numerators of a Dij gather in int64 over all batches, up to 9.2e9 MeV keV/um a voxel, which
+this leaves room for with 5 % of the energy in one voxel at an LETd of 18 keV/um."""
 
 
 @dataclass
@@ -83,6 +87,9 @@ class IonWarpEngine:
     neutrons
         Follow the neutrons of nuclear reactions. Without them the dose loses its widest
         halo, some 0.3 % of the total at 150 MeV; every other deposit stays the same.
+    let, biology
+        Score LETd; score alpha and sqrt(beta). What is left out is ``None`` in the result
+        and costs nothing; the dose does not change by a bit.
     chunk_size
         Source ions in flight at a time. Scheduling only, never the result.
     """
@@ -94,6 +101,8 @@ class IonWarpEngine:
     step_fraction: float = ION_STEP_ENERGY_FRACTION
     range_cut: float = ION_RANGE_CUT
     neutrons: bool = True
+    let: bool = True
+    biology: bool = True
     chunk_size: int = 1 << 20
     _cache: dict = field(default_factory=dict, repr=False)
 
@@ -105,8 +114,9 @@ class IonWarpEngine:
         self._si = _scoring_info(self._scoring, dev)
         self._density = wp.array(self.grid.density.astype(np.float32), dtype=float, device=dev)
         self._material = wp.array(self.grid.material.astype(np.uint8), dtype=wp.uint8, device=dev)
-        self._mass = np.asarray(self._scoring.voxel_mass, dtype=np.float64)
-        self._voxel_mass = wp.array(self._mass.reshape(-1), dtype=wp.float64, device=dev)
+        mass = np.asarray(self._scoring.voxel_mass, dtype=np.float64).reshape(-1)
+        self._voxel_mass = wp.array(mass, dtype=wp.float64, device=dev)
+        self._score = SCORE_LET * bool(self.let) + SCORE_BIOLOGY * bool(self.biology)
         d = IonData()
         for name in ("values", "mass_ratio", "emit_yield", "emit_x", "emit_slope", "emit_local",
                      "elastic_shape", "recoil_mass", "neutron_sigma"):  # fmt: skip
@@ -142,7 +152,7 @@ class IonWarpEngine:
             self._cache["queue", slot] = q
         return q
 
-    def _transport(self, n: int, tally: wp.array, books: wp.array) -> None:
+    def _transport(self, n: int, tally: IonTally, books: wp.array) -> None:
         """Drain the ``n`` ions of queue 0 and all their descendants."""
         capacity = max(4096, _QUEUE_FACTOR * self.chunk_size)
         active, idle = self._queue(0, capacity), self._queue(1, capacity)
@@ -150,9 +160,9 @@ class IonWarpEngine:
         while n > 0:
             count.zero_()
             wp.launch(
-                ion_kernel,
+                make_ion_kernel(self._score),
                 dim=n,
-                inputs=[active, 0, idle, count, self._gi, self._si, self._density,
+                inputs=[active, idle, count, self._gi, self._si, self._density,
                         self._material, self._data, tally, books],
                 device=self.device,
             )  # fmt: skip
@@ -180,7 +190,7 @@ class IonWarpEngine:
 
     def _shoot(
         self, source, n: int, first: int, beamlets: range, stride: int, seed: int,
-        spots: list | None, tally: wp.array, books: wp.array, emitted: wp.array,
+        spots: list | None, tally: IonTally, books: wp.array, emitted: wp.array,
     ) -> None:  # fmt: skip
         """Transport ``n`` histories, from number ``first``, of each beamlet of a group."""
         species, dev = self._first, self.device
@@ -237,13 +247,16 @@ class IonWarpEngine:
         totals = {name: float(b[slot]) * ENERGY_QUANTUM_MEV for name, slot in slots.items()}
         return {"emitted": float(emitted.numpy()[0]) * ENERGY_QUANTUM_MEV, **totals}
 
-    def _tally(self, n: int) -> wp.array:
-        """Fixed-point tally of ``n`` column-voxels by channel, channels last.
-
-        The order matters: Warp keeps strides as int32 bytes, so a channel-first map
-        overflows its row stride at 2^28 column-voxels and writes out of bounds.
-        """
-        return wp.zeros((n, len(ION_CHANNELS)), dtype=wp.int64, device=self.device)
+    def _tally(self, columns: int) -> IonTally:
+        """Empty maps for a group of ``columns`` beamlets."""
+        t, dev = IonTally(), self.device
+        t.stride = -(-self._scoring.n_voxels // BLOCK) * BLOCK
+        n = columns * t.stride
+        t.dose = wp.zeros(n, dtype=wp.int64, device=dev)
+        t.extra = wp.zeros((n if self._score else 1, max(1, numerators(self._score))),
+                           dtype=wp.int64, device=dev)  # fmt: skip
+        t.state = wp.zeros(n // BLOCK, dtype=wp.uint8, device=dev)
+        return t
 
     def _provenance(self, seed: int) -> IonProvenance:
         return IonProvenance(
@@ -260,15 +273,48 @@ class IonWarpEngine:
         self._set_species(source)
         spots = self._spot_arrays(source.beamlets) if isinstance(source, IonFieldSource) else None
         dev, size = self.device, n_histories // n_batches
-        tally = self._tally(self._scoring.n_voxels)
+        tally = self._tally(1)
         books = wp.zeros(N_BOOKS, dtype=wp.int64, device=dev)
         emitted = wp.zeros(1, dtype=wp.int64, device=dev)
-        fold = IonBatchTally(self._mass)
+        n_sums = 2 + SUMS_PER_LET * self.let
+        sums = wp.zeros((tally.stride, n_sums), dtype=wp.float64, device=dev)
         for batch in range(n_batches):
             self._shoot(source, size, batch * size, range(1), 0, seed, spots, tally, books, emitted)
-            fold.add_batch(tally.numpy().T * ENERGY_QUANTUM_MEV, size)
-            tally.zero_()
-        return fold.finalize(self._books(books, emitted), n_histories, self._provenance(seed))
+            wp.launch(
+                fold_run,
+                dim=tally.state.size,
+                inputs=[tally, self._score, self._voxel_mass, wp.float64(size), sums],
+                device=dev,
+            )
+        maps = self._gather_run(tally, sums, n_batches, n_histories)
+        ledger = {f"energy_{k}": v for k, v in self._books(books, emitted).items()}
+        return IonResult(**maps, **ledger, n_histories=n_histories, n_batches=n_batches,
+                         provenance=self._provenance(seed))  # fmt: skip
+
+    def _gather_run(
+        self, tally: IonTally, sums: wp.array, n_batches: int, n_histories: int
+    ) -> dict[str, np.ndarray | None]:
+        """Finish a forward run's maps on the device and bring the touched blocks home."""
+        blocks = np.flatnonzero(tally.state.numpy())
+        names = ["dose", "dose_sigma"]
+        names += ["let_d", "let_d_sigma"] * self.let + ["alpha", "sqrt_beta"] * self.biology
+        out = wp.zeros((blocks.size * BLOCK, len(names)), dtype=wp.float64, device=self.device)
+        wp.launch(
+            finish_run,
+            dim=(blocks.size, BLOCK),
+            inputs=[tally, self._score, n_batches, self._voxel_mass, wp.float64(n_histories),
+                    wp.array(blocks.astype(np.int32), dtype=int, device=self.device), sums, out],
+            device=self.device,
+        )  # fmt: skip
+        values = out.numpy().reshape(blocks.size, BLOCK, len(names))
+        maps: dict[str, np.ndarray | None] = dict.fromkeys(
+            ("dose", "dose_sigma", "let_d", "let_d_sigma", "alpha", "sqrt_beta")
+        )
+        for c, name in enumerate(names):
+            full = np.zeros((tally.state.size, BLOCK))
+            full[blocks] = values[..., c]
+            maps[name] = full.reshape(-1)[: self._scoring.n_voxels].reshape(self._scoring.shape)
+        return maps
 
     def run_dij(
         self,
@@ -298,17 +344,15 @@ class IonWarpEngine:
             stride = n_histories_per_beamlet
             if stride * source.n_beamlets >= 2**31:
                 raise ValueError("independent sampling runs out of 2^31 history numbers")
+        if n_histories_per_beamlet * source.max_energy > _MAX_COLUMN_ENERGY_MEV:
+            raise ValueError("too many histories per beamlet for the fixed-point tallies")
         group = beamlet_group_size or self._group_size(n_vox)
         group = min(group, source.n_beamlets)
-
-        def f64(n: int) -> wp.array:
-            return wp.zeros(n, dtype=wp.float64, device=dev)
-
-        tally = self._tally(group * n_vox)
+        tally = self._tally(group)
         books = wp.zeros(N_BOOKS, dtype=wp.int64, device=dev)
-        emitted, quanta = (wp.zeros(1, dtype=wp.int64, device=dev) for _ in range(2))
-        s1, s2, *means = (f64(group * n_vox) for _ in range(1 + len(ION_CHANNELS)))
-        columns: list[list[np.ndarray]] = [[] for _ in means]
+        emitted = wp.zeros(1, dtype=wp.int64, device=dev)
+        s1, s2 = (wp.zeros(tally.dose.size, dtype=wp.float64, device=dev) for _ in range(2))
+        extras: list[np.ndarray] = []
         assembler = DijAssembler(
             grid_shape=self._scoring.shape,
             n_beamlets=source.n_beamlets,
@@ -317,66 +361,72 @@ class IonWarpEngine:
             truncation=truncation,
             correlated=correlated,
         )
-        scale = wp.float64(ENERGY_QUANTUM_MEV / n_histories_per_beamlet)
         for start in range(0, source.n_beamlets, group):
             members = range(start, min(start + group, source.n_beamlets))
-            dense = len(members) * n_vox
-            for a in (s1, s2, *means):
-                a.zero_()
             for batch in range(n_batches):
                 self._shoot(source, size, batch * size, members, stride, seed, spots,
                             tally, books, emitted)  # fmt: skip
                 wp.launch(
-                    accumulate_dij_batch,
-                    dim=dense,
-                    inputs=[tally[:, 0], self._voxel_mass, n_vox, wp.float64(size),
-                            wp.float64(ENERGY_QUANTUM_MEV), s1, s2, quanta],
+                    fold_beamlets,
+                    dim=tally.state.size,
+                    inputs=[tally, int(self.let), self._voxel_mass, wp.float64(size), s1, s2],
                     device=dev,
-                )  # fmt: skip
-                for channel, total in enumerate(means, start=1):
-                    inputs = [tally, channel, self._voxel_mass, n_vox, scale, total]
-                    wp.launch(add_channel, dim=dense, inputs=inputs, device=dev)
-            wp.launch(finalize_run, dim=dense, inputs=[s1, s2, n_batches, s1, s2], device=dev)
-            counts, indices, dose, sigma = self._compact(s1, s2, len(members), truncation)
+                )
+            counts, indices, dose, sigma, extra = self._compact(
+                tally, s1, s2, len(members), n_batches, n_histories_per_beamlet, truncation
+            )
             assembler.add_sparse_block(start, counts, indices, dose, sigma)
-            flat = indices + np.repeat(np.arange(len(members), dtype=np.int64) * n_vox, counts)
-            flat = wp.array(flat, dtype=wp.int64, device=dev)
-            for kept, total in zip(columns, means, strict=True):
-                out = f64(flat.size)
-                wp.launch(gather_entries, dim=flat.size, inputs=[total, flat, out], device=dev)
-                kept.append(out.numpy())
+            extras.append(extra)
         ledger = self._books(books, emitted)
         neutral = ledger.pop("neutral")
         matrix = assembler.finalize(**{f"energy_{name}": v for name, v in ledger.items()})
-        return IonDijResult(matrix, *(np.concatenate(c) for c in columns),
+        columns = iter(np.ascontiguousarray(np.concatenate(extras).T))
+        let_dose, let_norm = (next(columns) if self.let else None for _ in range(2))
+        alpha, sqrt_beta = (next(columns) if self.biology else None for _ in range(2))
+        return IonDijResult(matrix, let_dose, let_norm, alpha, sqrt_beta,
                             energy_neutral=neutral, provenance=self._provenance(seed))  # fmt: skip
 
     def _group_size(self, n_voxels: int) -> int:
-        """Beamlets whose dense maps (11 float64 each) take half of the free memory."""
+        """Beamlets whose dense maps take half of the free memory."""
         d = wp.get_device(self.device)
         free = d.free_memory if d.is_cuda else 2 << 30
+        voxels = n_voxels + BLOCK  # a column is padded to whole blocks
+        # Dose and its two sums, the numerators, and a byte per block.
+        per_voxel = 8 * (3 + numerators(self._score)) + 1
         # Kernels index (beamlet, voxel) with an int32.
-        largest = min(256, (2**31 - 1) // n_voxels)
-        return max(1, min(largest, int(0.5 * free / (11 * 8 * n_voxels))))
+        largest = min(256, (2**31 - 1) // voxels)
+        return max(1, min(largest, int(0.5 * free / (per_voxel * voxels))))
 
     def _compact(
-        self, mean: wp.array, sigma: wp.array, n: int, truncation: float
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Truncate a group's dense maps to CSC on the device, with the package's kernels."""
-        dev, n_vox = self.device, self._scoring.n_voxels
-        n_chunks, chunk = truncation_chunk_layout(n_vox, n)
-        t = wp.float64(truncation)
-        top = wp.zeros(n, dtype=wp.float64, device=dev)
-        wp.launch(column_max, dim=n * n_vox, inputs=[mean, n_vox, top], device=dev)
-        kept = wp.zeros(n * n_chunks, dtype=wp.int32, device=dev)
-        layout = [n_vox, n_chunks, chunk, t, top]
-        wp.launch(count_kept_per_chunk, dim=kept.size, inputs=[mean, *layout, kept], device=dev)
-        per_chunk = kept.numpy()
-        total = int(per_chunk.sum())
-        base = np.concatenate([[0], np.cumsum(per_chunk)[:-1]]).astype(np.int32)
-        out = [wp.empty(total, dtype=k, device=dev) for k in (wp.int64, wp.float64, wp.float64)]
-        cursor = wp.array(base, dtype=wp.int32, device=dev)
-        wp.launch(compact_column_chunked, dim=kept.size,
-                  inputs=[mean, sigma, *layout, cursor, *out], device=dev)  # fmt: skip
-        counts = per_chunk.reshape(n, n_chunks).sum(axis=1)
-        return (counts, *(a.numpy() for a in out))
+        self, tally: IonTally, s1: wp.array, s2: wp.array, n: int, n_batches: int,
+        n_histories: int, truncation: float,
+    ) -> tuple[np.ndarray, ...]:  # fmt: skip
+        """Truncate a group's maps to sparse columns on the device, and clear them.
+
+        Returns counts per column, voxel indices, dose, its error, and the numerators as
+        ``(entry, numerator)``.
+        """
+        dev, dim, t = self.device, tally.state.size, wp.float64(truncation)
+        top = wp.zeros(dim * BLOCK // tally.stride, dtype=wp.float64, device=dev)
+        wp.launch(finish_blocks, dim=dim, inputs=[tally, n_batches, s1, s2, top], device=dev)
+        kept = wp.empty(dim, dtype=int, device=dev)
+        counts = wp.zeros(top.size, dtype=int, device=dev)
+        wp.launch(count_blocks, dim=dim, inputs=[tally, s1, t, top, kept, counts], device=dev)
+        per_column = counts.numpy().astype(np.int64)[:n]
+        total = int(per_column.sum())
+        if total >= 2**31:
+            raise MemoryError("a beamlet group keeps more than 2^31 entries: use a smaller one")
+        offset = wp.empty(dim, dtype=int, device=dev)
+        wp.utils.array_scan(kept, offset, inclusive=False)
+        index = wp.empty(total, dtype=wp.int64, device=dev)
+        dose, sigma = (wp.empty(total, dtype=wp.float64, device=dev) for _ in range(2))
+        k = numerators(self._score)
+        extra = wp.empty((total, max(1, k)), dtype=wp.float64, device=dev)
+        wp.launch(
+            compact_blocks,
+            dim=dim,
+            inputs=[tally, k, self._voxel_mass, wp.float64(n_histories), s1, s2, t, top, offset,
+                    index, dose, sigma, extra],
+            device=dev,
+        )  # fmt: skip
+        return per_column, index.numpy(), dose.numpy(), sigma.numpy(), extra.numpy()[:, :k]

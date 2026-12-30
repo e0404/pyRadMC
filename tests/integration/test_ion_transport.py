@@ -7,9 +7,11 @@ import pytest
 import warp as wp
 from scipy import stats
 
-from pyradmc.backends.ion_results import IonResult, rbe_weighted_dose
+from pyradmc.backends.ion_results import IonBatchTally, IonResult, rbe_weighted_dose
 from pyradmc.backends.ref.ion_engine import IonReferenceEngine
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
+from pyradmc.backends.warp.ion_scoring import BLOCK, SUMS_PER_LET, fold_run
+from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
 from pyradmc.data.ions import (
     CARBON12,
     NEUTRON,
@@ -312,5 +314,75 @@ def test_tally_strides_do_not_grow_with_the_beamlet_group(tables: IonTables) -> 
     the automatic group size reaches on a 48 GB card.
     """
     engine = IonWarpEngine(GRID, tables)
-    assert engine._tally(10).strides == engine._tally(100_000).strides
+    assert engine._tally(1).extra.strides == engine._tally(100).extra.strides
     assert engine._group_size(10**9) * 10**9 < 2**31
+
+
+def test_what_is_scored_does_not_change_the_dose(tables: IonTables) -> None:
+    """A quantity left out is None; what remains is the same to the bit."""
+    full = IonWarpEngine(GRID, tables)
+    want = full.run(SPOTS.field(), 50_000, SEED)
+    want_dij = full.run_dij(SPOTS, 10_000, SEED)
+    let, bio = ("let_d", "let_d_sigma"), ("alpha", "sqrt_beta")
+    let_dij, bio_dij = ("let_dose", "let_norm"), ("alpha_dose", "sqrt_beta_dose")
+    for has_let, has_bio in ((True, False), (False, True), (False, False)):
+        engine = IonWarpEngine(GRID, tables, let=has_let, biology=has_bio)
+        got = engine.run(SPOTS.field(), 50_000, SEED)
+        dij = engine.run_dij(SPOTS, 10_000, SEED)
+        for name in ("dose", "dose_sigma"):
+            np.testing.assert_array_equal(getattr(got, name), getattr(want, name))
+        np.testing.assert_array_equal(dij.dose.dose, want_dij.dose.dose)
+        np.testing.assert_array_equal(dij.dose.indices, want_dij.dose.indices)
+        for flag, names, names_dij in ((has_let, let, let_dij), (has_bio, bio, bio_dij)):
+            for a, b, name in [(got, want, n) for n in names] + [
+                (dij, want_dij, n) for n in names_dij
+            ]:
+                if flag:
+                    np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
+                else:
+                    assert getattr(a, name) is None
+        assert set(dij.plan(np.ones(3))) == {"dose"} | ({"let_d"} if has_let else set()) | (
+            set(bio) if has_bio else set()
+        )
+        if not has_let:
+            with pytest.raises(ValueError, match="not scored"):
+                dij.matrix("let_dose")
+
+
+def test_device_fold_equals_the_host_fold(tables: IonTables) -> None:
+    """The forward run's folding kernels against IonBatchTally, on the same random quanta."""
+    engine = IonWarpEngine(GRID, tables)
+    rng, n_vox, n_batches = np.random.default_rng(SEED), GRID.density.size, 4
+    tally = engine._tally(1)
+    sums = wp.zeros((tally.stride, 2 + SUMS_PER_LET), dtype=wp.float64, device=engine.device)
+    host = IonBatchTally(np.asarray(engine._scoring.voxel_mass))
+    for _ in range(n_batches):
+        q = np.zeros((5, tally.stride), dtype=np.int64)  # the channels of ION_CHANNELS
+        hit = np.flatnonzero(rng.random(n_vox) < 0.1)
+        hit = hit[hit // 1000 % 3 > 0]  # leave whole blocks untouched
+        q[:, hit] = rng.integers(1, 10**12, (5, hit.size))
+        q[2, hit] = np.minimum(q[2, hit], q[0, hit])
+        host.add_batch(q[:, :n_vox] * ENERGY_QUANTUM_MEV, 1000)
+        tally.dose.assign(q[0])
+        extra = tally.extra.numpy()
+        extra[:, 0], extra[:, 1] = q[1], q[2] - q[0]
+        extra[:, 2:] += q[3:].T
+        tally.extra.assign(extra)
+        state = tally.state.numpy()
+        state[np.unique(hit // BLOCK)] = 1
+        tally.state.assign(state)
+        inputs = [tally, engine._score, engine._voxel_mass, wp.float64(1000.0), sums]
+        wp.launch(fold_run, dim=tally.state.size, inputs=inputs, device=engine.device)
+        assert not tally.dose.numpy().any()
+    maps = engine._gather_run(tally, sums, n_batches, 1000 * n_batches)
+    books = dict.fromkeys(("emitted", "deposited", "unscored", "escaped", "neutral"), 0.0)
+    want = host.finalize(books, 1000 * n_batches, None)
+    for name in ("dose", "dose_sigma", "let_d", "let_d_sigma"):
+        np.testing.assert_array_equal(maps[name], getattr(want, name))
+    for name in ("alpha", "sqrt_beta"):
+        np.testing.assert_allclose(maps[name], getattr(want, name), rtol=1e-14)
+
+
+def test_too_many_histories_for_the_fixed_point_tallies_are_refused(tables: IonTables) -> None:
+    with pytest.raises(ValueError, match="too many histories"):
+        IonWarpEngine(GRID, tables).run_dij(SPOTS, 10**9, SEED)

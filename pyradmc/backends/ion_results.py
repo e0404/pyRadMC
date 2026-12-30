@@ -90,15 +90,16 @@ class IonResult:
     """A forward run.
 
     Doses are in MeV/g per source ion, LET in keV/um in unit-density water, alpha in
-    1/Gy, sqrt(beta) in 1/Gy; the energy books are totals in MeV.
+    1/Gy, sqrt(beta) in 1/Gy; the energy books are totals in MeV. A quantity the engine was
+    told not to score is ``None``.
     """
 
     dose: FloatArray
     dose_sigma: FloatArray
-    let_d: FloatArray
-    let_d_sigma: FloatArray
-    alpha: FloatArray
-    sqrt_beta: FloatArray
+    let_d: FloatArray | None
+    let_d_sigma: FloatArray | None
+    alpha: FloatArray | None
+    sqrt_beta: FloatArray | None
     energy_emitted: float
     energy_deposited: float
     energy_unscored: float
@@ -169,31 +170,36 @@ class IonDijResult:
     ``dose`` is the package's own :class:`~pyradmc.scoring.dij.DijResult`, so anything
     that consumes one consumes an ion Dij. The other arrays are aligned with
     ``dose.indices``: an entry truncated by its dose is truncated everywhere. No
-    uncertainty is carried for them.
+    uncertainty is carried for them. Those the engine was told not to score are ``None``.
     """
 
     dose: DijResult
-    let_dose: FloatArray
-    let_norm: FloatArray
-    alpha_dose: FloatArray
-    sqrt_beta_dose: FloatArray
+    let_dose: FloatArray | None
+    let_norm: FloatArray | None
+    alpha_dose: FloatArray | None
+    sqrt_beta_dose: FloatArray | None
     energy_neutral: float
     provenance: IonProvenance
 
     def matrix(self, name: str) -> csc_array:
         """One quantity (a name of :data:`ION_CHANNELS`) as voxels x beamlets."""
         values = self.dose.dose if name == "dose" else getattr(self, name)
+        if values is None:
+            raise ValueError(f"{name} was not scored")
         shape = (self.dose.n_voxels, self.dose.n_beamlets)
         return csc_array((values, self.dose.indices, self.dose.indptr), shape=shape)
 
     def plan(self, weights: npt.ArrayLike) -> dict[str, FloatArray]:
-        """Dose, LETd, alpha and sqrt(beta) maps of a plan with the given spot weights."""
+        """Dose, LETd, alpha and sqrt(beta) maps of a plan with the given spot weights.
+
+        Holds what was scored: without LET there is no ``"let_d"``.
+        """
         w = np.asarray(weights, dtype=np.float64)
-        dose, let_dose, norm, alpha, sqrt_beta = (self.matrix(c) @ w for c in ION_CHANNELS)
-        maps = {
-            "dose": dose,
-            "let_d": _ratio(let_dose, norm),
-            "alpha": _ratio(alpha, dose),
-            "sqrt_beta": _ratio(sqrt_beta, dose),
-        }
+        dose = self.matrix("dose") @ w
+        maps = {"dose": dose}
+        if self.let_dose is not None:
+            maps["let_d"] = _ratio(self.matrix("let_dose") @ w, self.matrix("let_norm") @ w)
+        if self.alpha_dose is not None:
+            maps["alpha"] = _ratio(self.matrix("alpha_dose") @ w, dose)
+            maps["sqrt_beta"] = _ratio(self.matrix("sqrt_beta_dose") @ w, dose)
         return {name: m.reshape(self.dose.grid_shape) for name, m in maps.items()}
