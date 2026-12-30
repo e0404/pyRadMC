@@ -191,13 +191,14 @@ the tradeoff between lazy and eager initialization.
 The same rule holds for nuclear data (maintainer decision, 2026-12-29): evaluated libraries
 are not shipped. A library that can be downloaded is to be fetched, verified and cached on
 your machine like EPICS; one you already have is to be named by an argument or an environment
-variable. The proton prototype runs on its analytic source, and **neither route is built
-yet**. The candidates:
+variable. The proton prototype runs on its analytic source by default. **One route is built:**
+`Geant4IonData` reads nucleon cross-sections from a local `G4PARTICLEXS` folder, given as an
+argument or by Geant4's own variable `G4PARTICLEXSDATA`. The candidates:
 
 | Source | Route | What it offers |
 |---|---|---|
 | ENDF/B-VIII.0, proton sublibrary | download from NNDC (14 MB) | cross-sections and emission spectra up to 150 MeV, independent of Geant4 |
-| Geant4 data sets (G4PARTICLEXS, G4NDL) | an installed Geant4, or CERN's download | proton and neutron cross-sections |
+| Geant4 data sets (G4PARTICLEXS, G4NDL) | an installed Geant4 (G4PARTICLEXS built), or CERN's download | proton and neutron cross-sections |
 | Emission spectra sampled from Geant4 | generated with an installed Geant4 (`tools/proton/geant4`) | up to 250 MeV; what the built-in formula is fitted to |
 
 The analytic source itself holds formulas and constants, and one small table where no formula

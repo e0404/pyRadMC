@@ -3,6 +3,7 @@
 Research code: in scope, not certified, not public API (AGENTS.md sections 1 and 8).
 """
 
+from pyradmc.data.ions.geant4 import Geant4IonData
 from pyradmc.data.ions.nuclear import ExponentialCascade, HistogramModel, InelasticModel
 from pyradmc.data.ions.source import AnalyticIonData, IonDataSource
 from pyradmc.data.ions.species import ALPHA, CARBON12, DEUTERON, NEUTRON, PROTON, IonSpecies
@@ -24,6 +25,7 @@ __all__ = [
     "AnalyticIonData",
     "BiologicalModel",
     "ExponentialCascade",
+    "Geant4IonData",
     "HistogramModel",
     "InelasticModel",
     "IonDataSource",
