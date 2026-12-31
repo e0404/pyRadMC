@@ -25,6 +25,7 @@ and Windows.
 |---|---|
 | Run the gates over the whole tree | `pre-commit run --all-files` |
 | Fast test tiers (unit, physics, integration, dij) | `pytest` |
+| The same in four parallel processes, as CI runs them | `pytest -n 4 --dist loadfile` |
 | Every tier, including validation and perf | `pytest -m ""` |
 | Validation tier only (slow; needs EPICS data) | `pytest -m validation` |
 | Benchmarks against recorded baselines | `pytest -m perf --benchmark-only` |
