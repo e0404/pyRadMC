@@ -65,7 +65,7 @@ synthetic phantom:
 
 | Process | Model | Source |
 |---|---|---|
-| Stopping power | Bethe with density effect and a shell correction; Varelas-Biersack form below 1 MeV; Barkas effective charge for ions | closed form, two constants per medium fitted to PSTAR |
+| Stopping power | water with I = 78 eV (ICRU 90), other media as in ICRU 37; Bethe with density effect and a shell correction; Varelas-Biersack form below 1 MeV; Barkas effective charge for ions | closed form, two constants per medium fitted to PSTAR |
 | Straggling | shifted log-normal with the exact mean, variance and third cumulant of the collision spectrum | analytic |
 | Coulomb scattering | small angles condensed, large angles as discrete screened Rutherford events | analytic |
 | Elastic on hydrogen | isotropic in the centre of mass; both protons are followed | closed form fitted to an evaluation |

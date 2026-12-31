@@ -72,11 +72,12 @@ def test_range_is_the_csda_range(ion, energy: float) -> None:
     """Electromagnetic transport alone: R80 is the mean range, for every species."""
     data = AnalyticIonData(nuclear_interactions=False)
     tab = build_ion_tables(data, 160.0, species=(ion,), materials=[WATER])
-    grid = VoxelGrid.uniform_water((9, 9, 400), (1.0, 1.0, 0.05), (-4.5, -4.5, 0.0))
+    # Bins well below the range tolerance: carbon's edge is sharper than half a millimetre.
+    grid = VoxelGrid.uniform_water((9, 9, 1000), (1.0, 1.0, 0.02), (-4.5, -4.5, 0.0))
     result = IonWarpEngine(grid, tab).run(single(energy, species=ion), 100_000, 10, SEED)
     # Lateral bends shorten the projected range by about 0.1 % for protons.
     expected = tab.column(ion, WATER, energy / ion.mass_ratio, "range")
-    assert r80(result, 0.05) == pytest.approx(expected, rel=0.003)
+    assert r80(result, 0.02) == pytest.approx(expected, rel=0.003)
     assert result.energy_neutral == 0.0
     books_close(result)
 
@@ -234,11 +235,11 @@ def test_runs_are_bit_reproducible_and_do_not_depend_on_chunks(tables: IonTables
 def test_dij_columns_are_the_forward_doses(tables: IonTables) -> None:
     """Independent streams: each column against a forward run, and the plan sum."""
     engine = IonWarpEngine(GRID, tables)
-    n = 100_000
+    n = 400_000
     dij = engine.run_dij(SPOTS, n, 10, SEED, truncation=0.0, correlated=False, beamlet_group_size=2)
     weights = np.array([1.0, 2.0, 0.5])
     plan = dij.plan(weights)
-    forward = engine.run(SPOTS.field(weights), 400_000, 10, SEED + 5)
+    forward = engine.run(SPOTS.field(weights), 1_600_000, 10, SEED + 5)
     d = plan["dose"] / weights.sum()
     hot = forward.dose > 0.1 * forward.dose.max()
     np.testing.assert_allclose(d[hot], forward.dose[hot], rtol=0.06)

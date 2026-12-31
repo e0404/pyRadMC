@@ -94,7 +94,7 @@ def read_topas(folder: Path, case: str) -> Maps:
 def simulate(
     case: str, histories: int, inelastic: InelasticModel | None = None, neutrons: bool = True
 ) -> Maps:
-    """Run the Warp engine on one case, water with TOPAS's I = 78 eV."""
+    """Run the Warp engine on one case, water with I = 78 eV on both sides."""
     energy, depth, slab = CASES[case]
     grid = VoxelGrid.uniform_water((50, 50, depth), (0.4, 0.4, 0.1), (-10.0, -10.0, 0.0))
     edges = np.linspace(0.0, 0.1 * depth, depth + 1)
@@ -106,7 +106,7 @@ def simulate(
         grid.density[:, :, first:last] = density
         grid.material[:, :, first:last] = material
         materials.append(material)
-    data = AnalyticIonData(mean_excitation_ev={WATER: 78.0}, inelastic_model=inelastic)
+    data = AnalyticIonData(inelastic_model=inelastic)
     tables = build_ion_tables(data, 1.01 * energy, materials=materials)
     spot = IonSpotBeamletSource(energy, [[0.0, 0.0, -0.01]], 0.0, 0.0).field()
     engine = IonWarpEngine(grid, tables, scoring=cylinder, neutrons=neutrons)

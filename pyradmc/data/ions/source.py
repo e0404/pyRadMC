@@ -20,9 +20,23 @@ from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.berger_seltzer import CLASSICAL_ELECTRON_RADIUS_CM
 from pyradmc.data.ions import nuclear, stopping
 from pyradmc.data.ions.species import NEUTRON, PROTON, IonSpecies
-from pyradmc.data.materials import AVOGADRO, MATERIALS, STANDARD_ATOMIC_WEIGHT
+from pyradmc.data.materials import AVOGADRO, MATERIALS, STANDARD_ATOMIC_WEIGHT, WATER
 
-__all__ = ["AnalyticIonData", "CoulombSplit", "IonDataSource", "NuclearCrossSections"]
+__all__ = [
+    "WATER_MEAN_EXCITATION_EV",
+    "AnalyticIonData",
+    "CoulombSplit",
+    "IonDataSource",
+    "NuclearCrossSections",
+]
+
+WATER_MEAN_EXCITATION_EV: float = 78.0
+"""Mean excitation energy of water for ions, eV: ICRU Report 90 (2016). Accuracy-defining.
+
+The registry's 75 eV (ICRU 37) stays the photon and electron arm's. The range of a proton in
+water is 0.5 % longer than with 75 eV, 0.8 mm at 150 MeV (docs/decisions.md; maintainer
+decision 2026-12-31).
+"""
 
 _HBARC_MEV_CM = 197.326_980e-13
 _BOHR_RADIUS_CM = 0.529_177_21e-8
@@ -113,9 +127,9 @@ class AnalyticIonData(IonDataSource):
     Parameters
     ----------
     mean_excitation_ev
-        Mean excitation energies (eV) by material index, replacing the registry's
-        ICRU 37 values: ``{WATER: 78.0}`` is ICRU 90's water. The density effect keeps
-        the registry's coefficients.
+        Mean excitation energies (eV) by material index. By default water has
+        :data:`WATER_MEAN_EXCITATION_EV` and other media the registry's ICRU 37 values.
+        The density effect and the fitted shell term keep their coefficients.
     inelastic_model
         What a reaction emits; default :class:`~pyradmc.data.ions.nuclear.ExponentialCascade`.
     hard_scatter_spacing
@@ -137,7 +151,8 @@ class AnalyticIonData(IonDataSource):
         nuclear_interactions: bool = True,
     ) -> None:
         self._i_mev = [m.mean_excitation_mev for m in MATERIALS]
-        for index, value in (mean_excitation_ev or {}).items():
+        chosen = {WATER: WATER_MEAN_EXCITATION_EV, **(mean_excitation_ev or {})}
+        for index, value in chosen.items():
             self._i_mev[index] = 1.0e-6 * value
         self.inelastic_model = inelastic_model or nuclear.ExponentialCascade()
         if hard_scatter_spacing <= 0.0:
@@ -155,7 +170,7 @@ class AnalyticIonData(IonDataSource):
         """The formulae, the water I-value and the emission model."""
         reactions = self.inelastic_model.provenance if self._nuclear else "off"
         return (
-            f"analytic ions: Bethe (water I={1e6 * self._i_mev[0]:g} eV), Vavilov cumulants, "
+            f"analytic ions: Bethe (water I={1e6 * self._i_mev[WATER]:g} eV), Vavilov cumulants, "
             f"screened Rutherford; reactions: {reactions}"
         )
 

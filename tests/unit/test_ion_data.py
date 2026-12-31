@@ -27,7 +27,7 @@ from pyradmc.data.ions.nuclear import (
     pp_elastic_cross_section_mb,
 )
 from pyradmc.data.ions.species import IonSpecies
-from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, WATER
+from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, MATERIALS, WATER
 
 # NIST PSTAR (doi:10.18434/T4NC7P), retrieved 2026-12-28: T (MeV), electronic stopping
 # power (MeV cm^2/g), CSDA range (g/cm^2). None of these energies is an anchor of the model.
@@ -92,28 +92,43 @@ def data() -> AnalyticIonData:
     return AnalyticIonData()
 
 
+@pytest.fixture(scope="module")
+def icru37() -> AnalyticIonData:
+    """PSTAR's own water, I = 75 eV, which the stopping constants were fitted with."""
+    return AnalyticIonData(mean_excitation_ev={WATER: 75.0})
+
+
 @pytest.mark.parametrize("material", sorted(PSTAR))
-def test_proton_stopping_power_matches_pstar(data: AnalyticIonData, material: int) -> None:
+def test_proton_stopping_power_matches_pstar(icru37: AnalyticIonData, material: int) -> None:
     """Within 0.3 % of PSTAR between and above the anchors."""
     for energy, stopping, _ in PSTAR[material]:
-        got = data.stopping_power(energy, material, PROTON)
+        got = icru37.stopping_power(energy, material, PROTON)
         assert got == pytest.approx(stopping, rel=0.003), energy
 
 
 @pytest.mark.parametrize("material", sorted(PSTAR))
-def test_proton_csda_range_matches_pstar(data: AnalyticIonData, material: int) -> None:
-    tables = build_ion_tables(data, e_max=260.0, species=(PROTON,), materials=(material,))
+def test_proton_csda_range_matches_pstar(icru37: AnalyticIonData, material: int) -> None:
+    tables = build_ion_tables(icru37, e_max=260.0, species=(PROTON,), materials=(material,))
     for energy, _, csda in PSTAR[material]:
         if energy >= 10.0:
             assert tables.column(PROTON, material, energy, "range") == pytest.approx(csda, rel=2e-3)
 
 
-def test_mean_excitation_energy_can_be_overridden(data: AnalyticIonData) -> None:
-    """ICRU 90 moved water from 75 to 78 eV: about 0.5 % less stopping at 100 MeV."""
-    icru90 = AnalyticIonData(mean_excitation_ev={WATER: 78.0})
-    ratio = icru90.stopping_power(100.0, WATER, PROTON) / data.stopping_power(100.0, WATER, PROTON)
+def test_water_has_the_icru_90_mean_excitation_energy(
+    data: AnalyticIonData, icru37: AnalyticIonData
+) -> None:
+    """78 eV instead of 75: about 0.5 % less stopping at 100 MeV; other media are unchanged."""
+    ratio = data.stopping_power(100.0, WATER, PROTON) / icru37.stopping_power(100.0, WATER, PROTON)
     # d ln S / d ln I = -1 / L, with stopping number L = 7.84 at 100 MeV in water.
     assert ratio == pytest.approx(1.0 - math.log(78.0 / 75.0) / 7.84, abs=5e-4)
+    assert "water I=78 eV" in data.provenance
+    bone = AnalyticIonData(mean_excitation_ev={CORTICAL_BONE: 100.0})
+    assert "water I=78 eV" in bone.provenance
+    for material in (AIR, ADIPOSE, CORTICAL_BONE):
+        assert data.stopping_power(100.0, material, PROTON) == icru37.stopping_power(
+            100.0, material, PROTON
+        )
+    assert MATERIALS[WATER].mean_excitation_mev == 75.0e-6  # photons and electrons keep it
 
 
 def test_ion_stopping_scales_with_charge_at_equal_velocity(data: AnalyticIonData) -> None:
@@ -363,10 +378,10 @@ def test_proton_cross_sections_follow_the_evaluation(
 
 @pytest.mark.parametrize(("energy", "expected"), [(0.01, 422.9), (0.08, 824.1), (0.5, 412.8)])
 def test_low_energy_stopping_power_of_water(
-    data: AnalyticIonData, energy: float, expected: float
+    icru37: AnalyticIonData, energy: float, expected: float
 ) -> None:
     """PSTAR, across the maximum."""
-    assert data.stopping_power(energy, WATER, PROTON) == pytest.approx(expected, rel=0.02)
+    assert icru37.stopping_power(energy, WATER, PROTON) == pytest.approx(expected, rel=0.02)
 
 
 def test_neutron_mean_free_path_in_water(data: AnalyticIonData) -> None:

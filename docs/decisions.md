@@ -6897,3 +6897,19 @@ to 1.4 points, and the neutron dose went from 1 % low to 8 % high to 0 to 10 % h
 protons of every generation. Averaging, medium, stopping power or deposit over step length, and
 the particles counted, up to all charged ones, are to become options
 (docs/proton-prototype.md, "Planned: LET options").
+
+## Water I-value of the proton arm: 78 eV, 2026-12-31
+
+Maintainer decision. `AnalyticIonData` now gives water a mean excitation energy of 78 eV (ICRU
+Report 90). Before, it took the material registry's 75 eV (ICRU 37), although every comparison
+with TOPAS had been run with 78 eV on both sides. The default is now what was compared.
+
+| Proton CSDA range in water | 100 MeV | 150 MeV | 200 MeV |
+|---|---|---|---|
+| I = 75 eV | 77.23 mm | 157.88 mm | 259.83 mm |
+| I = 78 eV | 77.65 mm | 158.70 mm | 261.13 mm |
+
+The registry is unchanged, so no photon or electron dose moves; the two arms differ in this one
+number on purpose. The shell term was fitted to PSTAR, which uses 75 eV, and is kept: the tests
+against PSTAR ask for 75 eV. Other media keep their ICRU 37 values. LET is that of water and
+falls by the same 0.5 %.
