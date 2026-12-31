@@ -38,6 +38,8 @@ from pyradmc.rng.warp_shim import WarpRNGState  # noqa: E402
 from pyradmc.rng.warp_shim import uniform as wp_uniform  # noqa: E402
 from pyradmc.transport.particles import PHOTON  # noqa: E402
 from tests.conftest import SEED  # noqa: E402
+from tests.dij import test_segmented_edge_source_warp as edges  # noqa: E402
+from tests.dij import test_segmented_edge_steps_warp as steps  # noqa: E402
 from tests.dij.test_custom_beamlet_source_warp import StripBeamletSource  # noqa: E402
 from tests.dij.test_custom_beamlet_source_warp_kernel import (  # noqa: E402
     StripWarpBeamletSource,
@@ -47,6 +49,13 @@ from tests.integration import test_segmented_plan_transport as segmented  # noqa
 from tests.integration.test_custom_source_warp_kernel import WobbleWarpSource  # noqa: E402
 
 SHAPE = (16, 16, 16)
+THREADS = pytest.mark.parametrize(
+    "threads",
+    [
+        pytest.param({"concurrent_batches": 2}, id="lanes"),
+        pytest.param({"devices": ["cuda:0", "cpu"]}, id="devices"),
+    ],
+)
 GAP = AirGap(lower=(-20.0, -20.0, -101.0), upper=(36.0, 36.0, 17.0))
 
 
@@ -159,13 +168,7 @@ def test_forward_lanes_find_every_kernel_ready(
     assert worker_lookups == []
 
 
-@pytest.mark.parametrize(
-    "threads",
-    [
-        pytest.param({"concurrent_batches": 2}, id="lanes"),
-        pytest.param({"devices": ["cuda:0", "cpu"]}, id="devices"),
-    ],
-)
+@THREADS
 @pytest.mark.parametrize(
     ("make_source", "engine", "options"),
     [
@@ -208,5 +211,52 @@ def test_dij_workers_find_every_kernel_ready(
         beamlet_group_size=1,
         **threads,
         **options,
+    )
+    assert worker_lookups == []
+
+
+def _lattice_weights() -> np.ndarray:
+    return np.linspace(-1.0, 1.0, 4096).reshape(SHAPE)
+
+
+@THREADS
+@pytest.mark.parametrize("fold", ["deposit", "dense"])
+@pytest.mark.parametrize(
+    ("make_engine", "make_source", "make_weights"),
+    [
+        pytest.param(_engine, _lattice, _lattice_weights, id="lattice"),
+        pytest.param(
+            lambda: edges._engine("cuda:0"),
+            lambda: edges._pair()[1],
+            edges._weights,
+            id="fan-edges",
+        ),
+        pytest.param(
+            lambda: edges._engine("cuda:0"),
+            lambda: edges._pair()[0],
+            edges._weights,
+            id="segmented-edges",
+        ),
+        pytest.param(
+            lambda: steps._engine("cuda:0"),
+            lambda: steps._source()[2],
+            steps._demo_weights,
+            id="edge-steps",
+        ),
+    ],
+)
+def test_contraction_workers_find_every_kernel_ready(
+    worker_lookups: list[str], make_engine, make_source, make_weights, fold: str, threads: dict
+) -> None:
+    source = make_source()
+    make_engine().run_beamlet_contraction(
+        source,
+        make_weights(),
+        n_histories_per_beamlet=300,
+        n_batches=3,
+        seed=SEED,
+        beamlet_group_size=-(-source.n_beamlets // 3),
+        fold=fold,
+        **threads,
     )
     assert worker_lookups == []

@@ -17,6 +17,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -51,6 +52,7 @@ from pyradmc.physics_options import (
 )
 from pyradmc.progress import ProgressCallback, ProgressEmitter
 from pyradmc.rng.interface import RNG
+from pyradmc.scoring.contraction import ContractionResult, ContractionScorer
 from pyradmc.scoring.dij import (
     BatchedBeamletScorer,
     DijAssembler,
@@ -84,6 +86,25 @@ from pyradmc.transport.particles import (
 __all__ = ["ReferenceEngine", "TransportResult"]
 
 logger = logging.getLogger(__name__)
+
+
+class _BeamletScorer(Protocol):
+    """What the shared beamlet loop needs of a scorer (Dij columns or a contraction)."""
+
+    def deposit_at(
+        self,
+        beamlet: int,
+        x: float,
+        y: float,
+        z: float,
+        energy: float,
+        scored: float | None = None,
+    ) -> None:
+        """Book one deposit of ``beamlet``'s current batch."""
+
+    def end_batch(self, n_histories: int) -> None:
+        """Close a batch of ``n_histories`` histories per beamlet."""
+
 
 # Maps a Primary's per-particle kind name to a transport particle constant. A
 # phase-space source sets ``kind`` per record; beam sources leave it None and the
@@ -695,7 +716,6 @@ class ReferenceEngine:
         logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
         matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
         n_beamlets = source.n_beamlets
-        per_batch = n_histories_per_beamlet // n_batches
         scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
         regions = region_voxel_indices(region_masks, scoring.shape)
         check_storage(storage)
@@ -724,10 +744,184 @@ class ReferenceEngine:
                 matching,
             ),
         )
+        energy_emitted, energy_escaped = self._transport_beamlets(
+            source,
+            scorer,
+            n_histories_per_beamlet,
+            n_batches,
+            seed,
+            correlated,
+            pcut,
+            ecut,
+            transport_electrons,
+            deposit_weight,
+            step_energy_fraction,
+            deposit_resolution_cm,
+            matching[0],
+            msc_model,
+            resolved,
+            ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet),
+        )
+
+        block = scorer.finalize()
+        assembler.region_tallies = block.region_tallies
+        assembler.add_block(0, block.dose, block.sigma)
+        return assembler.finalize(
+            energy_emitted=energy_emitted,
+            energy_deposited=block.energy_deposited,
+            energy_escaped=energy_escaped,
+            energy_unscored=block.energy_unscored,
+        )
+
+    def run_beamlet_contraction(
+        self,
+        source: BeamletSource,
+        voxel_weights: np.ndarray,
+        n_histories_per_beamlet: int,
+        n_batches: int,
+        seed: int,
+        pcut: float = PCUT_MEV,
+        ecut: float = ECUT_MEV,
+        transport_electrons: bool = True,
+        correlated: bool = True,
+        scoring_grid: ScoringGrid | None = None,
+        scoring_mode: str = "dose_to_medium",
+        step_energy_fraction: float | None = None,
+        deposit_resolution_cm: float | None = None,
+        matching_voxel_tolerance: MatchingVoxelTolerance = MATCHING_VOXEL_TOLERANCE,
+        msc_model: str = "gs",
+        progress: ProgressCallback | None = None,
+        physics: PhysicsOptions | str = "auto",
+    ) -> ContractionResult:
+        """Score ``g_j = sum_v a_v D_vj`` per beamlet without assembling the Dij.
+
+        ``voxel_weights`` (``a``) has the scoring grid's shape — typically ``dL/dD``
+        of a plan objective, so ``g`` is the objective's gradient with respect to
+        the column weights or, with aperture-edge columns, the leaf positions. The
+        histories, their mapping and every other parameter are those of
+        :meth:`run_dij`, so ``values`` equals the untruncated Dij columns contracted
+        with ``a``; the per-batch contraction carries its own sigma. See
+        :mod:`pyradmc.scoring.contraction`.
+        """
+        check_launch_domain(self.cross_sections, source.max_energy)
+        check_matching_voxel_tolerance(matching_voxel_tolerance)
+        if n_histories_per_beamlet < 1:
+            raise ValueError(
+                f"need at least one history per beamlet, got {n_histories_per_beamlet}"
+            )
+        if n_histories_per_beamlet % n_batches != 0:
+            raise ValueError(
+                f"n_histories_per_beamlet={n_histories_per_beamlet} not divisible by "
+                f"n_batches={n_batches}; unequal batches would weight batch means inconsistently"
+            )
+        deposit_weight = _deposit_weight_for(
+            scoring_mode, self.cross_sections, ecut, transport_electrons
+        )
+        kinds = run_primary_kinds(source, "photon")
+        resolved = resolve_physics(
+            physics,
+            max_energy_mev=source.max_energy,
+            primary_kinds=kinds,
+            world=self._world(),
+            entry="dij",
+        )
+        widened = covering_engine(self, run_energy_ceiling(source.max_energy, kinds, resolved))
+        if widened is not None:
+            return widened.run_beamlet_contraction(
+                source,
+                voxel_weights,
+                n_histories_per_beamlet,
+                n_batches,
+                seed,
+                pcut=pcut,
+                ecut=ecut,
+                transport_electrons=transport_electrons,
+                correlated=correlated,
+                scoring_grid=scoring_grid,
+                scoring_mode=scoring_mode,
+                step_energy_fraction=step_energy_fraction,
+                deposit_resolution_cm=deposit_resolution_cm,
+                matching_voxel_tolerance=matching_voxel_tolerance,
+                msc_model=msc_model,
+                progress=progress,
+                physics=physics,
+            )
+        logger.info("physics models: %s (%s)", resolved.summary(), resolved.reason)
+        matching = self._matching(matching_voxel_tolerance, source.max_energy, kinds)
+        n_beamlets = source.n_beamlets
+        scoring = scoring_grid if scoring_grid is not None else ScoringGrid.for_grid(self.grid)
+        scorer = ContractionScorer(scoring, n_batches, n_beamlets, voxel_weights)
+        energy_emitted, energy_escaped = self._transport_beamlets(
+            source,
+            scorer,
+            n_histories_per_beamlet,
+            n_batches,
+            seed,
+            correlated,
+            pcut,
+            ecut,
+            transport_electrons,
+            deposit_weight,
+            step_energy_fraction,
+            deposit_resolution_cm,
+            matching[0],
+            msc_model,
+            resolved,
+            ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet),
+        )
+        values, sigma, deposited, unscored = scorer.finalize()
+        return ContractionResult(
+            values=values,
+            sigma=sigma,
+            n_histories_per_beamlet=n_histories_per_beamlet,
+            n_batches=n_batches,
+            correlated=correlated,
+            energy_emitted=energy_emitted,
+            energy_deposited=deposited,
+            energy_escaped=energy_escaped,
+            energy_unscored=unscored,
+            provenance=self._provenance(
+                seed,
+                pcut,
+                ecut,
+                msc_model,
+                step_energy_fraction,
+                deposit_resolution_cm,
+                resolved,
+                matching,
+            ),
+        )
+
+    def _transport_beamlets(
+        self,
+        source: BeamletSource,
+        scorer: _BeamletScorer,
+        n_histories_per_beamlet: int,
+        n_batches: int,
+        seed: int,
+        correlated: bool,
+        pcut: float,
+        ecut: float,
+        transport_electrons: bool,
+        deposit_weight: DepositWeightFn,
+        step_energy_fraction: float | None,
+        deposit_resolution_cm: float | None,
+        matching_voxel_tolerance: float | None,
+        msc_model: str,
+        physics: ResolvedPhysics,
+        emitter: ProgressEmitter,
+    ) -> tuple[float, float]:
+        """Transport every beamlet's histories into ``scorer``; return the energy books.
+
+        The one batch-outer, beamlet-inner loop and history mapping shared by
+        :meth:`run_dij` and :meth:`run_beamlet_contraction` (the convention is
+        documented on :meth:`run_dij`), so the two transport the same histories.
+        ``matching_voxel_tolerance`` and ``physics`` arrive resolved.
+        """
+        n_beamlets = source.n_beamlets
+        per_batch = n_histories_per_beamlet // n_batches
         energy_emitted = 0.0
         energy_escaped = 0.0
-        emitter = ProgressEmitter(progress, n_beamlets * n_histories_per_beamlet)
-
         for batch in range(n_batches):
             for beamlet in range(n_beamlets):
                 deposit = partial(scorer.deposit_at, beamlet)
@@ -760,22 +954,13 @@ class ReferenceEngine:
                         deposit_weight=deposit_weight,
                         step_energy_fraction=step_energy_fraction,
                         deposit_resolution_cm=deposit_resolution_cm,
-                        matching_voxel_tolerance=matching[0],
+                        matching_voxel_tolerance=matching_voxel_tolerance,
                         msc_model=msc_model,
                         field=self.magnetic_field,
                         exterior_safety=self._exterior_safety(),
                         air_gap=self.air_gap,
-                        physics=resolved,
+                        physics=physics,
                     )
             scorer.end_batch(per_batch)
             emitter.tick(n_beamlets * per_batch)
-
-        block = scorer.finalize()
-        assembler.region_tallies = block.region_tallies
-        assembler.add_block(0, block.dose, block.sigma)
-        return assembler.finalize(
-            energy_emitted=energy_emitted,
-            energy_deposited=block.energy_deposited,
-            energy_escaped=energy_escaped,
-            energy_unscored=block.energy_unscored,
-        )
+        return energy_emitted, energy_escaped

@@ -108,6 +108,10 @@ def test_reference_dij_widens_the_table(compiler: FakeCompiler) -> None:
     engine = ReferenceEngine(grid=grid, cross_sections=source, rng=HostRNG())
     dij = engine.run_dij(_beamlets(50.0), n_histories_per_beamlet=2, n_batches=2, seed=SEED)
     _assert_widened(dij.provenance, source)
+    contraction = engine.run_beamlet_contraction(
+        _beamlets(50.0), np.ones(grid.shape), n_histories_per_beamlet=2, n_batches=2, seed=SEED
+    )
+    _assert_widened(contraction.provenance, source)
     assert len(compiler.calls) == 1
 
 
@@ -168,6 +172,17 @@ def test_warp_run_and_dij_widen_the_table(compiler: FakeCompiler, warp_engine_ty
         _beamlets(50.0), n_histories_per_beamlet=8, n_batches=2, seed=SEED
     )
     _assert_widened(device_dij.provenance, source)
+    for fold in ("deposit", "dense"):
+        contraction = engine.run_beamlet_contraction(
+            _beamlets(50.0),
+            np.ones(grid.shape),
+            n_histories_per_beamlet=8,
+            n_batches=2,
+            seed=SEED,
+            fold=fold,
+        )
+        _assert_widened(contraction.provenance, source)
+        assert contraction.provenance.fold == fold
     assert len(compiler.calls) == 1  # one table, one widened engine, every entry point
 
     engine.release_device_memory()  # releases the widened engine's device state too
