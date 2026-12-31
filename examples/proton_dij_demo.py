@@ -160,12 +160,14 @@ def run_all() -> dict:
     singles = IonSpotBeamletSource(
         [90.0, 125.0, 155.0], [[12.0, y, -5.0], [18.5, y, -5.0], [23.0, y, -5.0]], 0.35, 0.35
     )
-    forward = [engine.run(singles.field(np.eye(3)[k]), 100 * histories, SEED + k) for k in range(3)]
+    forward = [
+        engine.run(singles.field(np.eye(3)[k]), 100 * histories, 10, SEED + k) for k in range(3)
+    ]
 
     fields = {name: spot_field(angle, grid, tables) for name, angle in BEAMS.items()}
     start = time.perf_counter()
     dijs: dict[str, IonDijResult] = {
-        name: engine.run_dij(field, histories, SEED + 10 + k)
+        name: engine.run_dij(field, histories, 10, SEED + 10 + k)
         for k, (name, field) in enumerate(fields.items())
     }
     seconds = time.perf_counter() - start

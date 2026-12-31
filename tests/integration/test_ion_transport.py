@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 import pytest
 import warp as wp
@@ -9,6 +11,7 @@ from scipy import stats
 
 from pyradmc.backends.ion_results import IonBatchTally, IonResult, rbe_weighted_dose
 from pyradmc.backends.ref.ion_engine import IonReferenceEngine
+from pyradmc.backends.warp.engine import WarpEngine
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
 from pyradmc.backends.warp.ion_scoring import BLOCK, SUMS_PER_LET, fold_run
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
@@ -70,7 +73,7 @@ def test_range_is_the_csda_range(ion, energy: float) -> None:
     data = AnalyticIonData(nuclear_interactions=False)
     tab = build_ion_tables(data, 160.0, species=(ion,), materials=[WATER])
     grid = VoxelGrid.uniform_water((9, 9, 400), (1.0, 1.0, 0.05), (-4.5, -4.5, 0.0))
-    result = IonWarpEngine(grid, tab).run(single(energy, species=ion), 100_000, SEED)
+    result = IonWarpEngine(grid, tab).run(single(energy, species=ion), 100_000, 10, SEED)
     # Lateral bends shorten the projected range by about 0.1 % for protons.
     expected = tab.column(ion, WATER, energy / ion.mass_ratio, "range")
     assert r80(result, 0.05) == pytest.approx(expected, rel=0.003)
@@ -79,7 +82,7 @@ def test_range_is_the_csda_range(ion, energy: float) -> None:
 
 
 def test_energy_books_close_and_dose_matches_them(tables: IonTables) -> None:
-    result = IonWarpEngine(GRID, tables).run(SPOTS.field(), 100_000, SEED)
+    result = IonWarpEngine(GRID, tables).run(SPOTS.field(), 100_000, 10, SEED)
     books_close(result)
     mass = GRID.density * GRID.voxel_volume
     assert (result.dose * mass).sum() * 100_000 == pytest.approx(result.energy_deposited, rel=1e-6)
@@ -88,7 +91,7 @@ def test_energy_books_close_and_dose_matches_them(tables: IonTables) -> None:
 
 def test_step_size_does_not_move_the_result(tables: IonTables) -> None:
     runs = [
-        IonWarpEngine(GRID, tables, step_fraction=f).run(single(100.0), 400_000, SEED + k)
+        IonWarpEngine(GRID, tables, step_fraction=f).run(single(100.0), 400_000, 10, SEED + k)
         for k, f in enumerate((0.02, 0.1))
     ]
     assert r80(runs[0], 0.2) == pytest.approx(r80(runs[1], 0.2), abs=0.005)
@@ -102,8 +105,8 @@ def test_warp_matches_the_reference(tables: IonTables) -> None:
     density[:, :, 10:18], material[:, :, 10:18] = 1.85, CORTICAL_BONE
     grid = VoxelGrid((15, 15, 60), (0.4, 0.4, 0.2), density, material, (-3.0, -3.0, 0.0))
     field, coarse = SPOTS.field(), {"n_batches": 20}
-    ref = IonReferenceEngine(grid, tables).run(field, 3000, SEED, **coarse)
-    dev = IonWarpEngine(grid, tables).run(field, 400_000, SEED + 1, **coarse)
+    ref = IonReferenceEngine(grid, tables).run(field, 3000, seed=SEED, **coarse)
+    dev = IonWarpEngine(grid, tables).run(field, 400_000, seed=SEED + 1, **coarse)
     books_close(ref)
     # The region is fixed by the high-statistics side: where 3000 histories have a signal.
     hot = dev.dose > 0.2 * dev.dose.max()
@@ -121,7 +124,7 @@ def test_warp_matches_the_reference_in_let_and_alpha(tables: IonTables) -> None:
     regions = (slice(0, 10), slice(10, 24), slice(24, 29))
 
     def sums(engine, n: int, seed: int) -> list[float]:
-        r = engine.run(SPOTS.field(), n, seed, n_batches=2)
+        r = engine.run(SPOTS.field(), n, 2, seed)
         out = [float((r.dose * q)[:, :, z].sum()) for q in (r.let_d, r.alpha) for z in regions]
         return [*out, r.energy_neutral / n]
 
@@ -172,7 +175,7 @@ def test_warp_neutrons_match_the_reference(tables: IonTables, energy: float) -> 
     regions += [(slice(5, 10), slice(5, 10), slice(None))]
 
     def sums(engine, n: int, seed: int) -> list[float]:
-        r = engine.run(source, n, seed, n_batches=1)
+        r = engine.run(source, n, 1, seed)
         books_close(r)
         mass = grid.density * grid.voxel_volume
         return [float((r.dose * mass)[z].sum()) for z in regions] + [
@@ -189,7 +192,7 @@ def test_warp_neutrons_match_the_reference(tables: IonTables, energy: float) -> 
 def test_neutrons_only_add_dose_and_can_be_switched_off(tables: IonTables) -> None:
     """The charged part of a run is the same, to the bit, with and without them."""
     on, off = (
-        IonWarpEngine(GRID, tables, neutrons=flag).run(single(110.0), 100_000, SEED)
+        IonWarpEngine(GRID, tables, neutrons=flag).run(single(110.0), 100_000, 10, SEED)
         for flag in (True, False)
     )
     assert np.all(on.dose >= off.dose)
@@ -210,7 +213,7 @@ def test_neutron_dose_in_water_matches_topas() -> None:
     grid = VoxelGrid.uniform_water((40, 40, 20), (0.5, 0.5, 1.0), (-10.0, -10.0, 0.0))
     n = 400_000
     maps = [
-        IonWarpEngine(grid, tab, neutrons=flag).run(single(150.0), n, SEED).dose * 0.25
+        IonWarpEngine(grid, tab, neutrons=flag).run(single(150.0), n, 10, SEED).dose * 0.25
         for flag in (True, False)
     ]
     extra = maps[0] - maps[1]
@@ -221,8 +224,8 @@ def test_neutron_dose_in_water_matches_topas() -> None:
 
 
 def test_runs_are_bit_reproducible_and_do_not_depend_on_chunks(tables: IonTables) -> None:
-    a = IonWarpEngine(GRID, tables).run(SPOTS.field(), 50_000, SEED)
-    b = IonWarpEngine(GRID, tables, chunk_size=1777).run(SPOTS.field(), 50_000, SEED)
+    a = IonWarpEngine(GRID, tables).run(SPOTS.field(), 50_000, 10, SEED)
+    b = IonWarpEngine(GRID, tables, chunk_size=1777).run(SPOTS.field(), 50_000, 10, SEED)
     for name in ("dose", "let_d", "alpha", "sqrt_beta"):
         np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
     assert a.energy_neutral == b.energy_neutral
@@ -232,10 +235,10 @@ def test_dij_columns_are_the_forward_doses(tables: IonTables) -> None:
     """Independent streams: each column against a forward run, and the plan sum."""
     engine = IonWarpEngine(GRID, tables)
     n = 100_000
-    dij = engine.run_dij(SPOTS, n, SEED, truncation=0.0, correlated=False, beamlet_group_size=2)
+    dij = engine.run_dij(SPOTS, n, 10, SEED, truncation=0.0, correlated=False, beamlet_group_size=2)
     weights = np.array([1.0, 2.0, 0.5])
     plan = dij.plan(weights)
-    forward = engine.run(SPOTS.field(weights), 400_000, SEED + 5)
+    forward = engine.run(SPOTS.field(weights), 400_000, 10, SEED + 5)
     d = plan["dose"] / weights.sum()
     hot = forward.dose > 0.1 * forward.dose.max()
     np.testing.assert_allclose(d[hot], forward.dose[hot], rtol=0.06)
@@ -249,9 +252,9 @@ def test_dij_columns_are_the_forward_doses(tables: IonTables) -> None:
 
 def test_dij_does_not_depend_on_grouping_and_truncates_every_quantity(tables: IonTables) -> None:
     engine = IonWarpEngine(GRID, tables)
-    a = engine.run_dij(SPOTS, 20_000, SEED, beamlet_group_size=1)
-    b = engine.run_dij(SPOTS, 20_000, SEED, beamlet_group_size=3)
-    full = engine.run_dij(SPOTS, 20_000, SEED, truncation=0.0)
+    a = engine.run_dij(SPOTS, 20_000, 10, SEED, beamlet_group_size=1)
+    b = engine.run_dij(SPOTS, 20_000, 10, SEED, beamlet_group_size=3)
+    full = engine.run_dij(SPOTS, 20_000, 10, SEED, truncation=0.0)
     assert a.dose.truncation == 1e-4
     assert a.dose.indices.size < full.dose.indices.size
     for name in ("dose", "let_dose", "let_norm", "alpha_dose", "sqrt_beta_dose"):
@@ -271,13 +274,13 @@ def test_a_user_source_runs_through_its_emit(tables: IonTables) -> None:
             r, a = 0.5 * np.sqrt(rng_state.random()), 2.0 * np.pi * rng_state.random()
             return Primary(100.0, r * np.cos(a), r * np.sin(a), -1.0, 0.0, 0.0, 1.0, "proton")
 
-    result = IonWarpEngine(GRID, tables).run(Disc(), 4000, SEED)
+    result = IonWarpEngine(GRID, tables).run(Disc(), 4000, 10, SEED)
     books_close(result)
     assert r80(result, 0.2) == pytest.approx(tables.column(PROTON, WATER, 100.0, "range"), abs=0.05)
 
 
 def test_let_rises_with_depth_and_rbe_with_let(tables: IonTables) -> None:
-    r = IonWarpEngine(GRID, tables).run(single(100.0), 200_000, SEED)
+    r = IonWarpEngine(GRID, tables).run(single(100.0), 200_000, 10, SEED)
     let, alpha = r.let_d[7, 7], r.alpha[7, 7]
     assert let[1] == pytest.approx(0.8, abs=0.15)
     assert 1.5 < let[30] < let[37] < let[39]
@@ -296,7 +299,7 @@ def test_alpha_follows_wedenberg_without_nuclear_products() -> None:
         materials=[WATER],
         biology=WedenbergModel(0.1, 0.05),
     )
-    r = IonWarpEngine(GRID, tab).run(single(100.0), 50_000, SEED)
+    r = IonWarpEngine(GRID, tab).run(single(100.0), 50_000, 10, SEED)
     hit = r.dose > 0.0
     np.testing.assert_allclose(r.alpha[hit], 0.1 + 0.434 * 0.05 * r.let_d[hit], rtol=2e-3)
 
@@ -304,7 +307,7 @@ def test_alpha_follows_wedenberg_without_nuclear_products() -> None:
 def test_energies_above_the_tables_are_refused(tables: IonTables) -> None:
     for engine in (IonWarpEngine(GRID, tables), IonReferenceEngine(GRID, tables)):
         with pytest.raises(ValueError, match="above the ion tables"):
-            engine.run(single(200.0), 100, SEED)
+            engine.run(single(200.0), 100, 10, SEED)
 
 
 def test_tally_strides_do_not_grow_with_the_beamlet_group(tables: IonTables) -> None:
@@ -321,14 +324,14 @@ def test_tally_strides_do_not_grow_with_the_beamlet_group(tables: IonTables) -> 
 def test_what_is_scored_does_not_change_the_dose(tables: IonTables) -> None:
     """A quantity left out is None; what remains is the same to the bit."""
     full = IonWarpEngine(GRID, tables)
-    want = full.run(SPOTS.field(), 50_000, SEED)
-    want_dij = full.run_dij(SPOTS, 10_000, SEED)
+    want = full.run(SPOTS.field(), 50_000, 10, SEED)
+    want_dij = full.run_dij(SPOTS, 10_000, 10, SEED)
     let, bio = ("let_d", "let_d_sigma"), ("alpha", "sqrt_beta")
     let_dij, bio_dij = ("let_dose", "let_norm"), ("alpha_dose", "sqrt_beta_dose")
     for has_let, has_bio in ((True, False), (False, True), (False, False)):
         engine = IonWarpEngine(GRID, tables, let=has_let, biology=has_bio)
-        got = engine.run(SPOTS.field(), 50_000, SEED)
-        dij = engine.run_dij(SPOTS, 10_000, SEED)
+        got = engine.run(SPOTS.field(), 50_000, 10, SEED)
+        dij = engine.run_dij(SPOTS, 10_000, 10, SEED)
         for name in ("dose", "dose_sigma"):
             np.testing.assert_array_equal(getattr(got, name), getattr(want, name))
         np.testing.assert_array_equal(dij.dose.dose, want_dij.dose.dose)
@@ -385,4 +388,37 @@ def test_device_fold_equals_the_host_fold(tables: IonTables) -> None:
 
 def test_too_many_histories_for_the_fixed_point_tallies_are_refused(tables: IonTables) -> None:
     with pytest.raises(ValueError, match="too many histories"):
-        IonWarpEngine(GRID, tables).run_dij(SPOTS, 10**9, SEED)
+        IonWarpEngine(GRID, tables).run_dij(SPOTS, 10**9, 10, SEED)
+
+
+@pytest.mark.parametrize("engine", [IonWarpEngine, IonReferenceEngine])
+def test_a_material_without_table_rows_is_refused(engine) -> None:
+    """Its rows are zero: a beam would stop in it at once, and nothing else would tell."""
+    water_only = build_ion_tables(AnalyticIonData(), 160.0, materials=[WATER])
+    with pytest.raises(ValueError, match="cortical_bone"):
+        engine(bone_slab(), water_only)
+
+
+def test_engines_agree_on_the_order_of_their_arguments() -> None:
+    """Batches and seed are both integers: a swapped pair would run without a complaint."""
+    for name in ("run", "run_dij"):
+        order = [
+            [p for p in inspect.signature(getattr(engine, name)).parameters][1:5]
+            for engine in (WarpEngine, IonWarpEngine)
+        ]
+        assert order[0] == order[1]
+    ref = list(inspect.signature(IonReferenceEngine.run).parameters)
+    assert ref == list(inspect.signature(IonWarpEngine.run).parameters)
+
+
+def test_without_a_biological_model_there_is_no_alpha(tables: IonTables) -> None:
+    plain = build_ion_tables(AnalyticIonData(), 160.0, materials=[WATER])
+    for engine in (IonWarpEngine, IonReferenceEngine):
+        r = engine(GRID, plain).run(SPOTS.field(), 100, 2, SEED)
+        assert r.alpha is None and r.sqrt_beta is None
+        assert r.provenance.biology is None
+        r = engine(GRID, tables).run(SPOTS.field(), 100, 2, SEED)
+        assert r.provenance.biology == "WedenbergModel(alpha_x=0.1, beta_x=0.05)"
+    with pytest.raises(ValueError, match="biological model"):
+        IonWarpEngine(GRID, plain, biology=True)
+    assert IonWarpEngine(GRID, plain).run_dij(SPOTS, 100, 2, SEED).alpha_dose is None

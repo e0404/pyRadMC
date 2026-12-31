@@ -141,7 +141,11 @@ class IonTables:
     neutron_log_min: float
     neutron_inv_dlog: float
     neutron_sigma: npt.NDArray[np.float64]
+    materials: tuple[int, ...]
+    """Material indices whose rows are filled; the other rows are zero."""
     provenance: str
+    biology: str | None
+    """The biological model behind alpha and sqrt(beta); ``None`` without one."""
 
     @property
     def n_nodes(self) -> int:
@@ -166,6 +170,19 @@ class IonTables:
             raise ValueError(f"{ion.name} is not among the tables' species")
         return self.species.index(ion)
 
+    def require_materials(self, material: npt.NDArray[np.integer[Any]]) -> None:
+        """Raise unless every material index of a grid has rows here.
+
+        An ion in a material without them has zero range, so it would stop at once.
+        """
+        missing = sorted({int(m) for m in np.unique(material)} - set(self.materials))
+        if missing:
+            names = [MATERIALS[m].name if 0 <= m < len(MATERIALS) else str(m) for m in missing]
+            raise ValueError(
+                f"the ion tables have no rows for {', '.join(names)}, which the grid contains: "
+                "add them to build_ion_tables(materials=...)"
+            )
+
     def column(self, ion: IonSpecies, material: int, eps: float, name: str) -> float:
         """Interpolate one quantity, as the kernels do: linear in ``ln eps``."""
         if eps > self.e_max * (1.0 + 1.0e-5):
@@ -175,6 +192,12 @@ class IonTables:
         row = self.index(ion) * self.n_materials + material
         nodes = self.log_eps_min + np.arange(self.n_nodes) / self.inv_dlog
         return float(np.interp(math.log(eps), nodes, self.values[row, :, COLUMNS.index(name)]))
+
+
+def describe(model: object) -> str:
+    """Return a model's ``repr`` for the provenance, or its type's name if it has none."""
+    plain = type(model).__repr__ is object.__repr__
+    return type(model).__qualname__ if plain else repr(model)
 
 
 def _running_mean(eps: npt.NDArray[np.float64], q: npt.NDArray[np.float64]) -> npt.NDArray:  # type: ignore[type-arg]
@@ -199,7 +222,8 @@ def build_ion_tables(
     """Flatten ``source`` for ``species``, up to ``e_max`` MeV equivalent proton energy.
 
     ``materials`` limits the rows that are filled (a run's present media); the others
-    stay zero and must not be looked up. Without a ``biology`` its columns are zero.
+    stay zero, and the engines refuse a grid that contains them. Without a ``biology``
+    alpha and sqrt(beta) are not scored.
     """
     if e_max > source.energy_max:
         raise ValueError(f"{e_max} MeV is above the source's {source.energy_max} MeV")
@@ -260,7 +284,9 @@ def build_ion_tables(
         elastic_shape=shape,
         recoil_mass=mass,
         **_neutron_tables(source, present, n_mat, e_max),
+        materials=tuple(present),
         provenance=source.provenance,
+        biology=None if biology is None else describe(biology),
         **emit,
     )
 

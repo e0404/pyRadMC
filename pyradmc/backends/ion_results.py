@@ -60,6 +60,8 @@ class IonProvenance:
     """Whether the neutrons of nuclear reactions were followed."""
     data: str
     """Provenance of the ion data source."""
+    biology: str | None
+    """The biological model behind alpha and sqrt(beta); ``None`` if they were not scored."""
 
 
 def _ratio(numerator: FloatArray, denominator: FloatArray) -> FloatArray:
@@ -108,7 +110,7 @@ class IonResult:
     """Energy handed to photons and Q-values, and to neutrons where they are not followed."""
     n_histories: int
     n_batches: int
-    provenance: IonProvenance
+    provenance: IonProvenance | None
 
 
 class IonBatchTally:
@@ -134,7 +136,7 @@ class IonBatchTally:
         self._n += 1
 
     def finalize(
-        self, books: Mapping[str, float], n_histories: int, provenance: IonProvenance
+        self, books: Mapping[str, float], n_histories: int, provenance: IonProvenance | None
     ) -> IonResult:
         """Combine the batches; ``books`` holds the energy totals by field name."""
         n = self._n
@@ -142,6 +144,7 @@ class IonBatchTally:
         let_d = _ratio(let_dose, norm)
         dd, ll, nn, ln = self._squares / n
         scale = 1.0 / max(1, n - 1)
+        scored = provenance is None or provenance.biology is not None
         sigma = np.sqrt(np.maximum(0.0, dd - dose**2) * scale)
         spread = ll - 2.0 * let_d * ln + let_d**2 * nn  # the mean residual is zero
         let_sigma = _ratio(np.sqrt(np.maximum(0.0, spread) * scale), norm)
@@ -150,8 +153,8 @@ class IonBatchTally:
             dose_sigma=sigma.reshape(self._shape),
             let_d=let_d.reshape(self._shape),
             let_d_sigma=let_sigma.reshape(self._shape),
-            alpha=_ratio(alpha, dose).reshape(self._shape),
-            sqrt_beta=_ratio(sqrt_beta, dose).reshape(self._shape),
+            alpha=_ratio(alpha, dose).reshape(self._shape) if scored else None,
+            sqrt_beta=_ratio(sqrt_beta, dose).reshape(self._shape) if scored else None,
             energy_emitted=books["emitted"],
             energy_deposited=books["deposited"],
             energy_unscored=books["unscored"],

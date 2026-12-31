@@ -51,8 +51,8 @@ tables = build_ion_tables(AnalyticIonData(), 200.0, biology=WedenbergModel(0.1, 
 spots = IonSpotBeamletSource(energies, centers, sigma_u=0.4, sigma_v=0.4,
                              divergence_u=0.003, divergence_v=0.003, energy_spread=1.0)
 engine = IonWarpEngine(grid, tables)
-forward = engine.run(spots.field(weights), 1_000_000, seed=1)   # dose, let_d, alpha, ...
-dij = engine.run_dij(spots, 20_000, seed=1)                     # sparse matrices
+forward = engine.run(spots.field(weights), 1_000_000, 10, seed=1)  # dose, let_d, alpha, ...
+dij = engine.run_dij(spots, 20_000, 10, seed=1)                    # sparse matrices
 plan = dij.plan(weights)                                        # dose, let_d, alpha, ...
 ```
 

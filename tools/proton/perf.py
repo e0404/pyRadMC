@@ -18,7 +18,7 @@ import numpy as np
 import warp as wp
 
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
-from pyradmc.data.ions import AnalyticIonData, build_ion_tables
+from pyradmc.data.ions import AnalyticIonData, WedenbergModel, build_ion_tables
 from pyradmc.data.materials import WATER
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
@@ -32,7 +32,8 @@ def main() -> None:
     wp.config.quiet = True
     words = [word for word in sys.argv[1:] if not word.startswith("--no-")]
     options = {name: f"--no-{name}" not in sys.argv for name in ("neutrons", "let", "biology")}
-    tables = build_ion_tables(AnalyticIonData(), 240.0, materials=[WATER])
+    model = WedenbergModel(0.1, 0.05)
+    tables = build_ion_tables(AnalyticIonData(), 240.0, materials=[WATER], biology=model)
 
     def engine(mm: int) -> IonWarpEngine:
         shape = (200 // mm, 200 // mm, 400 // mm)
@@ -43,14 +44,14 @@ def main() -> None:
     cases: dict[str, tuple[Callable[[], object], int]] = {}
     for mm, energy in FORWARD:
         spot = IonSpotBeamletSource(energy, [[0.0, 0.0, -1.0]], 0.4, 0.4).field()
-        run = partial(engines[mm].run, spot, N_FORWARD, 3, n_batches=2)
+        run = partial(engines[mm].run, spot, N_FORWARD, 2, 3)
         cases[f"forward {mm} mm {energy:.0f} MeV"] = (run, N_FORWARD)
     axis = np.arange(-4.0, 4.1, 0.5)
     centers = [[x, y, -1.0] for x in axis for y in axis]
     layers = [110.0, 130.0, 150.0, 170.0]
     spots = IonSpotBeamletSource(np.repeat(layers, len(centers)), centers * len(layers), 0.4, 0.4)
     for n in (2_000, 20_000):
-        run = partial(engines[2].run_dij, spots, n, 3)
+        run = partial(engines[2].run_dij, spots, n, 10, 3)
         cases[f"dij {spots.n_beamlets} spots x {n}"] = (run, n * spots.n_beamlets)
     if words:
         cases = {k: v for k, v in cases.items() if any(word in k for word in words)}

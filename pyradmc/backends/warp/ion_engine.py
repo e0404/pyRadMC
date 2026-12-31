@@ -88,8 +88,9 @@ class IonWarpEngine:
         Follow the neutrons of nuclear reactions. Without them the dose loses its widest
         halo, some 0.3 % of the total at 150 MeV; every other deposit stays the same.
     let, biology
-        Score LETd; score alpha and sqrt(beta). What is left out is ``None`` in the result
-        and costs nothing; the dose does not change by a bit.
+        Score LETd; score alpha and sqrt(beta), by default if the tables were built with a
+        biological model. What is left out is ``None`` in the result and costs nothing; the
+        dose does not change by a bit.
     chunk_size
         Source ions in flight at a time. Scheduling only, never the result.
     """
@@ -102,13 +103,18 @@ class IonWarpEngine:
     range_cut: float = ION_RANGE_CUT
     neutrons: bool = True
     let: bool = True
-    biology: bool = True
+    biology: bool | None = None
     chunk_size: int = 1 << 20
     _cache: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         """Upload the grid and the tables."""
         dev, tab = self.device, self.tables
+        tab.require_materials(self.grid.material)
+        if self.biology is None:
+            self.biology = tab.biology is not None
+        elif self.biology and tab.biology is None:
+            raise ValueError("alpha and beta need tables built with a biological model")
         self._scoring = ScoringGrid.for_grid(self.grid) if self.scoring is None else self.scoring
         self._gi = _scoring_info(ScoringGrid.for_grid(self.grid), dev)
         self._si = _scoring_info(self._scoring, dev)
@@ -262,11 +268,12 @@ class IonWarpEngine:
         return IonProvenance(
             __version__, "warp", self.device, seed, self._ion.name, self.step_fraction,
             self.range_cut, bool(self._data.follow_neutrons), self.tables.provenance,
+            self.tables.biology if self.biology else None,
         )  # fmt: skip
 
     # --- runs ------------------------------------------------------------------------
 
-    def run(self, source: Source, n_histories: int, seed: int, n_batches: int = 10) -> IonResult:
+    def run(self, source: Source, n_histories: int, n_batches: int, seed: int) -> IonResult:
         """Transport ``n_histories`` ions of an open source in ``n_batches`` equal batches."""
         if n_histories % n_batches:
             raise ValueError("n_histories must be a multiple of n_batches")
@@ -320,8 +327,8 @@ class IonWarpEngine:
         self,
         source: BeamletSource,
         n_histories_per_beamlet: int,
+        n_batches: int,
         seed: int,
-        n_batches: int = 10,
         truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,

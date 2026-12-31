@@ -38,7 +38,11 @@ class IonReferenceEngine:
     """Follow the neutrons of nuclear reactions."""
     rng: HostRNG = field(default_factory=HostRNG)
 
-    def run(self, source: Source, n_histories: int, seed: int, n_batches: int = 10) -> IonResult:
+    def __post_init__(self) -> None:
+        """Refuse a grid with materials the tables do not cover."""
+        self.tables.require_materials(self.grid.material)
+
+    def run(self, source: Source, n_histories: int, n_batches: int, seed: int) -> IonResult:
         """Transport ``n_histories`` ions of ``source`` in ``n_batches`` equal batches."""
         if n_histories % n_batches:
             raise ValueError("n_histories must be a multiple of n_batches")
@@ -83,5 +87,6 @@ class IonReferenceEngine:
         provenance = IonProvenance(
             __version__, "ref", "cpu", seed, ion.name,
             self.step_fraction, self.range_cut, followed, self.tables.provenance,
+            self.tables.biology,
         )  # fmt: skip
         return tally.finalize(books, n_histories, provenance)
