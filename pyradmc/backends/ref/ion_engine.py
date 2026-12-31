@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import numpy.typing as npt
 
 from pyradmc import __version__
-from pyradmc.backends.ion_results import ION_CHANNELS, IonBatchTally, IonProvenance, IonResult
+from pyradmc.backends.ion_results import IonBatchTally, IonProvenance, IonResult
 from pyradmc.data.ions.species import NEUTRON, PROTON
 from pyradmc.data.ions.tables import IonTables
 from pyradmc.geometry.grid import VoxelGrid
@@ -15,6 +17,7 @@ from pyradmc.geometry.source import Source
 from pyradmc.rng.host import HostRNG
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
+from pyradmc.scoring.ions import IonScorer, LETd, build_score_table, describe, tissue_rows
 from pyradmc.transport.ion import (
     ION_RANGE_CUT,
     ION_STEP_ENERGY_FRACTION,
@@ -36,11 +39,16 @@ class IonReferenceEngine:
     range_cut: float = ION_RANGE_CUT
     neutrons: bool = True
     """Follow the neutrons of nuclear reactions."""
+    scorers: Sequence[IonScorer] = (LETd(),)
+    """What to score beside dose (:mod:`pyradmc.scoring.ions`)."""
+    tissue: npt.ArrayLike | None = None
+    """Tissue index per transport voxel, for scorers that ask for it."""
     rng: HostRNG = field(default_factory=HostRNG)
 
     def __post_init__(self) -> None:
         """Refuse a grid with materials the tables do not cover."""
         self.tables.require_materials(self.grid.material)
+        self._tissue, self._n_tissues = tissue_rows(self.tissue, self.grid.shape)
 
     def run(self, source: Source, n_histories: int, n_batches: int, seed: int) -> IonResult:
         """Transport ``n_histories`` ions of ``source`` in ``n_batches`` equal batches."""
@@ -48,27 +56,31 @@ class IonReferenceEngine:
             raise ValueError("n_histories must be a multiple of n_batches")
         ion = getattr(source, "species", PROTON)
         first = self.tables.index(ion)
-        # A neutron deposits nothing itself: its LETd is that of the protons it sets free.
-        own = self.tables.proton if ion == NEUTRON else first
+        scores = build_score_table(self.scorers, self.tables, ion, self._n_tissues)
+        n_kinds, n_mat, tissue = len(self.tables.species) + 1, self.tables.n_materials, self._tissue
         followed = self.neutrons or ion == NEUTRON
         majorant = neutron_majorant(self.grid, self.tables) if followed else None
         if source.max_energy / ion.mass_ratio > self.tables.e_max * (1.0 + 1.0e-5):
             raise ValueError(f"source reaches {source.max_energy} MeV, above the ion tables")
         scoring = ScoringGrid.for_grid(self.grid) if self.scoring is None else self.scoring
-        tally = IonBatchTally(np.asarray(scoring.voxel_mass))
-        energy = np.zeros((len(ION_CHANNELS), scoring.n_voxels))
+        tally = IonBatchTally(np.asarray(scoring.voxel_mass), scores)
+        energy = np.zeros((1 + len(scores.channels), scoring.n_voxels))
         books = {"emitted": 0.0, "deposited": 0.0, "unscored": 0.0, "escaped": 0.0, "neutral": 0.0}
 
         def deposit(
-            x: float, y: float, z: float, e: float, let: float, a: float, b: float, sp: int
-        ) -> None:
+            x: float, y: float, z: float, e: float, sp: int, eps: float, end: bool,
+            voxel: tuple[int, int, int],
+        ) -> None:  # fmt: skip
             index = scoring.flat_index(x, y, z)
             if index < 0:
                 books["unscored"] += e
                 return
             books["deposited"] += e
-            is_own = 1.0 if sp == own else 0.0
-            energy[:, index] += (e, e * let * is_own, e * is_own, e * a, e * b)
+            medium = int(self.grid.material[voxel])
+            if tissue is not None:
+                medium += n_mat * int(tissue[voxel])
+            energy[0, index] += e
+            energy[1:, index] += e * scores.at(medium * n_kinds + sp, eps, end)
 
         size = n_histories // n_batches
         for batch in range(n_batches):
@@ -87,6 +99,6 @@ class IonReferenceEngine:
         provenance = IonProvenance(
             __version__, "ref", "cpu", seed, ion.name,
             self.step_fraction, self.range_cut, followed, self.tables.provenance,
-            self.tables.biology,
+            self.tables.recoil.name, tuple(map(describe, self.scorers)), scores.digest,
         )  # fmt: skip
         return tally.finalize(books, n_histories, provenance)

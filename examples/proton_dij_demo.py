@@ -40,6 +40,7 @@ from pyradmc.data.ions import PROTON, AnalyticIonData, IonTables, WedenbergModel
 from pyradmc.data.materials import AIR, CORTICAL_BONE, LUNG, WATER
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
+from pyradmc.scoring.ions import LETd, LinearQuadratic
 
 SEED = 20261228
 
@@ -148,12 +149,10 @@ def optimize(dose: csc_array, masks: dict[str, np.ndarray]) -> np.ndarray:
 def run_all() -> dict:
     """Forward spots, one matrix per field, the plan, and its LET and RBE."""
     grid, masks = phantom()
-    tables = build_ion_tables(
-        AnalyticIonData(), 200.0, materials=[WATER, AIR, LUNG, CORTICAL_BONE],
-        biology=WedenbergModel(ALPHA_X, BETA_X),
-    )  # fmt: skip
+    tables = build_ion_tables(AnalyticIonData(), 200.0, materials=[WATER, AIR, LUNG, CORTICAL_BONE])
     cuda = wp.is_cuda_available()
-    engine = IonWarpEngine(grid, tables, device="cuda:0" if cuda else "cpu")
+    scorers = [LETd(), LinearQuadratic(WedenbergModel(ALPHA_X, BETA_X))]
+    engine = IonWarpEngine(grid, tables, device="cuda:0" if cuda else "cpu", scorers=scorers)
     histories = 20_000 if cuda else 500
 
     y = SIZE[1] / 2
@@ -174,16 +173,16 @@ def run_all() -> dict:
 
     weights = optimize(csc_array(hstack([d.matrix("dose") for d in dijs.values()])), masks)
     split = np.cumsum([d.dose.n_beamlets for d in dijs.values()])[:-1]
-    # Numerators add over fields; the averages are formed from their sums.
+    # The scorers' sums add over fields; the averages are formed from the totals.
     total: dict[str, np.ndarray] = {}
     for dij, w in zip(dijs.values(), np.split(weights, split), strict=True):
-        for name in ("dose", "let_dose", "let_norm", "alpha_dose", "sqrt_beta_dose"):
+        for name in ("dose", *dij.sums):
             total[name] = total.get(name, 0.0) + (dij.matrix(name) @ w).reshape(SHAPE)
     unit = PRESCRIPTION_GY / total["dose"][masks["tumour"]].mean()
     dose = unit * total["dose"]
     hit = np.maximum(total["dose"], 1e-300)
     rbe_dose = rbe_weighted_dose(
-        dose, total["alpha_dose"] / hit, total["sqrt_beta_dose"] / hit, ALPHA_X, BETA_X
+        dose, total["alpha_sum"] / hit, total["sqrt_beta_sum"] / hit, ALPHA_X, BETA_X
     )
     return {
         "masks": masks,
@@ -191,7 +190,7 @@ def run_all() -> dict:
         "dijs": dijs,
         "dose": 100.0 * dose / PRESCRIPTION_GY,
         "rbe_dose": 100.0 * rbe_dose / (1.1 * PRESCRIPTION_GY),
-        "let": total["let_dose"] / np.maximum(total["let_norm"], 1e-300),
+        "let": total["let_d_sum"] / np.maximum(total["let_d_norm"], 1e-300),
         "protons": unit / MEV_PER_G_TO_GY * weights.sum(),
         "seconds": seconds,
         "histories": histories,

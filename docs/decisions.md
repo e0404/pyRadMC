@@ -6896,7 +6896,7 @@ to 1.4 points, and the neutron dose went from 1 % low to 8 % high to 0 to 10 % h
 **LET** is unrestricted, dose-averaged, in unit-density water, from the stopping power, over
 protons of every generation. Averaging, medium, stopping power or deposit over step length, and
 the particles counted, up to all charged ones, are to become options
-(docs/proton-prototype.md, "Planned: LET options").
+(docs/proton-prototype.md, "LET options").
 
 ## Water I-value of the proton arm: 78 eV, 2026-12-31
 

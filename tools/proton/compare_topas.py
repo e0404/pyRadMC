@@ -111,7 +111,7 @@ def simulate(
     spot = IonSpotBeamletSource(energy, [[0.0, 0.0, -0.01]], 0.0, 0.0).field()
     engine = IonWarpEngine(grid, tables, scoring=cylinder, neutrons=neutrons)
     result = engine.run(spot, histories, 10, seed=7)
-    return Maps(result.dose * np.asarray(cylinder.voxel_mass), result.let_d)
+    return Maps(result.dose * np.asarray(cylinder.voxel_mass), result.maps["let_d"])
 
 
 def report(case: str, ours: Maps, topas: Maps) -> None:

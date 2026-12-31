@@ -11,9 +11,11 @@ Exempt from ``mypy --strict`` with the rest of the Warp backend (AGENTS.md 5).
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import numpy.typing as npt
 import warp as wp
 
 from pyradmc import __version__
@@ -34,20 +36,18 @@ from pyradmc.backends.warp.ion_kernels import (
 )
 from pyradmc.backends.warp.ion_scoring import (
     BLOCK,
-    SCORE_BIOLOGY,
-    SCORE_LET,
-    SUMS_PER_LET,
     IonTally,
+    Scores,
     compact_blocks,
     count_blocks,
     finish_blocks,
     finish_run,
     fold_beamlets,
     fold_run,
-    numerators,
+    n_sums,
 )
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
-from pyradmc.data.ions.species import NEUTRON, PROTON
+from pyradmc.data.ions.species import NEUTRON, PROTON, IonSpecies
 from pyradmc.data.ions.tables import IonTables
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonFieldSource, IonSpotBeamletSource
@@ -56,6 +56,14 @@ from pyradmc.rng.host import HostRNG
 from pyradmc.scoring.dij import DijAssembler, resolve_truncation
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
+from pyradmc.scoring.ions import (
+    IonScorer,
+    LETd,
+    ScoreTable,
+    build_score_table,
+    describe,
+    tissue_rows,
+)
 from pyradmc.transport.ion import ION_RANGE_CUT, ION_STEP_ENERGY_FRACTION, neutron_majorant
 
 __all__ = ["IonWarpEngine"]
@@ -66,8 +74,9 @@ descendant over its whole range; an overflow raises, it never loses a particle."
 
 _MAX_COLUMN_ENERGY_MEV = 1.0e10
 """Emitted energy per beamlet above which a run is refused: 4e7 protons of 230 MeV. The
-numerators of a Dij gather in int64 over all batches, up to 9.2e9 MeV keV/um a voxel, which
-this leaves room for with 5 % of the energy in one voxel at an LETd of 18 keV/um."""
+channels of a Dij gather in int64 over all batches, up to 9.2e9 MeV a voxel times a value of
+at most 16 (:attr:`pyradmc.scoring.ions.ScoreTable.scale`), which this leaves room for with
+5 % of the energy in one voxel at the largest value."""
 
 
 @dataclass
@@ -87,10 +96,11 @@ class IonWarpEngine:
     neutrons
         Follow the neutrons of nuclear reactions. Without them the dose loses its widest
         halo, some 0.3 % of the total at 150 MeV; every other deposit stays the same.
-    let, biology
-        Score LETd; score alpha and sqrt(beta), by default if the tables were built with a
-        biological model. What is left out is ``None`` in the result and costs nothing; the
-        dose does not change by a bit.
+    scorers
+        What to score beside dose (:mod:`pyradmc.scoring.ions`); by default LETd. What is
+        scored does not change the dose by a bit.
+    tissue
+        Tissue index per transport voxel, 0 to 255, for scorers that ask for it.
     chunk_size
         Source ions in flight at a time. Scheduling only, never the result.
     """
@@ -102,8 +112,8 @@ class IonWarpEngine:
     step_fraction: float = ION_STEP_ENERGY_FRACTION
     range_cut: float = ION_RANGE_CUT
     neutrons: bool = True
-    let: bool = True
-    biology: bool | None = None
+    scorers: Sequence[IonScorer] = (LETd(),)
+    tissue: npt.ArrayLike | None = None
     chunk_size: int = 1 << 20
     _cache: dict = field(default_factory=dict, repr=False)
 
@@ -111,10 +121,7 @@ class IonWarpEngine:
         """Upload the grid and the tables."""
         dev, tab = self.device, self.tables
         tab.require_materials(self.grid.material)
-        if self.biology is None:
-            self.biology = tab.biology is not None
-        elif self.biology and tab.biology is None:
-            raise ValueError("alpha and beta need tables built with a biological model")
+        tissue, self._n_tissues = tissue_rows(self.tissue, self.grid.shape)
         self._scoring = ScoringGrid.for_grid(self.grid) if self.scoring is None else self.scoring
         self._gi = _scoring_info(ScoringGrid.for_grid(self.grid), dev)
         self._si = _scoring_info(self._scoring, dev)
@@ -122,7 +129,6 @@ class IonWarpEngine:
         self._material = wp.array(self.grid.material.astype(np.uint8), dtype=wp.uint8, device=dev)
         mass = np.asarray(self._scoring.voxel_mass, dtype=np.float64).reshape(-1)
         self._voxel_mass = wp.array(mass, dtype=wp.float64, device=dev)
-        self._score = SCORE_LET * bool(self.let) + SCORE_BIOLOGY * bool(self.biology)
         d = IonData()
         for name in ("values", "mass_ratio", "emit_yield", "emit_x", "emit_slope", "emit_local",
                      "elastic_shape", "recoil_mass", "neutron_sigma"):  # fmt: skip
@@ -140,7 +146,13 @@ class IonWarpEngine:
         d.neutron_log_min, d.neutron_inv_dlog = tab.neutron_log_min, tab.neutron_inv_dlog
         d.n_neutron_nodes, d.proton = majorant.size, tab.proton
         d.step_fraction, d.range_cut = self.step_fraction, self.range_cut
+        d.n_tissues = self._n_tissues
+        medium = np.zeros((1, 1, 1), dtype=np.int32)
+        if tissue is not None:
+            medium = tissue * tab.n_materials + self.grid.material
+        d.medium = wp.array(medium.astype(np.uint16), dtype=wp.uint16, device=dev)
         self._data = d
+        self._set_scores(tab.species[0])  # a run's source may ask for another; errors show now
 
     # --- particles -------------------------------------------------------------------
 
@@ -166,7 +178,7 @@ class IonWarpEngine:
         while n > 0:
             count.zero_()
             wp.launch(
-                make_ion_kernel(self._score),
+                make_ion_kernel(self._scores.n),
                 dim=n,
                 inputs=[active, idle, count, self._gi, self._si, self._density,
                         self._material, self._data, tally, books],
@@ -183,9 +195,24 @@ class IonWarpEngine:
         if source.max_energy / ion.mass_ratio > self.tables.e_max * (1.0 + 1.0e-5):
             raise ValueError(f"source reaches {source.max_energy} MeV, above the ion tables")
         self._ion, self._first = ion, self.tables.index(ion)
-        # A neutron deposits nothing itself: its LETd is that of the protons it sets free.
-        self._data.own_species = self.tables.proton if ion == NEUTRON else self._first
+        self._set_scores(ion)
         self._data.follow_neutrons = int(self.neutrons or ion == NEUTRON)
+
+    def _set_scores(self, ion: IonSpecies) -> None:
+        """Tabulate the scorers for a source of ``ion``, and keep them."""
+        key, dev = ("scores", ion), self.device
+        if key not in self._cache:
+            table = build_score_table(self.scorers, self.tables, ion, self._n_tissues)
+            s = Scores()
+            s.n, s.n_quantities = len(table.channels), len(table.quantities)
+            s.scale = wp.array(table.scale, dtype=wp.float64, device=dev)
+            s.constant = wp.array(table.constant, dtype=wp.float64, device=dev)
+            for name in ("numerator", "denominator"):
+                index = np.array(getattr(table, name), dtype=np.int32)
+                setattr(s, name, wp.array(index, dtype=int, device=dev))
+            self._cache[key] = table, s, wp.array(table.scaled(), dtype=float, device=dev)
+        self._table: ScoreTable
+        self._table, self._scores, self._data.score = self._cache[key]
 
     def _spot_arrays(self, spots: IonSpotBeamletSource) -> list:
         """Device copies of a spot source's sampling arrays."""
@@ -259,8 +286,8 @@ class IonWarpEngine:
         t.stride = -(-self._scoring.n_voxels // BLOCK) * BLOCK
         n = columns * t.stride
         t.dose = wp.zeros(n, dtype=wp.int64, device=dev)
-        t.extra = wp.zeros((n if self._score else 1, max(1, numerators(self._score))),
-                           dtype=wp.int64, device=dev)  # fmt: skip
+        c = self._scores.n
+        t.extra = wp.zeros((n if c else 1, max(1, c)), dtype=wp.int64, device=dev)
         t.state = wp.zeros(n // BLOCK, dtype=wp.uint8, device=dev)
         return t
 
@@ -268,7 +295,7 @@ class IonWarpEngine:
         return IonProvenance(
             __version__, "warp", self.device, seed, self._ion.name, self.step_fraction,
             self.range_cut, bool(self._data.follow_neutrons), self.tables.provenance,
-            self.tables.biology if self.biology else None,
+            self.tables.recoil.name, tuple(map(describe, self.scorers)), self._table.digest,
         )  # fmt: skip
 
     # --- runs ------------------------------------------------------------------------
@@ -283,45 +310,47 @@ class IonWarpEngine:
         tally = self._tally(1)
         books = wp.zeros(N_BOOKS, dtype=wp.int64, device=dev)
         emitted = wp.zeros(1, dtype=wp.int64, device=dev)
-        n_sums = 2 + SUMS_PER_LET * self.let
-        sums = wp.zeros((tally.stride, n_sums), dtype=wp.float64, device=dev)
+        columns = n_sums(self._scores.n, self._scores.n_quantities)
+        sums = wp.zeros((tally.stride, columns), dtype=wp.float64, device=dev)
         for batch in range(n_batches):
             self._shoot(source, size, batch * size, range(1), 0, seed, spots, tally, books, emitted)
             wp.launch(
                 fold_run,
                 dim=tally.state.size,
-                inputs=[tally, self._score, self._voxel_mass, wp.float64(size), sums],
+                inputs=[tally, self._scores, self._voxel_mass, wp.float64(size), sums],
                 device=dev,
             )
-        maps = self._gather_run(tally, sums, n_batches, n_histories)
+        maps = self._gather_run(tally, sums, n_batches)
         ledger = {f"energy_{k}": v for k, v in self._books(books, emitted).items()}
         return IonResult(**maps, **ledger, n_histories=n_histories, n_batches=n_batches,
                          provenance=self._provenance(seed))  # fmt: skip
 
-    def _gather_run(
-        self, tally: IonTally, sums: wp.array, n_batches: int, n_histories: int
-    ) -> dict[str, np.ndarray | None]:
+    def _gather_run(self, tally: IonTally, sums: wp.array, n_batches: int) -> dict:
         """Finish a forward run's maps on the device and bring the touched blocks home."""
         blocks = np.flatnonzero(tally.state.numpy())
-        names = ["dose", "dose_sigma"]
-        names += ["let_d", "let_d_sigma"] * self.let + ["alpha", "sqrt_beta"] * self.biology
-        out = wp.zeros((blocks.size * BLOCK, len(names)), dtype=wp.float64, device=self.device)
+        names = [q.name for q in self._table.quantities]
+        width = 2 + 2 * len(names)
+        out = wp.zeros((blocks.size * BLOCK, width), dtype=wp.float64, device=self.device)
+        index = wp.array(blocks.astype(np.int32), dtype=int, device=self.device)
         wp.launch(
             finish_run,
             dim=(blocks.size, BLOCK),
-            inputs=[tally, self._score, n_batches, self._voxel_mass, wp.float64(n_histories),
-                    wp.array(blocks.astype(np.int32), dtype=int, device=self.device), sums, out],
+            inputs=[self._scores, n_batches, index, sums, out],
             device=self.device,
-        )  # fmt: skip
-        values = out.numpy().reshape(blocks.size, BLOCK, len(names))
-        maps: dict[str, np.ndarray | None] = dict.fromkeys(
-            ("dose", "dose_sigma", "let_d", "let_d_sigma", "alpha", "sqrt_beta")
         )
-        for c, name in enumerate(names):
-            full = np.zeros((tally.state.size, BLOCK))
-            full[blocks] = values[..., c]
-            maps[name] = full.reshape(-1)[: self._scoring.n_voxels].reshape(self._scoring.shape)
-        return maps
+        values = out.numpy().reshape(blocks.size, BLOCK, width)
+
+        def full(column: int) -> np.ndarray:
+            whole = np.zeros((tally.state.size, BLOCK))
+            whole[blocks] = values[..., column]
+            return whole.reshape(-1)[: self._scoring.n_voxels].reshape(self._scoring.shape)
+
+        return {
+            "dose": full(0),
+            "dose_sigma": full(1),
+            "maps": {name: full(2 + 2 * j) for j, name in enumerate(names)},
+            "sigmas": {name: full(3 + 2 * j) for j, name in enumerate(names)},
+        }
 
     def run_dij(
         self,
@@ -333,7 +362,7 @@ class IonWarpEngine:
         correlated: bool = True,
         beamlet_group_size: int | None = None,
     ) -> IonDijResult:
-        """Compute dose, LET and biological matrices, one column per beamlet.
+        """Compute the matrices of dose and of the scorers' channels, one column per beamlet.
 
         ``truncation`` and ``correlated`` mean what they do for the photon and electron
         Dij (:meth:`pyradmc.backends.warp.engine.WarpEngine.run_dij`): entries below that
@@ -376,7 +405,7 @@ class IonWarpEngine:
                 wp.launch(
                     fold_beamlets,
                     dim=tally.state.size,
-                    inputs=[tally, int(self.let), self._voxel_mass, wp.float64(size), s1, s2],
+                    inputs=[tally, self._voxel_mass, wp.float64(size), s1, s2],
                     device=dev,
                 )
             counts, indices, dose, sigma, extra = self._compact(
@@ -387,10 +416,9 @@ class IonWarpEngine:
         ledger = self._books(books, emitted)
         neutral = ledger.pop("neutral")
         matrix = assembler.finalize(**{f"energy_{name}": v for name, v in ledger.items()})
-        columns = iter(np.ascontiguousarray(np.concatenate(extras).T))
-        let_dose, let_norm = (next(columns) if self.let else None for _ in range(2))
-        alpha, sqrt_beta = (next(columns) if self.biology else None for _ in range(2))
-        return IonDijResult(matrix, let_dose, let_norm, alpha, sqrt_beta,
+        sums = np.ascontiguousarray(np.concatenate(extras).T)
+        names = [channel.name for channel in self._table.channels]
+        return IonDijResult(matrix, dict(zip(names, sums, strict=True)), self._table.quantities,
                             energy_neutral=neutral, provenance=self._provenance(seed))  # fmt: skip
 
     def _group_size(self, n_voxels: int) -> int:
@@ -398,8 +426,8 @@ class IonWarpEngine:
         d = wp.get_device(self.device)
         free = d.free_memory if d.is_cuda else 2 << 30
         voxels = n_voxels + BLOCK  # a column is padded to whole blocks
-        # Dose and its two sums, the numerators, and a byte per block.
-        per_voxel = 8 * (3 + numerators(self._score)) + 1
+        # Dose and its two sums, the channels, and a byte per block.
+        per_voxel = 8 * (3 + self._scores.n) + 1
         # Kernels index (beamlet, voxel) with an int32.
         largest = min(256, (2**31 - 1) // voxels)
         return max(1, min(largest, int(0.5 * free / (per_voxel * voxels))))
@@ -410,8 +438,8 @@ class IonWarpEngine:
     ) -> tuple[np.ndarray, ...]:  # fmt: skip
         """Truncate a group's maps to sparse columns on the device, and clear them.
 
-        Returns counts per column, voxel indices, dose, its error, and the numerators as
-        ``(entry, numerator)``.
+        Returns counts per column, voxel indices, dose, its error, and the channels as
+        ``(entry, channel)``.
         """
         dev, dim, t = self.device, tally.state.size, wp.float64(truncation)
         top = wp.zeros(dim * BLOCK // tally.stride, dtype=wp.float64, device=dev)
@@ -427,13 +455,13 @@ class IonWarpEngine:
         wp.utils.array_scan(kept, offset, inclusive=False)
         index = wp.empty(total, dtype=wp.int64, device=dev)
         dose, sigma = (wp.empty(total, dtype=wp.float64, device=dev) for _ in range(2))
-        k = numerators(self._score)
+        k = self._scores.n
         extra = wp.empty((total, max(1, k)), dtype=wp.float64, device=dev)
         wp.launch(
             compact_blocks,
             dim=dim,
-            inputs=[tally, k, self._voxel_mass, wp.float64(n_histories), s1, s2, t, top, offset,
-                    index, dose, sigma, extra],
+            inputs=[tally, self._scores, self._voxel_mass, wp.float64(n_histories), s1, s2, t,
+                    top, offset, index, dose, sigma, extra],
             device=dev,
         )  # fmt: skip
         return per_column, index.numpy(), dose.numpy(), sigma.numpy(), extra.numpy()[:, :k]

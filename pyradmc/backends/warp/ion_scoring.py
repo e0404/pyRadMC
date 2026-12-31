@@ -1,13 +1,14 @@
 """Ion tallies on the device: what a deposit adds to, and how batches become results.
 
-**Tally.** Fixed-point (int64 quanta), one map for dose and one with up to four numerators
+**Tally.** Fixed-point (int64 quanta), one map for dose and one with the scorers' channels
 beside it. A plan's beamlet touches a few percent of the grid, so the maps are divided into
 blocks of :data:`BLOCK` consecutive voxels, and a deposit marks its block. Folding a batch,
 truncating and clearing visit marked blocks only; their cost follows the beam, not the grid.
 
-**LETd's denominator** is the dose of the source's own species. Nearly every deposit is of
-that species, so the kernel files the exceptions, with a minus sign, and the fold adds the
-dose. The sum is the same integer, for one atomic less per step.
+**A channel is filed as its difference to a constant**, in a unit of its own
+(:class:`pyradmc.scoring.ions.ScoreTable`), and :func:`_channel` puts the two back together:
+``extra * scale + constant * dose``. LETd's denominator, the dose of the source's
+species, then costs an atomic only for the rare deposit of another particle.
 
 Compiled without ``fast_math`` and without fused multiply-adds: a forward run's folded
 result then equals :class:`pyradmc.backends.ion_results.IonBatchTally`'s to the bit
@@ -24,18 +25,16 @@ from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
 
 __all__ = [
     "BLOCK",
-    "SCORE_BIOLOGY",
-    "SCORE_LET",
-    "SUMS_PER_LET",
     "IonTally",
+    "Scores",
     "compact_blocks",
     "count_blocks",
-    "file_deposit",
+    "file_dose",
     "finish_blocks",
     "finish_run",
     "fold_beamlets",
     "fold_run",
-    "numerators",
+    "n_sums",
 ]
 
 wp.set_module_options({"enable_backward": False, "fast_math": False, "fuse_fp": False})
@@ -43,19 +42,26 @@ wp.set_module_options({"enable_backward": False, "fast_math": False, "fuse_fp": 
 BLOCK = 32
 """Voxels per block. Consecutive in memory, so along the grid's last axis."""
 
-SCORE_LET, SCORE_BIOLOGY = 1, 2
-"""Flags of what is scored beside dose: LETd; alpha and sqrt(beta)."""
-
-SUMS_PER_LET = 5
-"""Forward sums LETd and its error need: L, N, L^2, N^2 and L N of each batch."""
-
 _CLEAN, _HIT, _FOLDED = wp.uint8(0), wp.uint8(1), wp.uint8(2)
 """State of a block: untouched, hit since the last fold, folded at least once."""
 
 
-def numerators(score: int) -> int:
-    """Columns of :attr:`IonTally.extra`: (LET, own dose), then (alpha, sqrt(beta))."""
-    return 2 * bool(score & SCORE_LET) + 2 * bool(score & SCORE_BIOLOGY)
+def n_sums(channels: int, quantities: int) -> int:
+    """Columns of a forward run's sums over batches; see :func:`fold_run`."""
+    return 2 + 2 * channels + quantities
+
+
+@wp.struct
+class Scores:
+    """Device copy of what a :class:`pyradmc.scoring.ions.ScoreTable` says of its channels."""
+
+    n: int
+    scale: wp.array(dtype=wp.float64)
+    constant: wp.array(dtype=wp.float64)
+    n_quantities: int
+    numerator: wp.array(dtype=int)
+    denominator: wp.array(dtype=int)
+    """A channel, -1 for the dose, -2 for none."""
 
 
 @wp.struct
@@ -64,40 +70,33 @@ class IonTally:
 
     dose: wp.array(dtype=wp.int64)
     extra: wp.array2d(dtype=wp.int64)
-    """``(entry, numerator)``. In this order: Warp keeps strides as int32 bytes, so a
-    numerator-first map would overflow its row stride at 2^28 entries."""
+    """``(entry, channel)``. In this order: Warp keeps strides as int32 bytes, so a
+    channel-first map would overflow its row stride at 2^28 entries."""
     state: wp.array(dtype=wp.uint8)
     stride: int
     """Voxels per column, rounded up to whole blocks."""
 
 
 @wp.func
-def file_deposit(
-    tally: IonTally, k: int, dose: wp.int64, let: wp.int64, alpha: wp.int64, sqrt_beta: wp.int64,
-    is_own: int, score: int,
-):  # fmt: skip
-    """Add one deposit, in quanta, to entry ``k``. ``score`` is a compile-time constant."""
+def file_dose(tally: IonTally, k: int, dose: wp.int64):
+    """Add one deposit, in quanta, to entry ``k`` and mark its block."""
     if tally.state[k // BLOCK] != _HIT:
         tally.state[k // BLOCK] = _HIT
     wp.atomic_add(tally.dose, k, dose)
-    first = 0
-    if (score & SCORE_LET) != 0:
-        first = 2
-        if is_own != 0:
-            wp.atomic_add(tally.extra, k, 0, let)
-        else:
-            wp.atomic_add(tally.extra, k, 1, -dose)
-    if (score & SCORE_BIOLOGY) != 0:
-        wp.atomic_add(tally.extra, k, first, alpha)
-        wp.atomic_add(tally.extra, k, first + 1, sqrt_beta)
 
 
 @wp.func
-def _per_gram(quanta: wp.int64, mass: wp.float64, histories: wp.float64) -> wp.float64:
+def _per_gram(quanta: wp.float64, mass: wp.float64, histories: wp.float64) -> wp.float64:
     """Quanta to MeV/g per history; zero in a voxel without mass."""
     if mass <= wp.float64(0.0):
         return wp.float64(0.0)
-    return wp.float64(quanta) * wp.float64(ENERGY_QUANTUM_MEV) / (mass * histories)
+    return quanta * wp.float64(ENERGY_QUANTUM_MEV) / (mass * histories)
+
+
+@wp.func
+def _channel(scores: Scores, c: int, extra: wp.int64, dose: wp.float64) -> wp.float64:
+    """Return a channel's sum, in quanta of dose times its unit, from what was filed."""
+    return wp.float64(extra) * scores.scale[c] + scores.constant[c] * dose
 
 
 @wp.func
@@ -113,7 +112,6 @@ def _error(mean: wp.float64, square: wp.float64, n_batches: int) -> wp.float64:
 @wp.kernel
 def fold_beamlets(
     tally: IonTally,
-    has_let: int,
     voxel_mass: wp.array(dtype=wp.float64),
     histories: wp.float64,
     s1: wp.array(dtype=wp.float64),
@@ -121,7 +119,7 @@ def fold_beamlets(
 ):
     """Fold one batch's dose into the sums over batches, and clear it; one block.
 
-    The numerators stay where they are: without an uncertainty they need no batches.
+    The channels stay where they are: without an uncertainty they need no batches.
     """
     block = wp.tid()
     if tally.state[block] != _HIT:
@@ -134,9 +132,7 @@ def fold_beamlets(
         if q == wp.int64(0):
             continue
         tally.dose[k] = wp.int64(0)
-        if has_let != 0:
-            tally.extra[k, 1] = tally.extra[k, 1] + q
-        d = _per_gram(q, voxel_mass[base + i], histories)
+        d = _per_gram(wp.float64(q), voxel_mass[base + i], histories)
         s1[k] = s1[k] + d
         s2[k] = s2[k] + d * d
 
@@ -191,7 +187,7 @@ def count_blocks(
 @wp.kernel
 def compact_blocks(
     tally: IonTally,
-    n_numerators: int,
+    scores: Scores,
     voxel_mass: wp.array(dtype=wp.float64),
     histories: wp.float64,
     mean: wp.array(dtype=wp.float64),
@@ -224,12 +220,14 @@ def compact_blocks(
             out_index[cursor] = wp.int64(base + i)
             out_dose[cursor] = m
             out_sigma[cursor] = sigma[k]
-            for c in range(n_numerators):
-                out_extra[cursor, c] = _per_gram(tally.extra[k, c], voxel_mass[base + i], histories)
+            for c in range(scores.n):
+                # The dose is a mean per gram and history already.
+                filed = _per_gram(wp.float64(tally.extra[k, c]), voxel_mass[base + i], histories)
+                out_extra[cursor, c] = filed * scores.scale[c] + scores.constant[c] * m
             cursor += 1
         mean[k] = wp.float64(0.0)
         sigma[k] = wp.float64(0.0)
-        for c in range(n_numerators):
+        for c in range(scores.n):
             tally.extra[k, c] = wp.int64(0)
 
 
@@ -239,20 +237,21 @@ def compact_blocks(
 @wp.kernel
 def fold_run(
     tally: IonTally,
-    score: int,
+    scores: Scores,
     voxel_mass: wp.array(dtype=wp.float64),
     histories: wp.float64,
     sums: wp.array2d(dtype=wp.float64),
 ):
     """Add one batch to the sums of :meth:`IonBatchTally.add_batch`, and clear its maps.
 
-    Columns of ``sums``: dose and its square, then :data:`SUMS_PER_LET` for LETd. Alpha and
-    sqrt(beta) carry no error, so they stay in the tally until the end.
+    Columns of ``sums``: dose and its square; each channel; each channel's square; each
+    quantity's numerator times denominator.
     """
     block = wp.tid()
     if tally.state[block] != _HIT:
         return
     tally.state[block] = _FOLDED
+    n = scores.n
     for i in range(BLOCK):
         k = block * BLOCK + i
         q = tally.dose[k]
@@ -260,19 +259,25 @@ def fold_run(
             continue
         tally.dose[k] = wp.int64(0)
         mass = voxel_mass[k]
-        d = _per_gram(q, mass, histories)
+        d = _per_gram(wp.float64(q), mass, histories)
         sums[k, 0] = sums[k, 0] + d
         sums[k, 1] = sums[k, 1] + d * d
-        if (score & SCORE_LET) != 0:
-            let = _per_gram(tally.extra[k, 0], mass, histories)
-            own = _per_gram(tally.extra[k, 1] + q, mass, histories)
-            tally.extra[k, 0] = wp.int64(0)
-            tally.extra[k, 1] = wp.int64(0)
-            sums[k, 2] = sums[k, 2] + let
-            sums[k, 3] = sums[k, 3] + own
-            sums[k, 4] = sums[k, 4] + let * let
-            sums[k, 5] = sums[k, 5] + own * own
-            sums[k, 6] = sums[k, 6] + let * own
+        for j in range(scores.n_quantities):
+            up = scores.numerator[j]
+            down = scores.denominator[j]
+            if down == -2:
+                continue
+            a = _per_gram(_channel(scores, up, tally.extra[k, up], wp.float64(q)), mass, histories)
+            b = d
+            if down >= 0:
+                filed = _channel(scores, down, tally.extra[k, down], wp.float64(q))
+                b = _per_gram(filed, mass, histories)
+            sums[k, 2 + 2 * n + j] = sums[k, 2 + 2 * n + j] + a * b
+        for c in range(n):
+            v = _per_gram(_channel(scores, c, tally.extra[k, c], wp.float64(q)), mass, histories)
+            tally.extra[k, c] = wp.int64(0)
+            sums[k, 2 + c] = sums[k, 2 + c] + v
+            sums[k, 2 + n + c] = sums[k, 2 + n + c] + v * v
 
 
 @wp.func
@@ -284,19 +289,16 @@ def _quotient(numerator: wp.float64, denominator: wp.float64) -> wp.float64:
 
 @wp.kernel
 def finish_run(
-    tally: IonTally,
-    score: int,
+    scores: Scores,
     n_batches: int,
-    voxel_mass: wp.array(dtype=wp.float64),
-    histories: wp.float64,
     blocks: wp.array(dtype=int),
     sums: wp.array2d(dtype=wp.float64),
     out: wp.array2d(dtype=wp.float64),
 ):
     """Mirror of :meth:`IonBatchTally.finalize` for the touched ``blocks``.
 
-    ``histories`` is the whole run's. Columns of ``out``, which comes in zeroed: dose and
-    its error, LETd and its error, alpha, sqrt(beta); those not scored are left out.
+    Columns of ``out``, which comes in zeroed: dose and its error, then every quantity and its
+    error.
     """
     row, i = wp.tid()
     k = blocks[row] * BLOCK + i
@@ -307,17 +309,23 @@ def finish_run(
     d = sums[k, 0] / n
     out[to, 0] = d
     out[to, 1] = _error(d, sums[k, 1] / n, n_batches)
-    c = 0
-    if (score & SCORE_LET) != 0:
-        own = sums[k, 3] / n
-        let = _quotient(sums[k, 2] / n, own)
-        spread = sums[k, 4] / n - wp.float64(2.0) * let * (sums[k, 6] / n)
-        spread = spread + let * let * (sums[k, 5] / n)
-        scale = wp.float64(1.0) / wp.float64(wp.max(1, n_batches - 1))
-        out[to, 2] = let
-        out[to, 3] = _quotient(wp.sqrt(wp.max(wp.float64(0.0), spread) * scale), own)
-        c = 2
-    if (score & SCORE_BIOLOGY) != 0:
-        for j in range(2):
-            value = _per_gram(tally.extra[k, c + j], voxel_mass[k], histories)
-            out[to, 2 + c + j] = _quotient(value, d)
+    scale = wp.float64(1.0) / wp.float64(wp.max(1, n_batches - 1))
+    for j in range(scores.n_quantities):
+        up = scores.numerator[j]
+        down = scores.denominator[j]
+        mean = sums[k, 2 + up] / n
+        square = sums[k, 2 + scores.n + up] / n
+        if down == -2:
+            out[to, 2 + 2 * j] = mean
+            out[to, 3 + 2 * j] = _error(mean, square, n_batches)
+            continue
+        norm = d
+        norm2 = sums[k, 1] / n
+        if down >= 0:
+            norm = sums[k, 2 + down] / n
+            norm2 = sums[k, 2 + scores.n + down] / n
+        value = _quotient(mean, norm)
+        spread = square - wp.float64(2.0) * value * (sums[k, 2 + 2 * scores.n + j] / n)
+        spread = spread + value * value * norm2
+        out[to, 2 + 2 * j] = value
+        out[to, 3 + 2 * j] = _quotient(wp.sqrt(wp.max(wp.float64(0.0), spread) * scale), norm)

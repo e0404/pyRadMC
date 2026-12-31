@@ -13,13 +13,15 @@ from pyradmc.backends.ion_results import IonBatchTally, IonResult, rbe_weighted_
 from pyradmc.backends.ref.ion_engine import IonReferenceEngine
 from pyradmc.backends.warp.engine import WarpEngine
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
-from pyradmc.backends.warp.ion_scoring import BLOCK, SUMS_PER_LET, fold_run
+from pyradmc.backends.warp.ion_scoring import BLOCK, fold_run, n_sums
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
 from pyradmc.data.ions import (
+    ALPHA,
     CARBON12,
     NEUTRON,
     PROTON,
     AnalyticIonData,
+    ElementTable,
     IonTables,
     WedenbergModel,
     build_ion_tables,
@@ -29,6 +31,15 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
 from pyradmc.geometry.source import Primary, Source
 from pyradmc.rng.host import HostRNG
+from pyradmc.scoring.ions import (
+    Channel,
+    LETd,
+    LETt,
+    LinearQuadratic,
+    Quantity,
+    TabulatedScorer,
+    build_score_table,
+)
 from pyradmc.transport.ion import neutron_majorant, transport_ion_history
 from tests.conftest import SEED, assert_chi2_consistent_batched
 
@@ -39,6 +50,8 @@ SPOTS = IonSpotBeamletSource(
     [90.0, 100.0, 110.0], [[-0.4, 0, -2], [0, 0, -2], [0.6, 0.2, -2]], 0.3, 0.3,
     divergence_u=0.003, divergence_v=0.003, energy_spread=0.8,
 )  # fmt: skip
+WEDENBERG = WedenbergModel(0.1, 0.05)
+BOTH = {"scorers": (LETd(), LinearQuadratic(WEDENBERG))}
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +60,6 @@ def tables() -> IonTables:
         AnalyticIonData(),
         160.0,
         materials=[WATER, CORTICAL_BONE],
-        biology=WedenbergModel(0.1, 0.05),
     )
 
 
@@ -116,21 +128,37 @@ def test_warp_matches_the_reference(tables: IonTables) -> None:
     )
 
 
-def test_warp_matches_the_reference_in_let_and_alpha(tables: IonTables) -> None:
+def test_warp_matches_the_reference_in_every_kind_of_scorer(tables: IonTables) -> None:
     """Region sums and the neutral energy over independent replicates, by Welch's test.
 
     Not voxel by voxel: rare secondaries of high LET give a few thousand histories a
     standard error that is far too small wherever none of them happened to stop.
     """
     regions = (slice(0, 10), slice(10, 24), slice(24, 29))
+    tissue = np.zeros(GRID.shape, dtype=np.int32)
+    tissue[7:] = 1
+    rows = ([0.01, 200.0], [3.0, 1.0])
+    options = {
+        "scorers": (
+            LETd(),
+            LETt("all"),
+            LinearQuadratic((WEDENBERG, WedenbergModel(0.3, 0.02))),
+            TabulatedScorer("clusters", ElementTable({1: rows, 2: rows}), "path", average=False),
+        ),
+        "tissue": tissue,
+    }
 
     def sums(engine, n: int, seed: int) -> list[float]:
         r = engine.run(SPOTS.field(), n, 2, seed)
-        out = [float((r.dose * q)[:, :, z].sum()) for q in (r.let_d, r.alpha) for z in regions]
+        out = [
+            float((r.dose * r.maps[q])[:, :, z].sum()) for q in ("let_d", "let_t") for z in regions
+        ]
+        out += [float((r.dose * r.maps["alpha"])[x].sum()) for x in (slice(0, 7), slice(7, 15))]
+        out += [float(r.maps["clusters"][:, :, z].sum()) for z in regions]
         return [*out, r.energy_neutral / n]
 
-    ref = [sums(IonReferenceEngine(GRID, tables), 300, SEED + k) for k in range(10)]
-    dev = [sums(IonWarpEngine(GRID, tables), 40_000, SEED + 100 + k) for k in range(10)]
+    ref = [sums(IonReferenceEngine(GRID, tables, **options), 300, SEED + k) for k in range(10)]
+    dev = [sums(IonWarpEngine(GRID, tables, **options), 40_000, SEED + 100 + k) for k in range(10)]
     p = stats.ttest_ind(np.array(ref), np.array(dev), axis=0, equal_var=False).pvalue
     assert p.min() > 0.01 / p.size
 
@@ -225,16 +253,19 @@ def test_neutron_dose_in_water_matches_topas() -> None:
 
 
 def test_runs_are_bit_reproducible_and_do_not_depend_on_chunks(tables: IonTables) -> None:
-    a = IonWarpEngine(GRID, tables).run(SPOTS.field(), 50_000, 10, SEED)
-    b = IonWarpEngine(GRID, tables, chunk_size=1777).run(SPOTS.field(), 50_000, 10, SEED)
-    for name in ("dose", "let_d", "alpha", "sqrt_beta"):
-        np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
+    a = IonWarpEngine(GRID, tables, **BOTH).run(SPOTS.field(), 50_000, 10, SEED)
+    b = IonWarpEngine(GRID, tables, chunk_size=1777, **BOTH).run(SPOTS.field(), 50_000, 10, SEED)
+    np.testing.assert_array_equal(a.dose, b.dose)
+    assert set(a.maps) == {"let_d", "alpha", "sqrt_beta"}
+    for name in a.maps:
+        np.testing.assert_array_equal(a.maps[name], b.maps[name])
+        np.testing.assert_array_equal(a.sigmas[name], b.sigmas[name])
     assert a.energy_neutral == b.energy_neutral
 
 
 def test_dij_columns_are_the_forward_doses(tables: IonTables) -> None:
     """Independent streams: each column against a forward run, and the plan sum."""
-    engine = IonWarpEngine(GRID, tables)
+    engine = IonWarpEngine(GRID, tables, scorers=(*BOTH["scorers"], LETt()))
     n = 400_000
     dij = engine.run_dij(SPOTS, n, 10, SEED, truncation=0.0, correlated=False, beamlet_group_size=2)
     weights = np.array([1.0, 2.0, 0.5])
@@ -244,21 +275,22 @@ def test_dij_columns_are_the_forward_doses(tables: IonTables) -> None:
     hot = forward.dose > 0.1 * forward.dose.max()
     np.testing.assert_allclose(d[hot], forward.dose[hot], rtol=0.06)
     assert d.sum() == pytest.approx(forward.dose.sum(), rel=2e-3)
-    for name in ("let_d", "alpha", "sqrt_beta"):
-        a, b = plan[name][hot], getattr(forward, name)[hot]
+    for name in ("let_d", "alpha", "sqrt_beta", "let_t"):
+        a, b = plan[name][hot], forward.maps[name][hot]
         assert np.mean(a / b) == pytest.approx(1.0, abs=5e-3)
     total = dij.dose.energy_deposited + dij.dose.energy_escaped + dij.energy_neutral
     assert total + dij.dose.energy_unscored == pytest.approx(dij.dose.energy_emitted, rel=1e-5)
 
 
 def test_dij_does_not_depend_on_grouping_and_truncates_every_quantity(tables: IonTables) -> None:
-    engine = IonWarpEngine(GRID, tables)
+    engine = IonWarpEngine(GRID, tables, **BOTH)
     a = engine.run_dij(SPOTS, 20_000, 10, SEED, beamlet_group_size=1)
     b = engine.run_dij(SPOTS, 20_000, 10, SEED, beamlet_group_size=3)
     full = engine.run_dij(SPOTS, 20_000, 10, SEED, truncation=0.0)
     assert a.dose.truncation == 1e-4
     assert a.dose.indices.size < full.dose.indices.size
-    for name in ("dose", "let_dose", "let_norm", "alpha_dose", "sqrt_beta_dose"):
+    assert set(a.sums) == {"let_d_sum", "let_d_norm", "alpha_sum", "sqrt_beta_sum"}
+    for name in ("dose", *a.sums):
         np.testing.assert_array_equal(a.matrix(name).toarray(), b.matrix(name).toarray())
         kept = a.matrix("dose").toarray() > 0.0
         np.testing.assert_array_equal(
@@ -281,12 +313,12 @@ def test_a_user_source_runs_through_its_emit(tables: IonTables) -> None:
 
 
 def test_let_rises_with_depth_and_rbe_with_let(tables: IonTables) -> None:
-    r = IonWarpEngine(GRID, tables).run(single(100.0), 200_000, 10, SEED)
-    let, alpha = r.let_d[7, 7], r.alpha[7, 7]
+    r = IonWarpEngine(GRID, tables, **BOTH).run(single(100.0), 200_000, 10, SEED)
+    let, alpha = r.maps["let_d"][7, 7], r.maps["alpha"][7, 7]
     assert let[1] == pytest.approx(0.8, abs=0.15)
     assert 1.5 < let[30] < let[37] < let[39]
     assert alpha[1] < alpha[30] < alpha[38]
-    np.testing.assert_allclose(r.sqrt_beta[7, 7, :38], np.sqrt(0.05), rtol=1e-3)
+    np.testing.assert_allclose(r.maps["sqrt_beta"][7, 7, :38], np.sqrt(0.05), rtol=1e-3)
     dose = np.full(3, 2.0)
     rbe = rbe_weighted_dose(dose, alpha[[1, 30, 38]], np.sqrt(0.05), 0.1, 0.05) / dose
     assert 1.0 < rbe[0] < rbe[1] < rbe[2] < 2.0
@@ -294,15 +326,11 @@ def test_let_rises_with_depth_and_rbe_with_let(tables: IonTables) -> None:
 
 def test_alpha_follows_wedenberg_without_nuclear_products() -> None:
     """Protons alone: the dose-mean alpha is linear in LETd, exactly."""
-    tab = build_ion_tables(
-        AnalyticIonData(nuclear_interactions=False),
-        110.0,
-        materials=[WATER],
-        biology=WedenbergModel(0.1, 0.05),
-    )
-    r = IonWarpEngine(GRID, tab).run(single(100.0), 50_000, 10, SEED)
+    tab = build_ion_tables(AnalyticIonData(nuclear_interactions=False), 110.0, materials=[WATER])
+    r = IonWarpEngine(GRID, tab, **BOTH).run(single(100.0), 50_000, 10, SEED)
     hit = r.dose > 0.0
-    np.testing.assert_allclose(r.alpha[hit], 0.1 + 0.434 * 0.05 * r.let_d[hit], rtol=2e-3)
+    want = 0.1 + 0.434 * 0.05 * r.maps["let_d"][hit]
+    np.testing.assert_allclose(r.maps["alpha"][hit], want, rtol=2e-3)
 
 
 def test_energies_above_the_tables_are_refused(tables: IonTables) -> None:
@@ -323,68 +351,72 @@ def test_tally_strides_do_not_grow_with_the_beamlet_group(tables: IonTables) -> 
 
 
 def test_what_is_scored_does_not_change_the_dose(tables: IonTables) -> None:
-    """A quantity left out is None; what remains is the same to the bit."""
-    full = IonWarpEngine(GRID, tables)
+    """Any choice of scorers gives the same dose, and each scorer the same map, to the bit."""
+    let, lq = BOTH["scorers"]
+    full = IonWarpEngine(GRID, tables, **BOTH)
     want = full.run(SPOTS.field(), 50_000, 10, SEED)
     want_dij = full.run_dij(SPOTS, 10_000, 10, SEED)
-    let, bio = ("let_d", "let_d_sigma"), ("alpha", "sqrt_beta")
-    let_dij, bio_dij = ("let_dose", "let_norm"), ("alpha_dose", "sqrt_beta_dose")
-    for has_let, has_bio in ((True, False), (False, True), (False, False)):
-        engine = IonWarpEngine(GRID, tables, let=has_let, biology=has_bio)
+    for scorers in ((let,), (lq,), (), (lq, LETt("all"), let)):
+        engine = IonWarpEngine(GRID, tables, scorers=scorers)
         got = engine.run(SPOTS.field(), 50_000, 10, SEED)
         dij = engine.run_dij(SPOTS, 10_000, 10, SEED)
-        for name in ("dose", "dose_sigma"):
-            np.testing.assert_array_equal(getattr(got, name), getattr(want, name))
+        np.testing.assert_array_equal(got.dose, want.dose)
+        np.testing.assert_array_equal(got.dose_sigma, want.dose_sigma)
         np.testing.assert_array_equal(dij.dose.dose, want_dij.dose.dose)
         np.testing.assert_array_equal(dij.dose.indices, want_dij.dose.indices)
-        for flag, names, names_dij in ((has_let, let, let_dij), (has_bio, bio, bio_dij)):
-            for a, b, name in [(got, want, n) for n in names] + [
-                (dij, want_dij, n) for n in names_dij
-            ]:
-                if flag:
-                    np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
-                else:
-                    assert getattr(a, name) is None
-        assert set(dij.plan(np.ones(3))) == {"dose"} | ({"let_d"} if has_let else set()) | (
-            set(bio) if has_bio else set()
-        )
-        if not has_let:
-            with pytest.raises(ValueError, match="not scored"):
-                dij.matrix("let_dose")
+        names = [q.name for scorer in scorers for q in scorer.quantities()]
+        assert list(got.maps) == list(got.sigmas) == names
+        assert list(dij.plan(np.ones(3))) == ["dose", *names]
+        for name in set(names) & set(want.maps):
+            np.testing.assert_array_equal(got.maps[name], want.maps[name])
+            np.testing.assert_array_equal(got.sigmas[name], want.sigmas[name])
+        for name in set(dij.sums) & set(want_dij.sums):
+            np.testing.assert_array_equal(dij.sums[name], want_dij.sums[name])
+        if let not in scorers:
+            with pytest.raises(ValueError, match="let_d_sum was not scored"):
+                dij.matrix("let_d_sum")
 
 
 def test_device_fold_equals_the_host_fold(tables: IonTables) -> None:
-    """The forward run's folding kernels against IonBatchTally, on the same random quanta."""
-    engine = IonWarpEngine(GRID, tables)
+    """The forward run's folding kernels against IonBatchTally, on the same random quanta.
+
+    With each kind of denominator: a channel, the dose and none.
+    """
+    clusters = TabulatedScorer("n", ElementTable({1: ([0.01, 200.0], [3.0, 1.0])}), "path",
+                               particles="source", average=False)  # fmt: skip
+    engine = IonWarpEngine(GRID, tables, scorers=(*BOTH["scorers"], clusters))
+    table = build_score_table(engine.scorers, tables, PROTON)
     rng, n_vox, n_batches = np.random.default_rng(SEED), GRID.density.size, 4
+    n = len(table.channels)
+    assert n == 5
     tally = engine._tally(1)
-    sums = wp.zeros((tally.stride, 2 + SUMS_PER_LET), dtype=wp.float64, device=engine.device)
-    host = IonBatchTally(np.asarray(engine._scoring.voxel_mass))
+    columns = n_sums(n, len(table.quantities))
+    sums = wp.zeros((tally.stride, columns), dtype=wp.float64, device=engine.device)
+    host = IonBatchTally(np.asarray(engine._scoring.voxel_mass), table)
     for _ in range(n_batches):
-        q = np.zeros((5, tally.stride), dtype=np.int64)  # the channels of ION_CHANNELS
+        q = np.zeros((1 + n, tally.stride), dtype=np.int64)  # dose, then what is filed
         hit = np.flatnonzero(rng.random(n_vox) < 0.1)
         hit = hit[hit // 1000 % 3 > 0]  # leave whole blocks untouched
-        q[:, hit] = rng.integers(1, 10**12, (5, hit.size))
-        q[2, hit] = np.minimum(q[2, hit], q[0, hit])
-        host.add_batch(q[:, :n_vox] * ENERGY_QUANTUM_MEV, 1000)
+        q[:, hit] = rng.integers(1, 10**12, (1 + n, hit.size))
+        energy = q.astype(np.float64)
+        energy[1:] = energy[1:] * table.scale[:, None] + table.constant[:, None] * energy[0]
+        host.add_batch(energy[:, :n_vox] * ENERGY_QUANTUM_MEV, 1000)
         tally.dose.assign(q[0])
-        extra = tally.extra.numpy()
-        extra[:, 0], extra[:, 1] = q[1], q[2] - q[0]
-        extra[:, 2:] += q[3:].T
-        tally.extra.assign(extra)
+        tally.extra.assign(q[1:].T.copy())
         state = tally.state.numpy()
         state[np.unique(hit // BLOCK)] = 1
         tally.state.assign(state)
-        inputs = [tally, engine._score, engine._voxel_mass, wp.float64(1000.0), sums]
+        inputs = [tally, engine._scores, engine._voxel_mass, wp.float64(1000.0), sums]
         wp.launch(fold_run, dim=tally.state.size, inputs=inputs, device=engine.device)
-        assert not tally.dose.numpy().any()
-    maps = engine._gather_run(tally, sums, n_batches, 1000 * n_batches)
+        assert not tally.dose.numpy().any() and not tally.extra.numpy().any()
+    got = engine._gather_run(tally, sums, n_batches)
     books = dict.fromkeys(("emitted", "deposited", "unscored", "escaped", "neutral"), 0.0)
     want = host.finalize(books, 1000 * n_batches, None)
-    for name in ("dose", "dose_sigma", "let_d", "let_d_sigma"):
-        np.testing.assert_array_equal(maps[name], getattr(want, name))
-    for name in ("alpha", "sqrt_beta"):
-        np.testing.assert_allclose(maps[name], getattr(want, name), rtol=1e-14)
+    np.testing.assert_array_equal(got["dose"], want.dose)
+    np.testing.assert_array_equal(got["dose_sigma"], want.dose_sigma)
+    for name in ("let_d", "alpha", "sqrt_beta", "n"):
+        np.testing.assert_array_equal(got["maps"][name], want.maps[name])
+        np.testing.assert_array_equal(got["sigmas"][name], want.sigmas[name])
 
 
 def test_too_many_histories_for_the_fixed_point_tallies_are_refused(tables: IonTables) -> None:
@@ -412,14 +444,84 @@ def test_engines_agree_on_the_order_of_their_arguments() -> None:
     assert ref == list(inspect.signature(IonWarpEngine.run).parameters)
 
 
-def test_without_a_biological_model_there_is_no_alpha(tables: IonTables) -> None:
-    plain = build_ion_tables(AnalyticIonData(), 160.0, materials=[WATER])
+def test_provenance_tells_what_was_scored(tables: IonTables) -> None:
+    class Nameless:
+        def channels(self):
+            return (Channel("x_sum", lambda p: 1.0),)
+
+        def quantities(self):
+            return (Quantity("x", "x_sum"),)
+
     for engine in (IonWarpEngine, IonReferenceEngine):
-        r = engine(GRID, plain).run(SPOTS.field(), 100, 2, SEED)
-        assert r.alpha is None and r.sqrt_beta is None
-        assert r.provenance.biology is None
         r = engine(GRID, tables).run(SPOTS.field(), 100, 2, SEED)
-        assert r.provenance.biology == "WedenbergModel(alpha_x=0.1, beta_x=0.05)"
-    with pytest.raises(ValueError, match="biological model"):
-        IonWarpEngine(GRID, plain, biology=True)
-    assert IonWarpEngine(GRID, plain).run_dij(SPOTS, 100, 2, SEED).alpha_dose is None
+        assert list(r.maps) == ["let_d"]  # no model, no alpha
+        r = engine(GRID, tables, scorers=(LinearQuadratic(WEDENBERG), Nameless()))
+        p = r.run(SPOTS.field(), 100, 2, SEED).provenance
+        assert "WedenbergModel(alpha_x=0.1, beta_x=0.05)" in p.scorers[0]
+        assert p.scorers[1].endswith("Nameless")
+        assert p.recoil == "alpha"
+        assert len(p.scorer_digest) == 16
+
+
+def test_fluence_of_a_beam_is_one_per_particle() -> None:
+    """Path length per volume over a plane is the mean of 1/cos: an absolute check of paths.
+
+    Protons without reactions, well before the end of their range.
+    """
+    tab = build_ion_tables(AnalyticIonData(nuclear_interactions=False), 160.0, materials=[WATER])
+    one = ElementTable({z: ([0.01, 200.0], [1.0, 1.0]) for z in (1, 2)})
+    engine = IonWarpEngine(GRID, tab, scorers=(TabulatedScorer("fluence", one, "path",
+                                                               average=False),))  # fmt: skip
+    r = engine.run(single(150.0), 200_000, 10, SEED)
+    per_plane = r.maps["fluence"].sum(axis=(0, 1)) * 0.4 * 0.4
+    assert per_plane[0] == pytest.approx(1.0, abs=2e-3)
+    np.testing.assert_allclose(per_plane[:40], 1.0, atol=5e-3)
+    sigma = np.sqrt((r.sigmas["fluence"] ** 2).sum(axis=(0, 1))) * 0.16
+    assert np.all(sigma < 0.01)
+
+
+def test_track_average_is_below_the_dose_average(tables: IonTables) -> None:
+    """Equal where all protons have one energy; apart, by the variance of LET, where they mix."""
+    data = AnalyticIonData(nuclear_interactions=False)
+    tab = build_ion_tables(data, 160.0, materials=[WATER])
+    r = IonWarpEngine(GRID, tab, scorers=(LETd(), LETt())).run(single(100.0), 200_000, 10, SEED)
+    d, t = r.maps["let_d"][7, 7], r.maps["let_t"][7, 7]
+    assert t[2] == pytest.approx(d[2], rel=2e-3)
+    assert t[2] == pytest.approx(tab.let(PROTON, 100.0 - 0.5 * 7.3), rel=5e-3)
+    assert np.all(t[30:39] < d[30:39])
+    assert t[38] < 0.9 * d[38]
+
+
+def test_tissues_are_scored_with_their_own_model(tables: IonTables) -> None:
+    """Each half of the grid as in a run with its model everywhere."""
+    models = (WEDENBERG, WedenbergModel(0.3, 0.02))
+    tissue = np.zeros(GRID.shape, dtype=np.int64)
+    tissue[:, 8:] = 1
+    mixed = IonWarpEngine(GRID, tables, scorers=(LinearQuadratic(models),), tissue=tissue)
+    got = mixed.run(SPOTS.field(), 50_000, 10, SEED)
+    for k, half in enumerate((np.s_[:, :8], np.s_[:, 8:])):
+        alone = IonWarpEngine(GRID, tables, scorers=(LinearQuadratic(models[k]),))
+        want = alone.run(SPOTS.field(), 50_000, 10, SEED)
+        np.testing.assert_array_equal(got.dose, want.dose)
+        hot = want.dose[half] > 1e-3 * want.dose.max()
+        for name in ("alpha", "sqrt_beta"):
+            a, b = got.maps[name][half][hot], want.maps[name][half][hot]
+            np.testing.assert_allclose(a, b, rtol=1e-5)
+
+
+def test_the_recoil_ion_changes_scores_but_not_the_dose(tables: IonTables) -> None:
+    """Heavier stand-ins for recoils raise the all-particle LETd, and leave protons' alone."""
+    heavy = build_ion_tables(
+        AnalyticIonData(), 160.0, materials=[WATER, CORTICAL_BONE], recoil=CARBON12
+    )
+    scorers = (LETd(), LETd("all", "let_all"))
+    a, b = (
+        IonWarpEngine(GRID, t, scorers=scorers).run(SPOTS.field(), 100_000, 10, SEED)
+        for t in (tables, heavy)
+    )
+    np.testing.assert_array_equal(a.dose, b.dose)
+    np.testing.assert_array_equal(a.maps["let_d"], b.maps["let_d"])
+    plateau = np.s_[4:11, 5:10, 5:20]
+    means = [np.average(r.maps["let_all"][plateau], weights=r.dose[plateau]) for r in (a, b)]
+    assert means[1] > 1.2 * means[0]
+    assert (a.provenance.recoil, b.provenance.recoil) == (ALPHA.name, CARBON12.name)

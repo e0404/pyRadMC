@@ -4,10 +4,8 @@ One row per ``(species, material)``, nodes on a logarithmic grid of the equivale
 energy, and the quantities of :data:`COLUMNS` contiguous at each node, so that a step's
 dozen lookups share one grid search and one stretch of memory.
 
-The ``*_end`` columns are averages over the rest of a stopping track,
-:math:`\bar q(\epsilon) = \epsilon^{-1} \int_0^\epsilon q\,d\epsilon'`: the energy-weighted
-mean of a quantity for a particle deposited where it stands. A track end or a short-range
-fragment then carries its right LET without being stepped.
+What is scored beside dose is not here: :mod:`pyradmc.scoring.ions` tabulates it on the same
+grid, from the ``track_*`` arrays, which reach further down in energy.
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -29,10 +27,9 @@ __all__ = [
     "COLUMNS",
     "DEFAULT_SPECIES",
     "NEUTRON_CUT_MEV",
-    "BiologicalModel",
     "IonTables",
-    "WedenbergModel",
     "build_ion_tables",
+    "running_mean",
 ]
 
 COLUMNS: tuple[str, ...] = (
@@ -48,12 +45,6 @@ COLUMNS: tuple[str, ...] = (
     "hard_lo",  # theta_c^2 + chi_a^2
     "hard_hi",  # theta_m^2 + chi_a^2
     "chi_a2",  # screening angle squared
-    "let",  # stopping power of unit-density water, keV/um
-    "alpha",  # 1/Gy
-    "sqrt_beta",  # 1/Gy
-    "let_end",
-    "alpha_end",
-    "sqrt_beta_end",
 )
 """Quantity stored at each index of the last axis of :attr:`IonTables.values`."""
 
@@ -74,39 +65,6 @@ _PROJECTILES = (PROTON, NEUTRON)
 """Whose reactions the emission tables hold, in the order of their row blocks."""
 
 
-class BiologicalModel(Protocol):
-    """Linear-quadratic parameters of a monoenergetic ion track segment."""
-
-    def alpha(self, let: float, eps: float, ion: IonSpecies) -> float:
-        """Return ``alpha`` in 1/Gy at LET ``let`` (keV/um in water)."""
-
-    def sqrt_beta(self, let: float, eps: float, ion: IonSpecies) -> float:
-        """Return ``sqrt(beta)`` in 1/Gy."""
-
-
-@dataclass(frozen=True)
-class WedenbergModel:
-    r"""Wedenberg's LET parameterization for protons.
-
-    :math:`\alpha = \alpha_x (1 + 0.434\,L / (\alpha/\beta)_x)`, :math:`\beta = \beta_x`;
-    Wedenberg, Lind & Hardemark, Acta Oncol. 52 (2013) 580,
-    doi:10.3109/0284186X.2012.705892. Being linear in LET it gives the same dose average
-    whether applied per track segment or to LETd. Stated approximation: it was fitted to
-    protons, and is applied to every ion here.
-    """
-
-    alpha_x: float
-    beta_x: float
-
-    def alpha(self, let: float, eps: float, ion: IonSpecies) -> float:
-        """See the class docstring."""
-        return self.alpha_x + 0.434 * self.beta_x * let
-
-    def sqrt_beta(self, let: float, eps: float, ion: IonSpecies) -> float:
-        """See the class docstring."""
-        return math.sqrt(self.beta_x)
-
-
 @dataclass(frozen=True, eq=False)
 class IonTables:
     """Host copy of the flattened ion data (float64); the Warp engine uploads float32.
@@ -116,6 +74,8 @@ class IonTables:
     inverse CDF of ``x = T_out / T_in`` on equal probability steps, and ``emit_slope`` the
     slope ``a`` of ``exp(a cos theta)`` at the same quantile. ``emit_species`` indexes
     ``species``; one past its end is a neutron, always the last channel.
+
+    ``mass_ratio`` has one more entry than ``species``, the recoil's.
 
     ``neutron_sigma[material, node]`` holds a neutron's cross-sections on hydrogen, elastic on
     nuclei and inelastic, cm^2/g, on a logarithmic grid of its energy. Row ``material`` of
@@ -143,9 +103,15 @@ class IonTables:
     neutron_sigma: npt.NDArray[np.float64]
     materials: tuple[int, ...]
     """Material indices whose rows are filled; the other rows are zero."""
+    recoil: IonSpecies
+    """What recoils and fragments that are not transported are scored as, stopping in place."""
+    track_eps: npt.NDArray[np.float64]
+    """The node energies, continued below the first node to 1 keV."""
+    track_let: npt.NDArray[np.float64]
+    """``(species, node)`` LET in unit-density water, keV/um; the recoil comes last."""
+    track_stop: npt.NDArray[np.float64]
+    """``(species, material, node)`` stopping power, MeV cm^2/g; the recoil comes last."""
     provenance: str
-    biology: str | None
-    """The biological model behind alpha and sqrt(beta); ``None`` without one."""
 
     @property
     def n_nodes(self) -> int:
@@ -183,6 +149,11 @@ class IonTables:
                 "add them to build_ion_tables(materials=...)"
             )
 
+    def let(self, ion: IonSpecies, eps: float) -> float:
+        """Return the LET in unit-density water, keV/um."""
+        return float(np.interp(math.log(eps), np.log(self.track_eps),
+                               self.track_let[self.index(ion)]))  # fmt: skip
+
     def column(self, ion: IonSpecies, material: int, eps: float, name: str) -> float:
         """Interpolate one quantity, as the kernels do: linear in ``ln eps``."""
         if eps > self.e_max * (1.0 + 1.0e-5):
@@ -194,14 +165,15 @@ class IonTables:
         return float(np.interp(math.log(eps), nodes, self.values[row, :, COLUMNS.index(name)]))
 
 
-def describe(model: object) -> str:
-    """Return a model's ``repr`` for the provenance, or its type's name if it has none."""
-    plain = type(model).__repr__ is object.__repr__
-    return type(model).__qualname__ if plain else repr(model)
+def running_mean(
+    eps: npt.NDArray[np.float64], q: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    r"""Mean of ``q`` over the rest of a stopping track, weighted with the energy.
 
-
-def _running_mean(eps: npt.NDArray[np.float64], q: npt.NDArray[np.float64]) -> npt.NDArray:  # type: ignore[type-arg]
-    """``(1/eps) int_0^eps q``, holding ``q`` below the first node."""
+    :math:`\bar q(\epsilon) = \epsilon^{-1} \int_0^\epsilon q\,d\epsilon'`, holding ``q`` below
+    the first node. A track end or a short-range fragment then carries its right LET
+    without being stepped.
+    """
     steps = 0.5 * (q[1:] + q[:-1]) * np.diff(eps)
     return np.asarray(np.concatenate(([q[0] * eps[0]], q[0] * eps[0] + np.cumsum(steps))) / eps)
 
@@ -217,13 +189,13 @@ def build_ion_tables(
     e_max: float,
     species: Sequence[IonSpecies] = DEFAULT_SPECIES,
     materials: Sequence[int] | None = None,
-    biology: BiologicalModel | None = None,
+    recoil: IonSpecies = ALPHA,
 ) -> IonTables:
     """Flatten ``source`` for ``species``, up to ``e_max`` MeV equivalent proton energy.
 
     ``materials`` limits the rows that are filled (a run's present media); the others
-    stay zero, and the engines refuse a grid that contains them. Without a ``biology``
-    alpha and sqrt(beta) are not scored.
+    stay zero, and the engines refuse a grid that contains them. ``recoil`` is the ion that
+    recoils and fragments that are not transported are scored as; it does not change the dose.
     """
     if e_max > source.energy_max:
         raise ValueError(f"{e_max} MeV is above the source's {source.energy_max} MeV")
@@ -239,25 +211,21 @@ def build_ion_tables(
     values = np.zeros((len(ions) * n_mat, n_all - skip, len(COLUMNS)))
     c = {name: k for k, name in enumerate(COLUMNS)}
 
+    track_let = np.zeros((len(ions) + 1, n_all))
+    track_stop = np.zeros((len(ions) + 1, n_mat, n_all))
+    for s, ion in enumerate((*ions, recoil)):
+        track_let[s] = [0.1 * source.stopping_power(float(e), WATER, ion) for e in eps]
+        for m in present:
+            track_stop[s, m] = [source.stopping_power(float(e), m, ion) for e in eps]
     for s, ion in enumerate(ions):
-        let = np.array([0.1 * source.stopping_power(float(e), WATER, ion) for e in eps])
-        tracks = {"let": let, "alpha": np.zeros(n_all), "sqrt_beta": np.zeros(n_all)}
-        if biology is not None:
-            for name, f in (("alpha", biology.alpha), ("sqrt_beta", biology.sqrt_beta)):
-                tracks[name] = np.array(
-                    [f(float(q), float(e), ion) for q, e in zip(let, eps, strict=True)]
-                )
         for m in present:
             block = values[s * n_mat + m]
-            stop = np.array([source.stopping_power(float(e), m, ion) for e in eps])
+            stop = track_stop[s, m]
             inverse = ion.mass_ratio / stop
             csda = np.concatenate(([0.0], np.cumsum(0.5 * (inverse[1:] + inverse[:-1])
                                                     * np.diff(eps))))  # fmt: skip
             csda += 2.0 * eps[0] * inverse[0]  # S ~ sqrt(eps) below the grid
             block[:, c["stop"]], block[:, c["range"]] = stop[skip:], csda[skip:]
-            for name, q in tracks.items():
-                block[:, c[name]] = q[skip:]
-                block[:, c[name + "_end"]] = _running_mean(eps, q)[skip:]
             for k, e in enumerate(eps[skip:]):
                 e = float(e)
                 split = source.coulomb_scattering(e, m, ion, float(csda[skip + k]))
@@ -280,13 +248,16 @@ def build_ion_tables(
         log_eps_min=math.log(_EPS_MIN),
         inv_dlog=float(_NODES_PER_LOG),
         values=values,
-        mass_ratio=np.array([ion.mass_ratio for ion in ions]),
+        mass_ratio=np.array([ion.mass_ratio for ion in (*ions, recoil)]),
         elastic_shape=shape,
         recoil_mass=mass,
         **_neutron_tables(source, present, n_mat, e_max),
         materials=tuple(present),
         provenance=source.provenance,
-        biology=None if biology is None else describe(biology),
+        recoil=recoil,
+        track_eps=eps,
+        track_let=track_let,
+        track_stop=track_stop,
         **emit,
     )
 

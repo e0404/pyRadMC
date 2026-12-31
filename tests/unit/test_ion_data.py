@@ -15,7 +15,6 @@ from pyradmc.data.ions import (
     PROTON,
     AnalyticIonData,
     HistogramModel,
-    WedenbergModel,
     build_ion_tables,
 )
 from pyradmc.data.ions.nuclear import (
@@ -457,17 +456,5 @@ def test_table_columns_and_domain(data: AnalyticIonData) -> None:
 
 def test_let_is_water_stopping_in_kev_per_um(data: AnalyticIonData) -> None:
     tables = build_ion_tables(data, e_max=230.0)
-    let = tables.column(PROTON, CORTICAL_BONE, 100.0, "let")
-    assert let == pytest.approx(0.1 * data.stopping_power(100.0, WATER, PROTON), rel=1e-4)
-    # The stopping track's own dose average is above its starting LET.
-    assert tables.column(PROTON, WATER, 5.0, "let_end") > tables.column(PROTON, WATER, 5.0, "let")
-
-
-def test_wedenberg_columns(data: AnalyticIonData) -> None:
-    model = WedenbergModel(alpha_x=0.1, beta_x=0.05)
-    tables = build_ion_tables(data, e_max=230.0, biology=model)
-    let = tables.column(PROTON, WATER, 60.0, "let")
-    assert tables.column(PROTON, WATER, 60.0, "alpha") == pytest.approx(
-        0.1 * (1.0 + 0.434 * let / 2.0), rel=1e-4
-    )
-    assert tables.column(PROTON, WATER, 60.0, "sqrt_beta") == pytest.approx(math.sqrt(0.05))
+    want = 0.1 * data.stopping_power(100.0, WATER, PROTON)
+    assert tables.let(PROTON, 100.0) == pytest.approx(want, rel=1e-4)

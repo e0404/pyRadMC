@@ -22,6 +22,7 @@ from pyradmc.data.ions import AnalyticIonData, WedenbergModel, build_ion_tables
 from pyradmc.data.materials import WATER
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
+from pyradmc.scoring.ions import LETd, LinearQuadratic
 
 FORWARD = ((3, 150.0), (2, 100.0), (2, 150.0), (2, 230.0), (1, 150.0))  # voxel mm, MeV
 N_FORWARD = 4_000_000
@@ -31,9 +32,12 @@ def main() -> None:
     """Time the cases of the speed table in ``docs/proton-prototype.md``."""
     wp.config.quiet = True
     words = [word for word in sys.argv[1:] if not word.startswith("--no-")]
-    options = {name: f"--no-{name}" not in sys.argv for name in ("neutrons", "let", "biology")}
-    model = WedenbergModel(0.1, 0.05)
-    tables = build_ion_tables(AnalyticIonData(), 240.0, materials=[WATER], biology=model)
+    scorers = {"--no-let": LETd(), "--no-biology": LinearQuadratic(WedenbergModel(0.1, 0.05))}
+    options = {
+        "neutrons": "--no-neutrons" not in sys.argv,
+        "scorers": [scorer for flag, scorer in scorers.items() if flag not in sys.argv],
+    }
+    tables = build_ion_tables(AnalyticIonData(), 240.0, materials=[WATER])
 
     def engine(mm: int) -> IonWarpEngine:
         shape = (200 // mm, 200 // mm, 400 // mm)

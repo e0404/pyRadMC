@@ -12,8 +12,10 @@ are added to the global ones once, at the end of the particle. Kept in global me
 cost a load and a store per random number, and one atomic per deposit on an address every
 thread shares. Integer sums do not depend on the order, so no result changes.
 
-**What is scored** is fixed when the kernel is compiled (:func:`make_ion_kernel`): the
-functions below take it as ``score``, a constant the compiler propagates.
+**What is scored** beside dose is a number of table columns (:mod:`pyradmc.scoring.ions`); the
+kernel does not know what they mean. Their count is fixed when it is compiled
+(:func:`make_ion_kernel`): the functions below take it as ``n``, a constant the
+compiler propagates.
 
 This module is Warp kernel code: exempt from ``mypy --strict`` (AGENTS.md 5).
 """
@@ -24,7 +26,7 @@ import math
 
 import warp as wp
 
-from pyradmc.backends.warp.ion_scoring import IonTally, file_deposit
+from pyradmc.backends.warp.ion_scoring import IonTally, file_dose
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV, GridInfo, _scoring_index
 from pyradmc.backends.warp.physics import warp_physics
 from pyradmc.data.ions.species import PROTON_MASS_MEV
@@ -75,8 +77,7 @@ _TWO_PI = 2.0 * math.pi
 _MAX_STEPS = 200_000
 
 (_STOP, _RANGE, _STRAG2, _STRAG3, _SOFT, _SIG_HARD, _SIG_H, _SIG_EL, _SIG_IN, _HARD_LO,
- _HARD_HI, _CHI_A2, _LET, _ALPHA, _SQRT_BETA, _LET_END, _ALPHA_END, _SQRT_BETA_END,
- ) = range(len(COLUMNS))  # fmt: skip
+ _HARD_HI, _CHI_A2) = range(len(COLUMNS))  # fmt: skip
 
 
 @wp.struct
@@ -110,7 +111,11 @@ class IonData:
     n_neutron_nodes: int
     proton: int
     follow_neutrons: int
-    own_species: int
+    score: wp.array3d(dtype=float)
+    """:meth:`pyradmc.scoring.ions.ScoreTable.scaled`."""
+    medium: wp.array3d(dtype=wp.uint16)
+    """``tissue * n_materials + material`` per voxel; not read with a single tissue."""
+    n_tissues: int
     step_fraction: float
     range_cut: float
 
@@ -183,17 +188,29 @@ def _own_stream(slot: wp.array(dtype=wp.uint32)) -> WarpRNGState:
 @wp.func
 def _file(
     tally: IonTally, books: wp.array(dtype=wp.int64), si: GridInfo, column: int,
-    x: float, y: float, z: float, energy: float, let: float, alpha: float, sqrt_beta: float,
-    is_own: int, score: int,
+    x: float, y: float, z: float, energy: float, tab: IonData, row: int, i: int, w: float,
+    end: int, n: int,
 ):  # fmt: skip
-    """Route one deposit to its scoring voxel, in every quantity ``score`` asks for."""
+    """Route one deposit to its scoring voxel, in dose and in ``n`` channels.
+
+    ``row``, ``i`` and ``w`` locate it in ``tab.score``; ``end`` is 1 for a track that stops here.
+    """
     index = _scoring_index(si, x, y, z)
     if index < 0:
         _book(books, BOOK_UNSCORED, energy)
         return
     _book(books, BOOK_DEPOSITED, energy)
-    file_deposit(tally, column * tally.stride + index, _quanta(energy), _quanta(energy * let),
-                 _quanta(energy * alpha), _quanta(energy * sqrt_beta), is_own, score)  # fmt: skip
+    dose = _quanta(energy)
+    if dose == wp.int64(0):
+        return
+    k = column * tally.stride + index
+    file_dose(tally, k, dose)
+    for c in range(n):
+        low = tab.score[row, i, 2 * c + end]
+        # In this form a constant column interpolates to itself, and a zero to zero.
+        value = low + (tab.score[row, i + 1, 2 * c + end] - low) * w
+        if value != 0.0:
+            wp.atomic_add(tally.extra, k, c, _quanta(energy * value))
 
 
 @wp.func
@@ -202,42 +219,47 @@ def _value(tab: IonData, row: int, i: int, w: float, column: int) -> float:
 
 
 @wp.func
+def _medium(tab: IonData, mat: int, ix: int, iy: int, iz: int) -> int:
+    """First index of a voxel's rows in ``tab.score``."""
+    if tab.n_tissues > 1:
+        return int(tab.medium[ix, iy, iz]) * (tab.n_species + 1)
+    return mat * (tab.n_species + 1)
+
+
+@wp.func
 def _file_end(
     tab: IonData, tally: IonTally, books: wp.array(dtype=wp.int64),
-    si: GridInfo, column: int, sp: int, mat: int, x: float, y: float, z: float, energy: float,
-    is_own: int, score: int,
+    si: GridInfo, column: int, sp: int, medium: int, x: float, y: float, z: float, energy: float,
+    n: int,
 ):  # fmt: skip
     """Mirror of the reference loop's ``_file_end``."""
     i, w = ion_grid_node(
         wp.max(energy / tab.mass_ratio[sp], 1.0e-6), tab.log_eps_min, tab.inv_dlog, tab.n_nodes
     )
-    row = sp * tab.n_materials + mat
-    _file(tally, books, si, column, x, y, z, energy,
-          _value(tab, row, i, w, _LET_END), _value(tab, row, i, w, _ALPHA_END),
-          _value(tab, row, i, w, _SQRT_BETA_END), is_own, score)  # fmt: skip
+    _file(tally, books, si, column, x, y, z, energy, tab, medium + sp, i, w, 1, n)
 
 
 @wp.func
 def _file_recoil(
     tab: IonData, tally: IonTally, books: wp.array(dtype=wp.int64),
-    si: GridInfo, column: int, mat: int, x: float, y: float, z: float, energy: float, score: int,
+    si: GridInfo, column: int, medium: int, x: float, y: float, z: float, energy: float, n: int,
 ):  # fmt: skip
     """Mirror of the reference loop's ``_file_recoil``."""
-    _file_end(tab, tally, books, si, column, tab.n_species - 1, mat, x, y, z, energy, 0, score)
+    _file_end(tab, tally, books, si, column, tab.n_species, medium, x, y, z, energy, n)
 
 
 @wp.func
 def _react(
     tab: IonData, tally: IonTally, books: wp.array(dtype=wp.int64),
     si: GridInfo, out: IonQueue, out_count: wp.array(dtype=int), rng: WarpRNGState,
-    projectile: int, mat: int, column: int, t: float, x: float, y: float, z: float,
-    ux: float, uy: float, uz: float, score: int,
+    projectile: int, mat: int, medium: int, column: int, t: float, x: float, y: float, z: float,
+    ux: float, uy: float, uz: float, n: int,
 ):  # fmt: skip
     """Mirror of the reference loop's ``_react``."""
     j, v = ion_grid_node(t, tab.emit_log_min, tab.emit_inv_dlog, tab.n_emit_nodes)
     target = projectile * tab.n_materials + mat
     local = t * (tab.emit_local[target, j] * (1.0 - v) + tab.emit_local[target, j + 1] * v)
-    _file_recoil(tab, tally, books, si, column, mat, x, y, z, local, score)
+    _file_recoil(tab, tally, books, si, column, medium, x, y, z, local, n)
     spent = float(local)
     for channel in range(tab.n_channels):
         kind = tab.emit_species[channel]
@@ -265,7 +287,7 @@ def _flights(
     gi: GridInfo, si: GridInfo, density: wp.array3d(dtype=float),
     material: wp.array3d(dtype=wp.uint8), out: IonQueue, out_count: wp.array(dtype=int),
     rng: WarpRNGState, column: int, t0: float, x0: float, y0: float, z0: float,
-    ux0: float, uy0: float, uz0: float, score: int,
+    ux0: float, uy0: float, uz0: float, n: int,
 ):  # fmt: skip
     """Mirror of the reference loop's ``_flights``; the neutron is inside the grid."""
     t = float(t0)
@@ -280,11 +302,8 @@ def _flights(
             ix = point_axis_index(x, gi.x_lo, gi.sx, gi.nx)
             iy = point_axis_index(y, gi.y_lo, gi.sy, gi.ny)
             iz = point_axis_index(z, gi.z_lo, gi.sz, gi.nz)
-            is_own = 0
-            if tab.own_species == tab.proton:
-                is_own = 1
-            _file_end(tab, tally, books, si, column, tab.proton, int(material[ix, iy, iz]),
-                      x, y, z, t, is_own, score)  # fmt: skip
+            medium = _medium(tab, int(material[ix, iy, iz]), ix, iy, iz)
+            _file_end(tab, tally, books, si, column, tab.proton, medium, x, y, z, t, n)
             return
         i, w = ion_grid_node(t, tab.neutron_log_min, tab.neutron_inv_dlog, tab.n_neutron_nodes)
         top = tab.neutron_majorant[i] * (1.0 - w) + tab.neutron_majorant[i + 1] * w
@@ -309,6 +328,7 @@ def _flights(
         pick = uniform(rng) * top
         if pick >= sig_h + sig_el + sig_in:
             continue
+        medium = _medium(tab, mat, ix, iy, iz)
         phi = _TWO_PI * uniform(rng)
         turn = 0.0
         if pick < sig_h:
@@ -323,12 +343,12 @@ def _flights(
                 t, tab.elastic_shape[mat, 0], tab.elastic_shape[mat, 1], tab.elastic_shape[mat, 2],
                 tab.recoil_mass[mat], PROTON_MASS_MEV, rng,
             )  # fmt: skip
-            _file_recoil(tab, tally, books, si, column, mat, x, y, z, recoil, score)
+            _file_recoil(tab, tally, books, si, column, medium, x, y, z, recoil, n)
             t = t1
             turn = b1
         else:
-            _react(tab, tally, books, si, out, out_count, rng, 1, mat, column, t, x, y, z,
-                   ux, uy, uz, score)  # fmt: skip
+            _react(tab, tally, books, si, out, out_count, rng, 1, mat, medium, column, t, x, y, z,
+                   ux, uy, uz, n)  # fmt: skip
             return
         vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, turn, phi)
         ux = vx
@@ -342,7 +362,7 @@ def _follow(
     tab: IonData, tally: IonTally, books: wp.array(dtype=wp.int64), gi: GridInfo, si: GridInfo,
     density: wp.array3d(dtype=float), material: wp.array3d(dtype=wp.uint8), out: IonQueue,
     out_count: wp.array(dtype=int), rng: WarpRNGState, sp: int, column: int, t0: float,
-    x0: float, y0: float, z0: float, ux0: float, uy0: float, uz0: float, score: int,
+    x0: float, y0: float, z0: float, ux0: float, uy0: float, uz0: float, n: int,
 ):  # fmt: skip
     """Transport one particle to its end; the reference loop's ``_steps``."""
     t = float(t0)
@@ -352,9 +372,6 @@ def _follow(
     ux = float(ux0)
     uy = float(uy0)
     uz = float(uz0)
-    is_own = 0
-    if sp == tab.own_species:
-        is_own = 1
 
     if not point_inside(x, y, z, gi.x_lo, gi.y_lo, gi.z_lo, gi.x_hi, gi.y_hi, gi.z_hi):
         d = slab_entry_distance(
@@ -369,7 +386,7 @@ def _follow(
 
     if sp == tab.n_species:
         _flights(tab, tally, books, gi, si, density, material, out, out_count, rng, column,
-                 t, x, y, z, ux, uy, uz, score)  # fmt: skip
+                 t, x, y, z, ux, uy, uz, n)  # fmt: skip
         return
     ratio = tab.mass_ratio[sp]
     flight = float(-wp.log(1.0 - uniform(rng)))
@@ -383,14 +400,13 @@ def _follow(
         rho = density[ix, iy, iz]
         mat = int(material[ix, iy, iz])
         row = sp * tab.n_materials + mat
+        medium = _medium(tab, mat, ix, iy, iz)
         i0, w0 = ion_grid_node(t / ratio, tab.log_eps_min, tab.inv_dlog, tab.n_nodes)
         if (
             _value(tab, row, i0, w0, _RANGE) < tab.range_cut * wp.min(1.0, rho)
             or t <= tab.eps_floor * ratio
         ):
-            _file(tally, books, si, column, x, y, z, t,
-                  _value(tab, row, i0, w0, _LET_END), _value(tab, row, i0, w0, _ALPHA_END),
-                  _value(tab, row, i0, w0, _SQRT_BETA_END), is_own, score)  # fmt: skip
+            _file(tally, books, si, column, x, y, z, t, tab, medium + sp, i0, w0, 1, n)
             return
         stop = _value(tab, row, i0, w0, _STOP)
         to_face = distance_to_voxel_boundary(
@@ -452,9 +468,7 @@ def _follow(
             mid * path, _value(tab, row, i, w, _STRAG2) * path,
             _value(tab, row, i, w, _STRAG3) * path, t, rng,
         )  # fmt: skip
-        _file(tally, books, si, column, hx, hy, hz, loss, _value(tab, row, i, w, _LET),
-              _value(tab, row, i, w, _ALPHA), _value(tab, row, i, w, _SQRT_BETA),
-              is_own, score)  # fmt: skip
+        _file(tally, books, si, column, hx, hy, hz, loss, tab, medium + sp, i, w, 0, n)
         t -= loss
         if t <= 0.0:
             return
@@ -482,12 +496,12 @@ def _follow(
                 t, tab.elastic_shape[mat, 0], tab.elastic_shape[mat, 1], tab.elastic_shape[mat, 2],
                 tab.recoil_mass[mat], PROTON_MASS_MEV, rng,
             )  # fmt: skip
-            _file_recoil(tab, tally, books, si, column, mat, x, y, z, recoil, score)
+            _file_recoil(tab, tally, books, si, column, medium, x, y, z, recoil, n)
             t = t1
             turn = b1
         else:
-            _react(tab, tally, books, si, out, out_count, rng, 0, mat, column, t, x, y, z,
-                   ux, uy, uz, score)  # fmt: skip
+            _react(tab, tally, books, si, out, out_count, rng, 0, mat, medium, column, t, x, y, z,
+                   ux, uy, uz, n)  # fmt: skip
             return
         vx, vy, vz = rotate_direction_one_minus_cos(ux, uy, uz, turn, phi)
         ux = vx
@@ -499,15 +513,14 @@ def _follow(
 _KERNELS: dict[int, wp.Kernel] = {}
 
 
-def make_ion_kernel(score: int) -> wp.Kernel:
-    """Return the transport kernel that scores ``score``, compiled on first use.
+def make_ion_kernel(n_channels: int) -> wp.Kernel:
+    """Return the transport kernel that scores ``n_channels`` beside dose, compiled on first use.
 
-    ``score`` adds up the ``SCORE_*`` flags of :mod:`pyradmc.backends.warp.ion_scoring`.
-    A quantity left out costs nothing: its lookups and its atomics are not compiled. No
-    flag changes a random number, so the dose is the same, to the bit, under all of them.
+    The channels' meaning is data, so any scorers with the same number of them share a kernel.
+    None changes a random number: the dose is the same, to the bit, with all of them.
     """
-    if score in _KERNELS:
-        return _KERNELS[score]
+    if n_channels in _KERNELS:
+        return _KERNELS[n_channels]
 
     def ion_kernel(  # Warp kernel body: compiled from its AST, never run as Python
         q: IonQueue,
@@ -527,14 +540,15 @@ def make_ion_kernel(score: int) -> wp.Kernel:
         own_books = wp.zeros(shape=(N_BOOKS,), dtype=wp.int64)
         _follow(tab, tally, own_books, gi, si, density, material, out, out_count,
                 _own_stream(state), q.species[p], q.column[p], q.energy[p],
-                q.x[p], q.y[p], q.z[p], q.ux[p], q.uy[p], q.uz[p], wp.static(score))  # fmt: skip
+                q.x[p], q.y[p], q.z[p], q.ux[p], q.uy[p], q.uz[p],
+                wp.static(n_channels))  # fmt: skip
         for slot in range(N_BOOKS):
             if own_books[slot] != wp.int64(0):
                 wp.atomic_add(books, slot, own_books[slot])
 
     options = {"enable_backward": False, "fast_math": True}
-    _KERNELS[score] = wp.kernel(module="unique", module_options=options)(ion_kernel)
-    return _KERNELS[score]
+    _KERNELS[n_channels] = wp.kernel(module="unique", module_options=options)(ion_kernel)
+    return _KERNELS[n_channels]
 
 
 @wp.kernel

@@ -3,17 +3,17 @@
 Research code: in scope, not certified, not public API (AGENTS.md sections 1 and 8).
 """
 
+from pyradmc.data.ions.biology import (
+    BiologicalModel,
+    ElementTable,
+    TabulatedModel,
+    WedenbergModel,
+)
 from pyradmc.data.ions.geant4 import Geant4IonData
 from pyradmc.data.ions.nuclear import ExponentialCascade, HistogramModel, InelasticModel
 from pyradmc.data.ions.source import AnalyticIonData, IonDataSource
 from pyradmc.data.ions.species import ALPHA, CARBON12, DEUTERON, NEUTRON, PROTON, IonSpecies
-from pyradmc.data.ions.tables import (
-    COLUMNS,
-    BiologicalModel,
-    IonTables,
-    WedenbergModel,
-    build_ion_tables,
-)
+from pyradmc.data.ions.tables import COLUMNS, IonTables, build_ion_tables
 
 __all__ = [
     "ALPHA",
@@ -24,6 +24,7 @@ __all__ = [
     "PROTON",
     "AnalyticIonData",
     "BiologicalModel",
+    "ElementTable",
     "ExponentialCascade",
     "Geant4IonData",
     "HistogramModel",
@@ -31,6 +32,7 @@ __all__ = [
     "IonDataSource",
     "IonSpecies",
     "IonTables",
+    "TabulatedModel",
     "WedenbergModel",
     "build_ion_tables",
 ]

@@ -7,8 +7,8 @@ that decision was based on. Nothing here is validated for any clinical use.
 ## Where it stands
 
 A dedicated Warp engine transports protons (and, electromagnetically only, heavier ions)
-through voxel grids, forward and beamlet by beamlet, and scores dose, dose-averaged LET
-and linear-quadratic parameters in one pass.
+through voxel grids, forward and beamlet by beamlet, and scores dose and any list of
+[scorers](#scorers) in one pass: LET, linear-quadratic parameters, a table of your own.
 
 - **Range** is within 0.3 mm of TOPAS (Geant4 11.4.2) from 100 to 200 MeV, in water and
   behind bone and lung slabs. Nothing was fitted to a depth dose.
@@ -36,6 +36,7 @@ the existing Dij assembler.
 | Reference loop and engine | `transport/ion.py`, `backends/ref/ion_engine.py` | voxel stepping |
 | Warp kernel and engine | `backends/warp/ion_kernels.py`, `ion_engine.py` | scoring index |
 | Tallies, folding, truncation | `backends/warp/ion_scoring.py` | the package's hard truncation rule |
+| Scorers | `scoring/ions.py`; biological models in `data/ions/biology.py` | the ion tables' energy grid |
 | Results | `backends/ion_results.py` | `DijResult`, `DijAssembler` |
 
 The photon and electron kernels are untouched. The only edit to an existing module
@@ -46,12 +47,13 @@ proton source.
 from pyradmc.backends.warp.ion_engine import IonWarpEngine
 from pyradmc.data.ions import AnalyticIonData, WedenbergModel, build_ion_tables
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
+from pyradmc.scoring.ions import LETd, LinearQuadratic
 
-tables = build_ion_tables(AnalyticIonData(), 200.0, biology=WedenbergModel(0.1, 0.05))
+tables = build_ion_tables(AnalyticIonData(), 200.0)
 spots = IonSpotBeamletSource(energies, centers, sigma_u=0.4, sigma_v=0.4,
                              divergence_u=0.003, divergence_v=0.003, energy_spread=1.0)
-engine = IonWarpEngine(grid, tables)
-forward = engine.run(spots.field(weights), 1_000_000, 10, seed=1)  # dose, let_d, alpha, ...
+engine = IonWarpEngine(grid, tables, scorers=[LETd(), LinearQuadratic(WedenbergModel(0.1, 0.05))])
+forward = engine.run(spots.field(weights), 1_000_000, 10, seed=1)  # dose, maps["let_d"], ...
 dij = engine.run_dij(spots, 20_000, 10, seed=1)                    # sparse matrices
 plan = dij.plan(weights)                                        # dose, let_d, alpha, ...
 ```
@@ -60,6 +62,70 @@ plan = dij.plan(weights)                                        # dose, let_d, a
 synthetic phantom:
 
 ![Three single spots, an optimized two-field plan, its dose-averaged LET and its dose-volume histograms](assets/proton_dij_demo.png)
+
+## Scorers
+
+**Status: a draft interface.** Dose and its error are always scored. Everything else is a list of
+scorers given to the engine, and none of them changes the dose by a bit.
+
+| Scorer | Gives |
+|---|---|
+| `LETd(particles="source")` | dose-averaged LET; the default, over protons of every generation |
+| `LETt(particles="source")` | track-averaged LET |
+| `LinearQuadratic(model)` | `alpha`, `sqrt_beta`; `prefix` allows several models in one run |
+| `TabulatedScorer(name, table, weight, particles, average)` | any quantity tabulated by element and energy per nucleon |
+| a class of your own | whatever its channels and quantities say |
+
+A scorer is two short lists. A **channel** is a sum over track segments of a weight times a
+value, `q(ion, energy, LET, tissue)`; the weight is the deposited energy or the path length, and a
+filter says which particles count. A **quantity** is a channel over the dose, over another
+channel, or per gram. The engine tabulates the values once, and the kernel adds up numbered
+columns, so a new quantity needs no kernel code. Channels are linear in the spot weights, so an
+influence matrix stores them (`dij.sums`, `dij.matrix(name)`) and `dij.plan(weights)` forms the
+quantities.
+
+```python
+from pyradmc.data.ions import ElementTable, TabulatedModel
+from pyradmc.scoring.ions import LETd, LinearQuadratic, TabulatedScorer
+
+# {Z: (MeV per nucleon, values)}; isotopes share their element's row
+z_star = ElementTable({1: (energies, z_h), 2: (energies, z_he)})
+engine = IonWarpEngine(grid, tables, tissue=tissue_index, scorers=[
+    LETd(),
+    LETd("all", name="let_all"),
+    LinearQuadratic((tumour_model, TabulatedModel(alpha_table, beta_table))),  # one per tissue
+    TabulatedScorer("z_star", z_star),                                     # dose average
+    TabulatedScorer("clusters", clusters, weight="path", average=False),   # per gram and proton
+])
+```
+
+`examples/proton_scorers_demo.py` scores three definitions of LET and a quantity written in the
+script, the quality factor of ICRP 60:
+
+![Depth dose, three definitions of LET, and the mean quality factor of a 150 MeV beam](assets/proton_scorers_demo.png)
+
+What fits:
+
+- **LEM and MKM:** alpha and beta tables as `TabulatedModel`, or the saturation-corrected
+  dose-mean specific energy as a `TabulatedScorer`, from which alpha follows after the run.
+- **Models on lineal-energy spectra (MCF-MKM):** if their value for one ion at one energy is
+  averaged over its spectrum beforehand. How such a model averages beta over a mixed field
+  has to be checked against its publication; `LinearQuadratic` averages sqrt(beta) over dose.
+- **Nanodosimetry:** cluster yields per path length, as a sum or a track average.
+
+Limits:
+
+- **Recoils and fragments that are not transported** are scored as stopping alphas.
+  `build_ion_tables(..., recoil=ion)` takes another ion, but one for all of them. Proton LET does not
+  see them; z\* and cluster yields do, and with an alpha they are a rough estimate.
+- **Path weighting** divides by the stopping power in the table and weights with the energy: right
+  on average, with the straggling of each loss as extra noise. The fluence of a beam is
+  reproduced to 0.5 % per plane (test-pinned).
+- **Per-voxel spectra** (LET, lineal energy) do not fit: they need a scorer by region.
+- **No error for the sums of a matrix.** Forward runs give one for every quantity.
+- **Primaries cannot be told from secondaries** of the same kind.
+
+The provenance holds each scorer's `repr` and a hash of the numbers it gave.
 
 ## Physics
 
@@ -134,7 +200,8 @@ usefulness: the ENDF route, because it is independent of Geant4.
 - The emission constants hold for incident protons and neutrons only, and are rough below
   50 MeV. Beyond calcium the yields are held.
 - Outside the grid is vacuum. There is no air gap, range shifter or magnetic field.
-- One tissue type per run for alpha and beta.
+- Recoils and fragments that are not transported are scored as stopping alphas; see
+  [Scorers](#scorers).
 - LET is that of unit-density water. For protons, LETd covers primary and secondary protons.
 
 ## Comparison with TOPAS
@@ -310,8 +377,8 @@ after the changes of 2026-12-30, as interleaved processes:
 What changed, by effect:
 
 - **Folding visits touched voxels only.** A deposit marks its block of 32 voxels; folding, truncation
-  and clearing skip the rest. The LET and biology numerators add up as integers over the batches
-  and are no longer folded at all. Dense passes were most of a small matrix's time.
+  and clearing skip the rest. In a matrix the scorers' sums add up as integers over the batches
+  and are not folded at all. Dense passes were most of a small matrix's time.
 - **Forward batches are folded on the device,** and only touched blocks are copied to the host.
 - **The transport kernel is 3x faster** (2 M protons: 255 to 85 ms). The random state and the energy
   books of a particle are local to its thread instead of in global memory; before, every deposit of every
@@ -323,28 +390,35 @@ pattern and the energy books are identical to the bit, and the other maps to abo
 normal build (`fast_math`) the compiler orders float32 operations differently in the new kernel, so a
 few histories take another path: a difference within the noise.
 
-The price is device memory in forward runs: 96 bytes per voxel instead of 40, or 24 with dose alone.
-A beamlet of a matrix takes 56 instead of 88 bytes per voxel, so its groups are larger.
+The price is device memory in forward runs: 24 bytes per voxel for dose, 80 with LETd, 144 with alpha
+and beta too, against 40 before. A beamlet of a matrix takes 56 bytes per voxel with all of them,
+instead of 88, so its groups are larger.
 
 Older numbers for the first version on an RTX A6000, not repeated since: 4.0 M protons per second
 forward at 150 MeV on 2 mm, and 11.4 s for 1156 spots x 20,000.
 
 ### What each quantity costs
 
-`IonWarpEngine(..., let=False, biology=False)` leaves quantities out at compile time. The dose is
-the same to the bit under every choice. Time relative to dose alone, wall clock, with the transport
-kernel's share in brackets (medians of seven interleaved rounds):
+Wall time relative to dose alone, which does not change by a bit. RTX 4070 laptop, 2 mm voxels,
+2026-12-31, medians of interleaved rounds; they vary by about 5 % from process to process.
 
-| Scored | Forward, 4 M | Dij, 100 x 2,000 | Dij, 100 x 20,000 |
-|---|---|---|---|
-| Dose and its error | 1 (1): 0.16 s | 1 (1): 0.12 s | 1 (1): 0.23 s |
-| + LETd | 1.23 (1.07) | 1.22 (1.44) | 1.27 (1.17) |
-| + alpha and sqrt(beta) | 1.25 (1.14) | 1.22 (1.45) | 1.28 (1.25) |
-| All | 1.59 (1.33) | 1.51 (2.03) | 1.65 (1.50) |
-| All, without neutrons | 1.31 (1.23) | 1.42 (1.79) | 1.52 (1.37) |
+| Scored | Channels | Forward, 4 M | Dij, 100 x 2,000 | Dij, 100 x 20,000 |
+|---|---|---|---|---|
+| Dose and its error | 0 | 1: 0.16 s | 1: 0.08 s | 1: 0.19 s |
+| + LETd | 2 | 1.3 | 1.6 | 1.4 |
+| + alpha and sqrt(beta), Wedenberg | 2 | 1.4 | 1.6 | 1.4 |
+| + LETd, alpha and sqrt(beta) | 4 | 1.7 | 2.4 | 2.0 |
+| + one tabulated average | 1 | 1.2 | 1.4 | 1.1 |
+| + eight tabulated averages | 8 | 3.9 | 4.3 | 4.0 |
 
-So a further pair of numerators, such as a second LET definition or another RBE model, costs about a
-quarter of a dose-only run, and 16 bytes per voxel and beamlet of device memory next to 24 for dose.
+So a channel costs 10 to 40 % of a dose-only run, and 8 bytes per voxel and beamlet of device
+memory next to 24 for dose. A channel that has one value for the source's ion, such as LETd's
+denominator or Wedenberg's sqrt(beta), is filed only where another particle deposits.
+
+Replacing the fixed LET and alpha/beta columns by scorers left the dose, its error, the sparsity
+pattern and the energy books identical to the bit. LETd and alpha moved by about 1e-6 of their
+maximum, sqrt(beta) by up to 5e-5, because the sums are kept in finer units. Matrices take as long as before; a forward
+run with LETd, alpha and beta takes 10 % longer, because alpha and beta now have an error.
 
 For scale: FRED reports about 10^7 primaries per second on one card
 ([Schiavi et al. 2017](https://iris.uniroma1.it/handle/11573/1084677)) and 2.9 x 10^5 per
@@ -366,7 +440,7 @@ In the order that seems most useful. Size is relative to this prototype.
 | Material conversion for CT: more tissues, stopping-power ratios | medium | decides range accuracy in patients; registry has few materials |
 | Air gap and range shifter | small | the electron air gap is a template |
 | Beam model fitted to measured spots and depth doses | medium | source and spectra exist, a fitting tool does not |
-| Tissue-wise alpha/beta, further RBE models | small | the columns exist; needs a tissue index |
+| Scorers: an ion of its own for each recoil and fragment, spectra by region, errors in a matrix | medium | z\* and nanodosimetry depend on the heavy particles |
 | Dij options of the main engine: stochastic truncation, masks, compact storage, region sums | small | already written for photons and electrons |
 | Validation tier against measurements and TOPAS on CT | large | the bulk of the work for a supported feature |
 | Magnetic field | small to medium | electron rotation can be reused |
@@ -392,14 +466,14 @@ Taken by the maintainer on 2026-12-29 (`docs/decisions.md`):
    cannot do the job. There is one: slow neutrons on nuclei, 12 energies averaged from
    ENDF/B-VIII.0.
 
-### Planned: LET options
+### LET options
 
-| Option | Default | Alternatives |
-|---|---|---|
-| Averaging | dose | track (fluence) |
-| Medium | unit-density water | the local medium |
-| LET of a step | stopping power | energy deposited over step length, to compare with codes that score it; depends on the step size |
-| Particles | protons of every generation (the harmonised definition, and what is scored today) | all charged, heavier ions included; primaries only |
+| Option | Default | Built | Not yet |
+|---|---|---|---|
+| Averaging | dose, `LETd` | track, `LETt` | |
+| Medium | unit-density water | | the local medium |
+| LET of a step | stopping power | | energy deposited over step length, to compare with codes that score it; depends on the step size |
+| Particles | protons of every generation (the harmonised definition) | all charged, `particles="all"`; species by name | primaries only |
 
 The particle option matters most. Reference engine, 150 MeV in water, dose-averaged LET in
 keV/um:

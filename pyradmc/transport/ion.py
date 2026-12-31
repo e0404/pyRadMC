@@ -79,9 +79,13 @@ track end is never piled into one voxel of air."""
 
 _NUDGE_CM = 1.0e-4
 
-IonDeposit = Callable[[float, float, float, float, float, float, float, int], None]
-"""``(x, y, z, energy, let, alpha, sqrt_beta, species)`` of one deposit; ``species`` is
--1 for recoils and fragments that are not followed, which no proton LET counts."""
+_Voxel = tuple[int, int, int]
+
+IonDeposit = Callable[[float, float, float, float, int, float, bool, _Voxel], None]
+"""``(x, y, z, energy, species, eps, end, voxel)`` of one deposit: what a scorer needs to know
+of the track segment. ``species`` is one past the tables' last for recoils and fragments that
+are not followed, ``eps`` the segment's equivalent proton energy, ``end`` whether the track
+stops there with all of it, and ``voxel`` the transport voxel."""
 
 _C = {name: k for k, name in enumerate(COLUMNS)}
 _Entry = tuple[int, float, float, float, float, float, float, float]
@@ -161,12 +165,13 @@ def _steps(
         row = sp * tab.n_materials + mat
         q = look(row, t)
         if q("range") < range_cut * min(1.0, rho) or t <= floor:
-            deposit(x, y, z, t, q("let_end"), q("alpha_end"), q("sqrt_beta_end"), sp)
+            deposit(x, y, z, t, sp, t / ratio, True, (ix, iy, iz))
             return 0.0, 0.0
         stop = q("stop")
         face = distance_to_voxel_boundary(x, y, z, ux, uy, uz, *box)
         plan = min(face, step_fraction * t / (stop * rho))
-        q = look(row, t - 0.5 * stop * rho * plan)
+        middle = t - 0.5 * stop * rho * plan
+        q = look(row, middle)
         sig_hard, sig_h, sig_el, sig_in = q("sig_hard"), q("sig_h"), q("sig_el"), q("sig_in")
         sigma = sig_hard + sig_h + sig_el + sig_in
         step = plan
@@ -202,7 +207,7 @@ def _steps(
         loss = sample_energy_loss(
             mid * rho * walked, q("strag2") * rho * walked, q("strag3") * rho * walked, t, rng
         )
-        deposit(hx, hy, hz, loss, q("let"), q("alpha"), q("sqrt_beta"), sp)
+        deposit(hx, hy, hz, loss, sp, middle / ratio, False, (ix, iy, iz))
         t -= loss
         if t <= 0.0:
             return 0.0, 0.0
@@ -226,11 +231,11 @@ def _steps(
             t, bend, recoil = nucleus_elastic(
                 t, slope, share, wide, float(tab.recoil_mass[mat]), PROTON_MASS_MEV, rng
             )
-            _file_recoil(tab, mat, x, y, z, recoil, deposit)
+            _file_recoil(tab, (ix, iy, iz), x, y, z, recoil, deposit)
             ux, uy, uz = rotate_direction_one_minus_cos(ux, uy, uz, bend, phi)
         else:
             here = (sp, t, x, y, z, ux, uy, uz)
-            return 0.0, _react(0, mat, here, tab, rng, deposit, stack, neutrons)
+            return 0.0, _react(0, mat, (ix, iy, iz), here, tab, rng, deposit, stack, neutrons)
     return t, 0.0
 
 
@@ -247,8 +252,7 @@ def _flights(
         x, y, z = x + (d + _NUDGE_CM) * ux, y + (d + _NUDGE_CM) * uy, z + (d + _NUDGE_CM) * uz
     while True:
         if t < NEUTRON_CUT_MEV:
-            mat = int(grid.material[grid.voxel_index(x, y, z)])
-            _file_end(tab, tab.proton, mat, x, y, z, t, deposit, tab.proton)
+            _file_end(tab, tab.proton, grid.voxel_index(x, y, z), x, y, z, t, deposit)
             return 0.0, 0.0
         i, w = ion_grid_node(t, tab.neutron_log_min, tab.neutron_inv_dlog, majorant.size)
         top = float(majorant[i]) * (1.0 - w) + float(majorant[i + 1]) * w
@@ -276,15 +280,15 @@ def _flights(
             t, bend, recoil = nucleus_elastic(
                 t, slope, share, wide, float(tab.recoil_mass[mat]), PROTON_MASS_MEV, rng
             )
-            _file_recoil(tab, mat, x, y, z, recoil, deposit)
+            _file_recoil(tab, (ix, iy, iz), x, y, z, recoil, deposit)
         else:
             here = (sp, t, x, y, z, ux, uy, uz)
-            return 0.0, _react(1, mat, here, tab, rng, deposit, stack, True)
+            return 0.0, _react(1, mat, (ix, iy, iz), here, tab, rng, deposit, stack, True)
         ux, uy, uz = rotate_direction_one_minus_cos(ux, uy, uz, bend, phi)
 
 
 def _react(
-    projectile: int, mat: int, entry: _Entry, tab: IonTables, rng: RNGState,
+    projectile: int, mat: int, voxel: _Voxel, entry: _Entry, tab: IonTables, rng: RNGState,
     deposit: IonDeposit, stack: list[_Entry], neutrons: bool,
 ) -> float:  # fmt: skip
     """End ``entry`` in a reaction, push its products and return the energy left over."""
@@ -292,7 +296,7 @@ def _react(
     i, w = ion_grid_node(t, tab.emit_log_min, tab.emit_inv_dlog, tab.emit_local.shape[1])
     target = projectile * tab.n_materials + mat
     spent = t * float(tab.emit_local[target, i] * (1.0 - w) + tab.emit_local[target, i + 1] * w)
-    _file_recoil(tab, mat, x, y, z, spent, deposit)
+    _file_recoil(tab, voxel, x, y, z, spent, deposit)
     for channel in range(tab.n_channels):
         kind = int(tab.emit_species[channel])
         if kind == len(tab.species) and not neutrons:
@@ -311,24 +315,19 @@ def _react(
 
 
 def _file_recoil(
-    tab: IonTables, mat: int, x: float, y: float, z: float, energy: float, deposit: IonDeposit
+    tab: IonTables, voxel: _Voxel, x: float, y: float, z: float, energy: float, deposit: IonDeposit
 ) -> None:
-    """File a recoil or unfollowed fragment as the end of a track of the heaviest species.
+    """File a recoil or unfollowed fragment as the end of a track of the tables' ``recoil`` ion.
 
-    Stated approximation: its LET and biological weight are the heaviest transported
-    ion's (alphas, by default) at the same energy.
+    Stated approximation: its LET and biological weight are that ion's (an alpha's, by
+    default) at the same energy.
     """
-    _file_end(tab, len(tab.species) - 1, mat, x, y, z, energy, deposit, -1)
+    _file_end(tab, len(tab.species), voxel, x, y, z, energy, deposit)
 
 
 def _file_end(
-    tab: IonTables, sp: int, mat: int, x: float, y: float, z: float, energy: float,
-    deposit: IonDeposit, counts_as: int,
+    tab: IonTables, sp: int, voxel: _Voxel, x: float, y: float, z: float, energy: float,
+    deposit: IonDeposit,
 ) -> None:  # fmt: skip
     """Deposit ``energy`` in place, as species ``sp`` would over the rest of its track."""
-    eps = max(energy / float(tab.mass_ratio[sp]), 1.0e-6)
-    i, w = ion_grid_node(eps, tab.log_eps_min, tab.inv_dlog, tab.n_nodes)
-    row = sp * tab.n_materials + mat
-    end = [ion_grid_value(tab.values, row, i, w, _C[c])
-           for c in ("let_end", "alpha_end", "sqrt_beta_end")]  # fmt: skip
-    deposit(x, y, z, energy, end[0], end[1], end[2], counts_as)
+    deposit(x, y, z, energy, sp, energy / float(tab.mass_ratio[sp]), True, voxel)
