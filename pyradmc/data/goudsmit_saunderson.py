@@ -1024,15 +1024,18 @@ _INTEGRAL_J0_SWITCH: float = 40.0
 """Above this the asymptotic series of :func:`_integral_j0` is below 1e-15 off."""
 
 
-_J0_NODES, _J0_WEIGHTS = np.polynomial.legendre.leggauss(100)
+_J0_SINES = np.sin((np.arange(32) + 0.5) * (0.5 * math.pi / 32))
+"""``sin theta`` at 32 midpoints of a quarter turn, for :func:`_integral_j0`."""
 
 
 def _integral_j0(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     r"""Return ``int_0^z J_0(u) du`` within 1e-14.
 
-    Up to ``z = 40`` by 100-point Gauss-Legendre quadrature on ``[0, z]``: ``J_0`` is
-    entire, and over so few oscillations the rule is exact to rounding. Neither closed form
-    SciPy offers will do: ``itj0y0`` returned values of order 1e10 above ``z = 20`` in
+    Up to ``z = 40`` from Bessel's integral,
+    ``(2 / pi) int_0^{pi/2} sin(z sin t) / sin t dt``, by the midpoint rule: the integrand
+    is analytic and periodic, so 32 equal weights are exact to rounding. Gauss-Legendre
+    nodes are not: NumPy 2.2's 100-point rule is 1e-13 off. Neither closed form SciPy
+    offers will do: ``itj0y0`` returned values of order 1e10 above ``z = 20`` in
     SciPy 1.13 to 1.16, and ``struve(0, z)`` of SciPy 1.17 is off by 1e-12 for ``z`` in 25
     to 29 and NaN within 1e-6 (relative) of ``z = 25.765358``.
 
@@ -1044,8 +1047,7 @@ def _integral_j0(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
 
     out = np.empty_like(z)
     small = z <= _INTEGRAL_J0_SWITCH
-    half = 0.5 * z[small]
-    out[small] = half * (j0(half[:, None] * (_J0_NODES + 1.0)) @ _J0_WEIGHTS)
+    out[small] = np.mean(np.sin(z[small][:, None] * _J0_SINES) / _J0_SINES, axis=1)
     zl = z[~small]
     inverse = 1.0 / zl
     power = np.ones_like(zl)

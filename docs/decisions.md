@@ -6867,8 +6867,9 @@ every node because each node had its own `q` window.
   factor is linear in `(a, b)`, so two arrays per eta serve every step length and every material.
 - The Legendre moments of the spin laws are sums of three ladders per eta, for the same reason.
 - The Fourier phase of the transform is computed once, and the transforms are real.
-- `int_0^z J_0` up to `z = 40` is a 100-point Gauss-Legendre sum (4e-15 off) and no longer uses
-  SciPy's `struve`. In SciPy 1.17.1 `struve(0, z)` makes the integral 1e-12 wrong for `z` in 25 to 29
+- `int_0^z J_0` up to `z = 40` is a 32-point midpoint sum of Bessel's integral (3e-15 off) and no
+  longer uses SciPy's `struve`. Gauss-Legendre quadrature was tried first: its nodes depend on the
+  NumPy version, and the 100-point rule is 4e-15 off in 2.3.5 but 1e-13 in 2.2.6. In SciPy 1.17.1 `struve(0, z)` makes the integral 1e-12 wrong for `z` in 25 to 29
   and is NaN within 1e-6 (relative) of `z = 25.765358`.
 
 The composed nodes (Monte Carlo with a fixed seed) are untouched: a different random stream would move
