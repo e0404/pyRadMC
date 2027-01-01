@@ -6918,8 +6918,10 @@ falls by the same 0.5 %.
 
 The proton arm took its threshold, hard 1e-4, from the electron default without a measurement.
 This is the measurement, and the check of the stochastic rule, which the ion engine now has
-(`run_dij(..., truncation_mode="stochastic")`, opt-in). **No default was changed**; threshold and
-mode are maintainer decisions (AGENTS.md 2.8).
+(`run_dij(..., truncation_mode="stochastic")`, opt-in).
+
+**Decided 2027-01-01:** the maintainer confirmed hard 1e-4 as the default for protons. The value is
+unchanged; it now rests on this measurement instead of the electron one.
 
 **In brief.**
 

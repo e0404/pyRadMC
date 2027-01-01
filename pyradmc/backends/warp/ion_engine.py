@@ -374,10 +374,10 @@ class IonWarpEngine:
 
         ``truncation``, ``truncation_mode`` and ``correlated`` mean what they do for the
         photon and electron Dij (:meth:`pyradmc.backends.warp.engine.WarpEngine.run_dij`).
-        Entries below that fraction of their column's maximum dose (default: the
-        charged-particle threshold) are dropped, or play Russian roulette under
-        ``"stochastic"``, which keeps the expectation of the dose and of every channel.
-        Beamlets share their random streams.
+        Entries below that fraction of their column's maximum dose (default: 1e-4, the
+        charged-particle threshold, measured for protons in docs/decisions.md) are
+        dropped, or play Russian roulette under ``"stochastic"``, which keeps the
+        expectation of the dose and of every channel. Beamlets share their random streams.
         """
         if n_histories_per_beamlet % n_batches:
             raise ValueError("n_histories_per_beamlet must be a multiple of n_batches")

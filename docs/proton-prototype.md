@@ -108,9 +108,16 @@ What fits:
 
 - **LEM and MKM:** alpha and beta tables as `TabulatedModel`, or the saturation-corrected
   dose-mean specific energy as a `TabulatedScorer`, from which alpha follows after the run.
-- **Models on lineal-energy spectra (MCF-MKM):** if their value for one ion at one energy is
-  averaged over its spectrum beforehand. How such a model averages beta over a mixed field
-  has to be checked against its publication; `LinearQuadratic` averages sqrt(beta) over dose.
+- **Models on lineal-energy spectra (MCF-MKM):** with their value for one ion at one energy
+  averaged over its spectrum beforehand. In the MCF MKM (Parisi et al., Int. J. Mol. Sci. 23 (2022)
+  12491, doi:10.3390/ijms232012491, equations 3 and 4) alpha is a mean over the dose spectrum d(y)
+  and beta is beta_0 times the square of the mean of its correction c(y). Both means are linear in
+  d(y), so `LinearQuadratic`, which averages alpha and sqrt(beta) over dose, is that model's own
+  rule. Its `sqrt_beta` table is sqrt(beta_0) times the mean of c(y). The spectra are not shipped.
+- **Coarse spectra per voxel:** a scorer with one channel per bin, whose value is the share of the
+  ion's dose in that bin. Tried with 25 LET bins on a 150 MeV spot (2 mm, 1 M protons): LETd from
+  the bins agrees with the scored one to 0.1 % on average, 3 % rms, and the run takes 0.26 s
+  instead of 0.05 s.
 - **Nanodosimetry:** cluster yields per path length, as a sum or a track average.
 
 Limits:
@@ -121,7 +128,10 @@ Limits:
 - **Path weighting** divides by the stopping power in the table and weights with the energy: right
   on average, with the straggling of each loss as extra noise. The fluence of a beam is
   reproduced to 0.5 % per plane (test-pinned).
-- **Per-voxel spectra** (LET, lineal energy) do not fit: they need a scorer by region.
+- **Fine spectra** cost 8 bytes per bin, voxel and beamlet in a matrix. Many bins need a scorer by
+  region.
+- **A value depends on ion, energy, LET and tissue only,** not on dose, dose rate, direction or the
+  particle's history.
 - **No error for the sums of a matrix.** Forward runs give one for every quantity.
 - **Primaries cannot be told from secondaries** of the same kind.
 
@@ -400,9 +410,10 @@ forward at 150 MeV on 2 mm, and 11.4 s for 1156 spots x 20,000.
 ### Truncating the matrix
 
 `run_dij` drops entries below 1e-4 of their column's maximum dose, as for photons and electrons.
-For protons this was measured on 2027-01-01 (`docs/decisions.md`, "Proton Dij truncation"): at 1e5
-protons per spot the target dose moves by at most 0.01 % of the prescription, the dose between 1 and
-10 % of it by 0.4 %, and LETd there by 0.8 %. It stores 80 to 84 % of the entries.
+For protons this was measured and confirmed as the default on 2027-01-01 (`docs/decisions.md`,
+"Proton Dij truncation"): at 1e5 protons per spot the target dose moves by at most 0.01 % of the
+prescription, the dose between 1 and 10 % of it by 0.4 %, and LETd there by 0.8 %. It stores 80 to
+84 % of the entries.
 
 `truncation_mode="stochastic"` plays Russian roulette on the small entries instead, which keeps the
 expectation of dose and of every scorer's channel. With `truncation=1e-3` a matrix is a third smaller
