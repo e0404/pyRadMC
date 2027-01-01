@@ -24,6 +24,7 @@ __all__ = [
     "sample_hard_deflection",
     "sample_ion_spot",
     "sample_soft_deflection",
+    "spectrum_node",
 ]
 
 
@@ -38,6 +39,17 @@ def ion_grid_node(eps: float, log_min: float, inv_dlog: float, n: int) -> tuple[
 def ion_grid_value(values: Table3D, row: int, i: int, w: float, column: int) -> float:
     """One quantity of an :class:`~pyradmc.data.ions.tables.IonTables` row at a node."""
     return float(values[row, i, column]) * (1.0 - w) + float(values[row, i + 1, column]) * w
+
+
+def spectrum_node(at: float, first: float, per_node: float, n: int) -> tuple[int, float]:
+    """Lower node and weight of a spectrum for position ``at`` on the ion tables' energy grid.
+
+    ``at`` is a node of :func:`ion_grid_node` plus its weight. The ``n`` nodes start at position
+    ``first`` and lie ``1 / per_node`` apart; energies outside go to the nearest one.
+    """
+    t = min(max((at - first) * per_node, 0.0), float(n - 1))
+    j = min(int(t), n - 2)
+    return j, t - float(j)
 
 
 def sample_energy_loss(

@@ -420,14 +420,14 @@ def build_score_table(
 
 
 def tissue_rows(
-    tissue: npt.ArrayLike | None, shape: tuple[int, int, int]
+    tissue: npt.ArrayLike | None, shape: tuple[int, ...]
 ) -> tuple[npt.NDArray[np.int32] | None, int]:
     """Check an engine's ``tissue`` map; return it and the number of tissues."""
     if tissue is None:
         return None, 1
     t = np.asarray(tissue)
     if t.shape != tuple(shape) or not np.issubdtype(t.dtype, np.integer):
-        raise ValueError(f"tissue must be an integer map of the transport grid's shape {shape}")
+        raise ValueError(f"tissue must be an integer map of the grid's shape {shape}")
     if t.min() < 0 or t.max() > 255:
         raise ValueError("tissue indices must lie in 0..255")
     return t.astype(np.int32), int(t.max()) + 1

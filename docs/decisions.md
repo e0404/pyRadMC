@@ -7036,3 +7036,28 @@ the size of the present default without its small bias in low-dose LET.
 **Not covered:** carbon and other ions, voxels below 2 mm, spots narrower than 2.5 mm, and CT. The
 truth here is the engine's own untruncated matrix; whether its halo is right is a separate question
 (docs/proton-prototype.md, "What is missing").
+
+## Ion energy spectra: nodes, fitted scorers, pages, 2027-01-01
+
+Maintainer's request: give spectra per voxel, so that a microdosimetric model can compute alpha and
+beta locally, without exceeding the device's memory (`pyradmc/scoring/ion_spectrum.py`).
+
+- **The axis is energy, per particle, not lineal energy.** A deposit has one energy, so it costs two
+  atomics however fine the axis is. It has a distribution of y, which would hit every bin and fix the
+  site size in the run. A d(y) per ion and energy turns the kept spectrum into the voxel's.
+- **New stated approximation:** a scorer applied afterwards is replaced by its least-squares fit,
+  linear between nodes in log energy. Sampling the table at the nodes was tried first and is
+  rejected: it overestimates convex functions everywhere (LETd +1.4 % on average with 16 nodes, +0.06 %
+  fitted). Default 32 nodes: at most 0.26 % in any voxel above 1 % of the maximum dose of a 150 MeV
+  spot, for LETd; table in docs/proton-prototype.md. It touches nothing the engine scores directly.
+- **Passing and stopped deposits are kept apart,** since a scorer's value is that at the energy for the
+  one and the mean over the remaining track for the other.
+- **Pages through a hash table** instead of a dense map. A voxel fills 9 to 17 of 128 to 384 entries.
+  Pages of 8 voxels by 4 nodes take 0.5 GB on a 2028-spot field, 32 by 8 1.1 GB, at the same speed
+  within the noise; dense, 4.3 GB. The first version read the free memory before Warp's pool had returned
+  the previous run's, so a second run got less than half the budget; it synchronizes now.
+- **Results before and after are bit-identical:** dose, errors, LETd, LETt, alpha, sqrt(beta), forward
+  and as matrices (33 arrays).
+
+**Not covered:** spectra in a Dij, error estimates for scorers applied afterwards, and carbon with its
+fragments (electromagnetic carbon only, one test).

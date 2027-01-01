@@ -80,6 +80,7 @@ _KERNEL_MODULES: dict[str, tuple[str, ...] | None] = {
         "sample_hard_deflection",
         "sample_ion_spot",
         "sample_soft_deflection",
+        "spectrum_node",
     ),
     "pyradmc.data.tables": ("lookup_loglinear_1d", "lookup_loglinear_2d"),
     "pyradmc.geometry.grid": (

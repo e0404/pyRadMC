@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 import warp as wp
+from scipy.sparse import coo_array
 
 from pyradmc import __version__
 from pyradmc.backends.ion_results import IonDijResult, IonProvenance, IonResult
@@ -24,6 +25,7 @@ from pyradmc.backends.warp.engine import _scoring_info
 from pyradmc.backends.warp.ion_kernels import (
     BOOK_DEPOSITED,
     BOOK_ESCAPED,
+    BOOK_LOST,
     BOOK_NEUTRAL,
     BOOK_STALLED,
     BOOK_UNSCORED,
@@ -36,11 +38,17 @@ from pyradmc.backends.warp.ion_kernels import (
 )
 from pyradmc.backends.warp.ion_scoring import (
     BLOCK,
+    PAGE,
+    PAGE_NODES,
+    PAGE_VOXELS,
     IonTally,
     Scores,
+    SpectrumPages,
     Truncation,
     compact_blocks,
+    compact_pages,
     count_blocks,
+    count_pages,
     finish_blocks,
     finish_run,
     fold_beamlets,
@@ -63,6 +71,7 @@ from pyradmc.scoring.dij import (
 )
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
+from pyradmc.scoring.ion_spectrum import EnergySpectrum, IonSpectrum, voxel_media
 from pyradmc.scoring.ions import (
     IonScorer,
     LETd,
@@ -84,6 +93,20 @@ _MAX_COLUMN_ENERGY_MEV = 1.0e10
 channels of a Dij gather in int64 over all batches, up to 9.2e9 MeV a voxel times a value of
 at most 16 (:attr:`pyradmc.scoring.ions.ScoreTable.scale`), which this leaves room for with
 5 % of the energy in one voxel at the largest value."""
+
+_MAX_HELD_ENERGY_MEV = 5.0e9
+"""Emitted energy after which the sums of a spectrum, which gather in int64 over the batches, are
+brought home and start again: even all of it in one entry would fit."""
+
+
+def _page_budget(device: str) -> int:
+    """Pages of a spectrum that fit half of the free memory."""
+    d = wp.get_device(device)
+    # Warp's pool gives a finished run's memory back at a synchronization, not before.
+    wp.synchronize_device(d)
+    free = d.free_memory if d.is_cuda else 2 << 30
+    # Kernels index the entries with an int32.
+    return min((2**31 - 1) // PAGE, int(0.5 * free / (8 * PAGE + 4)))
 
 
 @dataclass
@@ -108,6 +131,9 @@ class IonWarpEngine:
         scored does not change the dose by a bit.
     tissue
         Tissue index per transport voxel, 0 to 255, for scorers that ask for it.
+    spectrum
+        Keep the energy spectrum of every voxel in forward runs, so that scorers can be applied
+        after the run (:mod:`pyradmc.scoring.ion_spectrum`). It changes no other result.
     chunk_size
         Source ions in flight at a time. Scheduling only, never the result.
     """
@@ -121,6 +147,7 @@ class IonWarpEngine:
     neutrons: bool = True
     scorers: Sequence[IonScorer] = (LETd(),)
     tissue: npt.ArrayLike | None = None
+    spectrum: EnergySpectrum | None = None
     chunk_size: int = 1 << 20
     _cache: dict = field(default_factory=dict, repr=False)
 
@@ -129,6 +156,9 @@ class IonWarpEngine:
         dev, tab = self.device, self.tables
         tab.require_materials(self.grid.material)
         tissue, self._n_tissues = tissue_rows(self.tissue, self.grid.shape)
+        self._media = voxel_media(self.grid, self.scoring is None, tissue)
+        if self.spectrum is not None:
+            self.spectrum.grid(tab)  # refuses a node count the tables cannot carry
         self._scoring = ScoringGrid.for_grid(self.grid) if self.scoring is None else self.scoring
         self._gi = _scoring_info(ScoringGrid.for_grid(self.grid), dev)
         self._si = _scoring_info(self._scoring, dev)
@@ -185,7 +215,7 @@ class IonWarpEngine:
         while n > 0:
             count.zero_()
             wp.launch(
-                make_ion_kernel(self._scores.n),
+                make_ion_kernel(self._scores.n, tally.spectrum.capacity > 0),
                 dim=n,
                 inputs=[active, idle, count, self._gi, self._si, self._density,
                         self._material, self._data, tally, books],
@@ -282,6 +312,11 @@ class IonWarpEngine:
         b = books.numpy()
         if b[BOOK_STALLED]:
             raise RuntimeError(f"{b[BOOK_STALLED]} ions did not finish")
+        if b[BOOK_LOST]:
+            raise MemoryError(
+                "the spectrum does not fit the device's free memory: ask for fewer nodes, a "
+                "coarser dose grid, or a smaller one around the region of interest"
+            )
         slots = {"deposited": BOOK_DEPOSITED, "unscored": BOOK_UNSCORED,
                  "escaped": BOOK_ESCAPED, "neutral": BOOK_NEUTRAL}  # fmt: skip
         totals = {name: float(b[slot]) * ENERGY_QUANTUM_MEV for name, slot in slots.items()}
@@ -303,6 +338,7 @@ class IonWarpEngine:
             __version__, "warp", self.device, seed, self._ion.name, self.step_fraction,
             self.range_cut, bool(self._data.follow_neutrons), self.tables.provenance,
             self.tables.recoil.name, tuple(map(describe, self.scorers)), self._table.digest,
+            repr(self.spectrum) if self.spectrum is not None else "",
         )  # fmt: skip
 
     # --- runs ------------------------------------------------------------------------
@@ -319,7 +355,14 @@ class IonWarpEngine:
         emitted = wp.zeros(1, dtype=wp.int64, device=dev)
         columns = n_sums(self._scores.n, self._scores.n_quantities)
         sums = wp.zeros((tally.stride, columns), dtype=wp.float64, device=dev)
+        parts, held = [], 0.0
+        if self.spectrum is not None:
+            tally.spectrum = self._pages(self.spectrum)
         for batch in range(n_batches):
+            if held + size * source.max_energy > _MAX_HELD_ENERGY_MEV and held > 0.0:
+                parts.append(self._gather_pages(tally.spectrum))
+                held = 0.0
+            held += size * source.max_energy * (self.spectrum is not None)
             self._shoot(source, size, batch * size, range(1), 0, seed, spots, tally, books, emitted)
             wp.launch(
                 fold_run,
@@ -329,8 +372,53 @@ class IonWarpEngine:
             )
         maps = self._gather_run(tally, sums, n_batches)
         ledger = {f"energy_{k}": v for k, v in self._books(books, emitted).items()}
+        spectrum = None
+        if self.spectrum is not None:
+            parts.append(self._gather_pages(tally.spectrum))
+            spectrum = self._finish_spectrum(parts, n_histories)
         return IonResult(**maps, **ledger, n_histories=n_histories, n_batches=n_batches,
-                         provenance=self._provenance(seed))  # fmt: skip
+                         provenance=self._provenance(seed), spectrum=spectrum)  # fmt: skip
+
+    def _pages(self, axis: EnergySpectrum) -> SpectrumPages:
+        """Empty pages: one for each there can be, or what fits."""
+        p, dev = SpectrumPages(), self.device
+        p.particles, p.nodes = len(self.tables.species) + 1, axis.nodes
+        p.per_axis = -(-axis.nodes // PAGE_NODES)
+        p.first, p.per_node = axis.grid(self.tables)
+        groups = -(-self._scoring.n_voxels // PAGE_VOXELS)
+        possible = groups * 2 * p.particles * p.per_axis
+        if possible >= 2**31 - 1:
+            raise ValueError("a spectrum of this many nodes on this many voxels has no numbering")
+        p.capacity = max(1, min(possible, _page_budget(dev)))
+        p.key = wp.zeros(p.capacity, dtype=int, device=dev)
+        p.quanta = wp.zeros(p.capacity * PAGE, dtype=wp.int64, device=dev)
+        return p
+
+    def _gather_pages(self, pages: SpectrumPages) -> tuple[np.ndarray, ...]:
+        """Bring the entries home as ``(voxel, entry, quanta)``, and clear the pages."""
+        dev, dim = self.device, pages.capacity
+        filled = wp.empty(dim, dtype=int, device=dev)
+        offset = wp.empty(dim, dtype=int, device=dev)
+        wp.launch(count_pages, dim=dim, inputs=[pages, filled], device=dev)
+        wp.utils.array_scan(filled, offset, inclusive=False)
+        total = int(offset[dim - 1 :].numpy()[0]) + int(filled[dim - 1 :].numpy()[0])
+        voxel, entry = (wp.empty(total, dtype=int, device=dev) for _ in range(2))
+        quanta = wp.empty(total, dtype=wp.int64, device=dev)
+        wp.launch(compact_pages, dim=dim, inputs=[pages, offset, voxel, entry, quanta], device=dev)
+        return voxel.numpy(), entry.numpy(), quanta.numpy()
+
+    def _finish_spectrum(self, parts: list, n_histories: int) -> IonSpectrum:
+        """Sum the parts to one matrix, in MeV/g per source ion, with sorted entries."""
+        voxel, entry, quanta = (np.concatenate(column) for column in zip(*parts, strict=True))
+        mass = np.asarray(self._scoring.voxel_mass, dtype=np.float64).reshape(-1)[voxel]
+        energy = quanta.astype(np.float64) * ENERGY_QUANTUM_MEV
+        value = np.divide(energy, mass * n_histories, out=np.zeros_like(energy), where=mass > 0.0)
+        shape = (self._scoring.n_voxels, self.spectrum.columns(self.tables))
+        matrix = coo_array((value, (voxel, entry)), shape=shape).tocsr()
+        matrix.sort_indices()
+        return IonSpectrum(
+            self.spectrum, matrix, tuple(self._scoring.shape), self.tables, self._ion, *self._media
+        )
 
     def _gather_run(self, tally: IonTally, sums: wp.array, n_batches: int) -> dict:
         """Finish a forward run's maps on the device and bring the touched blocks home."""
@@ -379,6 +467,8 @@ class IonWarpEngine:
         dropped, or play Russian roulette under ``"stochastic"``, which keeps the
         expectation of the dose and of every channel. Beamlets share their random streams.
         """
+        if self.spectrum is not None:
+            raise ValueError("spectra are kept by forward runs only: use an engine without one")
         if n_histories_per_beamlet % n_batches:
             raise ValueError("n_histories_per_beamlet must be a multiple of n_batches")
         truncation = resolve_truncation(truncation, {"electron"})

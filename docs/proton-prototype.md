@@ -114,10 +114,8 @@ What fits:
   and beta is beta_0 times the square of the mean of its correction c(y). Both means are linear in
   d(y), so `LinearQuadratic`, which averages alpha and sqrt(beta) over dose, is that model's own
   rule. Its `sqrt_beta` table is sqrt(beta_0) times the mean of c(y). The spectra are not shipped.
-- **Coarse spectra per voxel:** a scorer with one channel per bin, whose value is the share of the
-  ion's dose in that bin. Tried with 25 LET bins on a 150 MeV spot (2 mm, 1 M protons): LETd from
-  the bins agrees with the scored one to 0.1 % on average, 3 % rms, and the run takes 0.26 s
-  instead of 0.05 s.
+- **Spectra per voxel:** ask a forward run for the energy spectrum and form them afterwards, see
+  below. As direct channels, one per bin, they cost a deposit each.
 - **Nanodosimetry:** cluster yields per path length, as a sum or a track average.
 
 Limits:
@@ -128,14 +126,84 @@ Limits:
 - **Path weighting** divides by the stopping power in the table and weights with the energy: right
   on average, with the straggling of each loss as extra noise. The fluence of a beam is
   reproduced to 0.5 % per plane (test-pinned).
-- **Fine spectra** cost 8 bytes per bin, voxel and beamlet in a matrix. Many bins need a scorer by
-  region.
+- **Fine spectra** cost 8 bytes per bin, voxel and beamlet in a matrix.
 - **A value depends on ion, energy, LET and tissue only,** not on dose, dose rate, direction or the
   particle's history.
 - **No error for the sums of a matrix.** Forward runs give one for every quantity.
 - **Primaries cannot be told from secondaries** of the same kind.
 
 The provenance holds each scorer's `repr` and a hash of the numbers it gave.
+
+### Energy spectra, and scorers applied after the run
+
+A forward run can keep the deposited energy of every voxel by particle and energy. Every scorer is
+a mean over deposits of a function of just these two, so any of them can be applied to the result,
+with any parameters and without another run:
+
+```python
+from pyradmc.scoring.ion_spectrum import EnergySpectrum
+
+engine = IonWarpEngine(grid, tables, spectrum=EnergySpectrum())
+result = engine.run(source, n_histories=10_000_000, n_batches=10, seed=1)
+
+for model in (WedenbergModel(0.1, 0.05), TabulatedModel(alpha_table, beta_table)):
+    maps = result.apply(LinearQuadratic(model))   # {"alpha": ..., "sqrt_beta": ...}
+
+result.spectrum.mean(target)   # (particle, passing or stopped, energy node), MeV/g per ion
+result.spectrum.matrix         # all voxels, sparse
+```
+
+`apply` takes the scorers the engine takes, a class of your own included. The dose, its error and
+the engine's own scorers do not change by a bit. Both backends keep spectra; a matrix does not.
+
+**Lineal energy.** With a table of the dose spectrum d(y) of one ion at one energy, a scorer with
+one channel per bin of y gives the spectrum of every voxel, from which a model such as the MCF MKM
+computes alpha and beta locally:
+
+```python
+class Lineal:
+    def channels(self):
+        return [Channel(f"y{b}", lambda p, b=b: share(p.ion, p.eps)[b]) for b in range(n_bins)]
+    def quantities(self):
+        return [Quantity(f"d{b}", f"y{b}") for b in range(n_bins)]
+```
+
+`share` is the part of the ion's dose in each bin and sums to one. Alpha from the voxel's d(y)
+equals the scorer that averages each ion's alpha, to rounding (test-pinned): the model is linear in
+d(y). The direct one needs two maps instead of one per bin. Energy is kept rather than y because a
+deposit has one energy but a whole distribution of y, and because y depends on the site size.
+
+**How it is kept.** 32 energy nodes by default for each particle, passing and stopped tracks apart,
+evenly spaced in log energy. A deposit is shared by the two nodes around it, so the transport does
+not see how many there are. On the device the nodes live in small pages that are made where the beam
+deposits; on the host in a sparse matrix.
+
+**Accuracy.** A scorer's table is replaced by its least-squares fit, linear between nodes. Against
+the same scorers in the same run, a 150 MeV spot in water, 2 mm voxels, 1 M protons, voxels above
+1 % of the maximum dose, largest error of any voxel (the mean over voxels is below 0.01 % at 32
+nodes). Saturating LET is a stand-in for y\*:
+
+| nodes | LETd | LETt | alpha (Wedenberg) | saturating LET | run | device memory used |
+|---|---|---|---|---|---|---|
+| none | | | | | 0.07 s | |
+| 16 | 1.13 % | 0.99 % | 0.18 % | 0.84 % | 0.21 s | 46 MB |
+| 24 | 0.46 % | 0.39 % | 0.08 % | 0.34 % | 0.23 s | 56 MB |
+| 32 | 0.26 % | 0.20 % | 0.03 % | 0.17 % | 0.25 s | 66 MB |
+| 48 | 0.11 % | 0.08 % | 0.01 % | 0.07 % | 0.30 s | 88 MB |
+
+A field of 2028 spots with 10 M protons on 2.1 million voxels takes 2.0 s instead of 0.44 s, uses
+0.5 GB of pages (4.3 GB if every node had its memory) and comes home as 0.17 GB (RTX 4070 Laptop).
+
+Limits:
+
+- **No error estimate** for what is applied afterwards. Scorers given to the engine have one.
+- **Features narrower than the node distance** (a factor of 1.3 in energy with 32 nodes) are smoothed,
+  so a sharp bin in LET or y rings a little into its neighbours and can be slightly negative.
+- **On a dose grid of its own** a voxel can hold several materials and tissues. Pass `tissue=` to
+  `apply`; path-weighted scorers are refused there unless the phantom has one material.
+- The run stops with an error if the pages do not fit half of the device's free memory. The entries
+  used, not the number of voxels, decide.
+- The rough treatment of untransported recoils is that of the scorers above.
 
 ## Physics
 

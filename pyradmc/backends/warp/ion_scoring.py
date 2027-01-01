@@ -10,6 +10,13 @@ truncating and clearing visit marked blocks only; their cost follows the beam, n
 ``extra * scale + constant * dose``. LETd's denominator, the dose of the source's
 species, then costs an atomic only for the rare deposit of another particle.
 
+**A spectrum** (:mod:`pyradmc.scoring.ion_spectrum`) has hundreds of entries per voxel, of which
+a handful are hit. It is kept in pages of :data:`PAGE_VOXELS` voxels by :data:`PAGE_NODES` energy
+nodes of one particle and state, found through a hash table with open addressing. A thread that
+needs a page claims the first free slot of the page's probe sequence with one compare-and-swap,
+whose outcome tells the losers of a race which page is there now: nobody waits, and no slot is
+wasted. Which slot a page gets depends on the race, its sums do not; they are read by page number.
+
 Compiled without ``fast_math`` and without fused multiply-adds: a forward run's folded
 result then equals :class:`pyradmc.backends.ion_results.IonBatchTally`'s to the bit
 (test-pinned).
@@ -26,12 +33,19 @@ from pyradmc.backends.warp.sparsify import _stochastic_entry
 
 __all__ = [
     "BLOCK",
+    "PAGE",
+    "PAGE_NODES",
+    "PAGE_VOXELS",
     "IonTally",
     "Scores",
+    "SpectrumPages",
     "Truncation",
     "compact_blocks",
+    "compact_pages",
     "count_blocks",
+    "count_pages",
     "file_dose",
+    "file_spectrum",
     "finish_blocks",
     "finish_run",
     "fold_beamlets",
@@ -43,6 +57,21 @@ wp.set_module_options({"enable_backward": False, "fast_math": False, "fuse_fp": 
 
 BLOCK = 32
 """Voxels per block. Consecutive in memory, so along the grid's last axis."""
+
+PAGE_NODES = 4
+"""Energy nodes per page of a spectrum."""
+
+PAGE_VOXELS = 8
+"""Consecutive voxels per page."""
+
+PAGE = PAGE_VOXELS * PAGE_NODES
+"""Entries per page."""
+
+_PROBES = 256
+"""Slots tried for a page before its deposit is given up as lost, which fails the run."""
+
+_SCATTER = 2654435761
+"""A prime above any table size: with a slot for every page no two share one."""
 
 _CLEAN, _HIT, _FOLDED = wp.uint8(0), wp.uint8(1), wp.uint8(2)
 """State of a block: untouched, hit since the last fold, folded at least once."""
@@ -67,6 +96,24 @@ class Scores:
 
 
 @wp.struct
+class SpectrumPages:
+    """The pages of a spectrum; see the module docstring."""
+
+    key: wp.array(dtype=int)
+    """Page number plus one per slot, 0 for a free one. The page number is ``(voxel // PAGE_VOXELS
+    * 2 * particles + 2 * particle + stopped) * per_axis + node // PAGE_NODES``."""
+    quanta: wp.array(dtype=wp.int64)
+    """``slot * PAGE + (voxel % PAGE_VOXELS) * PAGE_NODES + node % PAGE_NODES``."""
+    capacity: int
+    particles: int
+    per_axis: int
+    nodes: int
+    first: float
+    per_node: float
+    """Arguments of :func:`pyradmc.physics.ion.spectrum_node`."""
+
+
+@wp.struct
 class IonTally:
     """The maps of a group of beamlets; entry ``column * stride + voxel``."""
 
@@ -77,6 +124,8 @@ class IonTally:
     state: wp.array(dtype=wp.uint8)
     stride: int
     """Voxels per column, rounded up to whole blocks."""
+    spectrum: SpectrumPages
+    """Read by the kernel that is compiled for it only."""
 
 
 @wp.func
@@ -85,6 +134,49 @@ def file_dose(tally: IonTally, k: int, dose: wp.int64):
     if tally.state[k // BLOCK] != _HIT:
         tally.state[k // BLOCK] = _HIT
     wp.atomic_add(tally.dose, k, dose)
+
+
+@wp.func
+def _slot(pages: SpectrumPages, page: int) -> int:
+    """Slot of a page, claimed if it has none yet; -1 if there is no room."""
+    slot = int(wp.int64(page) * wp.int64(_SCATTER) % wp.int64(pages.capacity))
+    for _probe in range(_PROBES):
+        held = pages.key[slot]
+        if held == 0:
+            held = wp.atomic_cas(pages.key, slot, 0, page + 1)
+        if held == 0 or held == page + 1:
+            return slot
+        slot += 1
+        if slot == pages.capacity:
+            slot = 0
+    return -1
+
+
+@wp.func
+def _file_node(pages: SpectrumPages, voxel: int, row: int, node: int, quanta: wp.int64):
+    """Add to one node of a voxel's spectrum; return what found no room."""
+    if quanta == wp.int64(0):
+        return quanta
+    page = (voxel // PAGE_VOXELS * 2 * pages.particles + row) * pages.per_axis + node // PAGE_NODES
+    slot = _slot(pages, page)
+    if slot < 0:
+        return quanta
+    at = slot * PAGE + voxel % PAGE_VOXELS * PAGE_NODES + node % PAGE_NODES
+    wp.atomic_add(pages.quanta, at, quanta)
+    return wp.int64(0)
+
+
+@wp.func
+def file_spectrum(
+    pages: SpectrumPages, voxel: int, row: int, node: int, weight: float, dose: wp.int64
+):
+    """Share a deposit between ``node`` and the next, in whole quanta; return what was lost.
+
+    ``row`` is ``2 * particle + stopped``.
+    """
+    upper = wp.int64(wp.rint(wp.float64(dose) * wp.float64(weight)))
+    lost = _file_node(pages, voxel, row, node, dose - upper)
+    return lost + _file_node(pages, voxel, row, node + 1, upper)
 
 
 @wp.func
@@ -264,6 +356,50 @@ def compact_blocks(
         sigma[k] = wp.float64(0.0)
         for c in range(scores.n):
             tally.extra[k, c] = wp.int64(0)
+
+
+# --- spectra -----------------------------------------------------------------------------
+
+
+@wp.kernel
+def count_pages(pages: SpectrumPages, filled: wp.array(dtype=int)):
+    """Count the entries of each slot."""
+    slot = wp.tid()
+    n = int(0)  # noqa: UP018, RUF046 - a dynamic loop variable for Warp
+    if pages.key[slot] != 0:
+        for i in range(PAGE):
+            if pages.quanta[slot * PAGE + i] != wp.int64(0):
+                n += 1
+    filled[slot] = n
+
+
+@wp.kernel
+def compact_pages(
+    pages: SpectrumPages,
+    offset: wp.array(dtype=int),
+    voxel: wp.array(dtype=int),
+    entry: wp.array(dtype=int),
+    quanta: wp.array(dtype=wp.int64),
+):
+    """Write a slot's entries as (voxel, entry of the voxel, quanta), and free it."""
+    slot = wp.tid()
+    if pages.key[slot] == 0:
+        return
+    page = pages.key[slot] - 1
+    pages.key[slot] = 0
+    rows = 2 * pages.particles
+    row = page // pages.per_axis % rows
+    base = page // pages.per_axis // rows * PAGE_VOXELS
+    first = row * pages.nodes + page % pages.per_axis * PAGE_NODES
+    cursor = offset[slot]
+    for i in range(PAGE):
+        q = pages.quanta[slot * PAGE + i]
+        if q != wp.int64(0):
+            voxel[cursor] = base + i // PAGE_NODES
+            entry[cursor] = first + i % PAGE_NODES
+            quanta[cursor] = q
+            cursor += 1
+            pages.quanta[slot * PAGE + i] = wp.int64(0)
 
 
 # --- forward runs --------------------------------------------------------------------

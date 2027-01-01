@@ -14,7 +14,8 @@ import numpy.typing as npt
 from scipy.sparse import csc_array
 
 from pyradmc.scoring.dij import DijResult
-from pyradmc.scoring.ions import Quantity, ScoreTable
+from pyradmc.scoring.ion_spectrum import IonSpectrum
+from pyradmc.scoring.ions import IonScorer, Quantity, ScoreTable
 
 __all__ = [
     "MEV_PER_G_TO_GY",
@@ -51,6 +52,8 @@ class IonProvenance:
     """What was scored beside dose, models and parameters included."""
     scorer_digest: str
     """Hash of the numbers the scorers gave; it tells two models apart whatever they are called."""
+    spectrum: str = ""
+    """The spectrum that was kept, if any."""
 
 
 def _ratio(numerator: FloatArray, denominator: FloatArray) -> FloatArray:
@@ -98,6 +101,16 @@ class IonResult:
     n_histories: int
     n_batches: int
     provenance: IonProvenance | None
+    spectrum: IonSpectrum | None = None
+    """Energy spectrum per voxel, from an engine that was asked for one."""
+
+    def apply(
+        self, *scorers: IonScorer, tissue: npt.ArrayLike | None = None
+    ) -> dict[str, FloatArray]:
+        """Form the quantities of ``scorers`` from the spectrum: :meth:`IonSpectrum.apply`."""
+        if self.spectrum is None:
+            raise ValueError("the run was made without a spectrum: give the engine spectrum=")
+        return self.spectrum.apply(*scorers, tissue=tissue)
 
 
 class IonBatchTally:
@@ -137,8 +150,9 @@ class IonBatchTally:
         ]
 
     def finalize(
-        self, books: Mapping[str, float], n_histories: int, provenance: IonProvenance | None
-    ) -> IonResult:
+        self, books: Mapping[str, float], n_histories: int, provenance: IonProvenance | None,
+        spectrum: IonSpectrum | None = None,
+    ) -> IonResult:  # fmt: skip
         """Combine the batches; ``books`` holds the energy totals by field name."""
         n = self._n
         mean, square, cross = self._sum / n, self._square / n, self._cross / n
@@ -173,6 +187,7 @@ class IonBatchTally:
             n_histories=n_histories,
             n_batches=n,
             provenance=provenance,
+            spectrum=spectrum,
         )
 
 
