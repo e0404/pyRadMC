@@ -6850,3 +6850,60 @@ use the same tables. The CT import assigns no material above cortical bone (mean
 jaws and MLC leaves are not voxels. The analytic set raises for tungsten as before.
 
 **Open.** The shape itself, and its effect on dose, which was not measured.
+
+## Shared terms in the GS table build, 2027-01-01
+
+**Question.** A first run on the tabulated (EPICS) set builds one Goudsmit-Saunderson grid per
+composition, 83 s each. Can it be faster with the same tables?
+
+**Cause.** Two thirds of the nodes use the planar construction, and with the spin factor nearly all
+of such a node's time went into Bessel integrals of `q` and `q / sqrt(eta)`. They were recomputed at
+every node because each node had its own `q` window.
+
+**Change.**
+
+- All planar nodes are sampled on one `q` grid: the same step (0.005 in `ln q`) and upper edge
+  (1e3), with a lower edge at or below the former one. The integrals then depend on eta alone. The spin
+  factor is linear in `(a, b)`, so two arrays per eta serve every step length and every material.
+- The Legendre moments of the spin laws are sums of three ladders per eta, for the same reason.
+- The Fourier phase of the transform is computed once, and the transforms are real.
+- `int_0^z J_0` up to `z = 40` is a 32-point midpoint sum of Bessel's integral (3e-15 off) and no
+  longer uses SciPy's `struve`. Gauss-Legendre quadrature was tried first: its nodes depend on the
+  NumPy version, and the 100-point rule is 4e-15 off in 2.3.5 but 1e-13 in 2.2.6. In SciPy 1.17.1 `struve(0, z)` makes the integral 1e-12 wrong for `z` in 25 to 29
+  and is NaN within 1e-6 (relative) of `z = 25.765358`.
+
+The composed nodes (Monte Carlo with a fixed seed) are untouched: a different random stream would move
+them by their sampling noise. Interpolating between materials in `(a, b)` was not done, as it would be a
+new approximation.
+
+**A defect found on the way.** One cortical bone node of the version 3 table (eta 1.4e-7, 11 to 14
+MeV; mean squared angle 2.7e-9) hit that NaN and was stored as a row of zeros: an electron drawing
+from it did not scatter. Only a step cut almost at once by a voxel face is that short. The node now has its table,
+and a planar node that is not finite raises instead of being stored.
+
+**Time.** Cold builds, 20 MeV window (35 x 142 nodes), 16 workers, one idle laptop:
+
+| | before | after |
+|---|---|---|
+| water | 83 s | 29 to 30 s |
+| water, cortical bone and lung | 254 s | 73 to 78 s |
+
+What remains is mostly the composed nodes and the series nodes, which do not share between materials.
+
+**Tables.** All 4970 nodes of the water, cortical bone and spin-free grids, version 4 against 3, bins above
+1e-3 of the node's mean:
+
+| construction | nodes (water) | largest relative change |
+|---|---|---|
+| planar | 3279 | 1e-5 (the step's own error is 2e-5) |
+| composed | 165 | bit-identical |
+| series | 1526 | 2e-13; bit-identical without the spin factor |
+
+The zero bone node is excluded.
+
+**Dose.** 12 MeV electrons on water, cortical bone and lung slabs (EPICS set, 3.6e7 histories each, the same
+seeds): laterally integrated depth dose within 0.002 % of its maximum everywhere (standard error
+0.0015 % there), integral within 1e-4 %. The GS validation tests pass unchanged.
+
+**Decision.** Construction version 4; earlier files are not read, so each composition is built once
+more.

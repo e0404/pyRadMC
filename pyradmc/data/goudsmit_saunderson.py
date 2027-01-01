@@ -75,6 +75,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -489,6 +490,11 @@ def screened_rutherford_moments(eta: float, l_max: int) -> np.ndarray:
     return moments
 
 
+_SHARED_ETAS: int = 128
+"""Eta columns whose material-independent terms stay in memory: more than the widest window
+has, so that the next material's grid finds them. About 130 kB each (planar) and 25 kB
+(moments)."""
+
 SpinCoefficients = tuple[float, float]
 """``(a, b)`` of the McKinley-Feshbach factor ``R = 1 - a s^2 + b s (1 - s)``."""
 
@@ -541,21 +547,16 @@ def spin_mean_factor(eta: float, a: float, b: float) -> float:
     return _spin_integrals(eta, a, b)[0] / _spin_integrals(eta, 0.0, 0.0)[0]
 
 
-def spin_screened_rutherford_moments(eta: float, a: float, b: float, l_max: int) -> np.ndarray:
-    r"""Legendre moments ``G_l`` of screened Rutherford times the spin factor.
+@lru_cache(maxsize=_SHARED_ETAS)
+def _spin_moment_terms(eta: float, l_max: int) -> npt.NDArray[np.float64]:
+    r"""``(3, l_max + 1)``: ``int (1 - P_l) d xi`` weighted by ``1``, ``-s^2`` and ``s (1 - s)``.
 
-    The quadrature of :func:`screened_rutherford_moments` (uniform in
-    ``t = ln((xi + eta)/eta)``, ``xi`` the spin-free CDF variable), each node
-    weighted by ``R(mu) / <R>``: the measure of the spin-free law times the density
-    ratio, normalized in closed form (:func:`spin_mean_factor`). ``R`` has a
-    square-root edge only at ``mu = 1``, where ``s -> 0`` and the term it
-    multiplies vanishes. ``1 - P_l`` is summed directly rather than as a
-    difference of sums, which keeps ``G_1`` accurate where it is ``1e-8``.
+    The factor ``R = 1 - a s^2 + b s (1 - s)`` is linear in ``(a, b)``, so these three
+    ladders at one ``eta`` serve every material. The quadrature of
+    :func:`screened_rutherford_moments` (uniform in ``t = ln((xi + eta)/eta)``, ``xi`` the
+    spin-free CDF variable). ``1 - P_l`` is summed directly rather than as a
+    difference of sums, which keeps ``G_1`` accurate where it is ``1e-8``. Read-only.
     """
-    if eta <= 0.0:
-        raise ValueError(f"screening parameter must be positive, got {eta}")
-    if l_max < 0:
-        raise ValueError(f"l_max must be non-negative, got {l_max}")
     t_max = np.log((1.0 + eta) / eta)
     t = (np.arange(_QUADRATURE_POINTS) + 0.5) * (t_max / _QUADRATURE_POINTS)
     exp_t = np.exp(t)
@@ -563,22 +564,39 @@ def spin_screened_rutherford_moments(eta: float, a: float, b: float, l_max: int)
     one_minus_mu = 2.0 * eta * (1.0 - xi) / (xi + eta)
     mu = 1.0 - one_minus_mu
     s = np.sqrt(0.5 * one_minus_mu)
-    factor = (1.0 - a * s * s + b * s * (1.0 - s)) / spin_mean_factor(eta, a, b)
-    weight = eta * exp_t * (t_max / _QUADRATURE_POINTS) * factor
+    measure = eta * exp_t * (t_max / _QUADRATURE_POINTS)
+    weights = np.stack((measure, -measure * s * s, measure * s * (1.0 - s)))
 
-    moments = np.empty(l_max + 1)
-    moments[0] = 0.0
+    terms = np.zeros((3, l_max + 1))
     # D_l = 1 - P_l(mu) by its own recurrence in y = 1 - mu, which follows from
     # Bonnet's: D_{l+1} = ((2l+1) y + (2l+1)(1-y) D_l - l D_{l-1}) / (l+1). No
     # cancellation where y is 1e-9 and 1 - P_l would be a difference of ones.
     d_prev = np.zeros_like(mu)
     d_curr = one_minus_mu.copy()
     for ell in range(1, l_max + 1):
-        moments[ell] = float(np.dot(d_curr, weight))
+        terms[:, ell] = weights @ d_curr
         d_prev, d_curr = (
             d_curr,
             ((2 * ell + 1) * (one_minus_mu + mu * d_curr) - ell * d_prev) / (ell + 1),
         )
+    terms.flags.writeable = False
+    return terms
+
+
+def spin_screened_rutherford_moments(eta: float, a: float, b: float, l_max: int) -> np.ndarray:
+    r"""Legendre moments ``G_l`` of screened Rutherford times the spin factor.
+
+    The measure of the spin-free law times the density ratio ``R(mu) / <R>``, normalized in
+    closed form (:func:`spin_mean_factor`). ``R`` has a square-root edge only at ``mu = 1``,
+    where ``s -> 0`` and the term it multiplies vanishes. The integrals are
+    :func:`_spin_moment_terms`.
+    """
+    if eta <= 0.0:
+        raise ValueError(f"screening parameter must be positive, got {eta}")
+    if l_max < 0:
+        raise ValueError(f"l_max must be non-negative, got {l_max}")
+    unit, square, edge = _spin_moment_terms(eta, l_max)
+    moments: np.ndarray = (unit + a * square + b * edge) / spin_mean_factor(eta, a, b)
     return moments
 
 
@@ -946,7 +964,8 @@ See docs/decisions.md, "Clinical-screening GS nodes, 2026-12-10".
 """
 
 _PLANAR_LOG_STEP: float = 0.005
-"""Grid step in ``ln x`` of the planar construction's Hankel transform and CDF.
+"""Grid step in ``ln x`` of the planar construction's Hankel transform and CDF, the same at
+every node.
 
 ``x`` is the deflection in units of the screening angle. The transform is spectrally
 accurate on this grid (absolute error 1e-15 against closed-form pairs, unchanged at
@@ -954,10 +973,11 @@ half the step), and a CDF taken linear in ``1 - mu`` between nodes ``e^{0.01}`` 
 in ``1 - mu`` integrates a ``(1 - mu)^-2`` tail to ``0.01^2 / 6`` relative."""
 
 _PLANAR_Q_MIN: float = 1.0e-9
-"""Lower edge of the transform window in ``q``, times ``beta`` (see
-:func:`_planar_cumulative`): the subtracted integrand is ``O(Lambda q^2)`` there,
-below 1e-18. It also sets the largest ``x`` computed, ``beta / 1e-9``, beyond the
-backscatter limit ``1 / sqrt(eta)`` for every screening parameter above 1e-18."""
+"""Lower edge the transform window in ``q`` has to reach, times ``beta`` (see
+:func:`_planar_cumulative`; the common grid goes lower): the subtracted integrand is
+``O(Lambda q^2)`` there, below 1e-18. It also sets the largest ``x`` computed,
+``beta / 1e-9``, beyond the backscatter limit ``1 / sqrt(eta)`` for every screening
+parameter above 1e-18."""
 
 _PLANAR_Q_MAX: float = 1.0e3
 """Upper edge of the transform window in ``q``: the integrand decays as ``e^{-q}``
@@ -1004,26 +1024,30 @@ _INTEGRAL_J0_SWITCH: float = 40.0
 """Above this the asymptotic series of :func:`_integral_j0` is below 1e-15 off."""
 
 
+_J0_SINES = np.sin((np.arange(32) + 0.5) * (0.5 * math.pi / 32))
+"""``sin theta`` at 32 midpoints of a quarter turn, for :func:`_integral_j0`."""
+
+
 def _integral_j0(z: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    r"""Return ``int_0^z J_0(u) du`` within 3e-14.
+    r"""Return ``int_0^z J_0(u) du`` within 1e-14.
 
-    Not ``scipy.special.itj0y0``: SciPy 1.13 to 1.16 return values of order 1e10 above
-    ``z = 20``. Up to ``z = 40`` the Struve form (Abramowitz & Stegun 11.1.7),
+    Up to ``z = 40`` from Bessel's integral,
+    ``(2 / pi) int_0^{pi/2} sin(z sin t) / sin t dt``, by the midpoint rule: the integrand
+    is analytic and periodic, so 32 equal weights are exact to rounding. Gauss-Legendre
+    nodes are not: NumPy 2.2's 100-point rule is 1e-13 off. Neither closed form SciPy
+    offers will do: ``itj0y0`` returned values of order 1e10 above ``z = 20`` in
+    SciPy 1.13 to 1.16, and ``struve(0, z)`` of SciPy 1.17 is off by 1e-12 for ``z`` in 25
+    to 29 and NaN within 1e-6 (relative) of ``z = 25.765358``.
 
-    .. math:: z J_0 + \frac{\pi z}{2} \bigl[J_1 H_0 - J_0 H_1\bigr],
-
-    above it ``1 - int_z^inf J_0 = 1 - J_1 A - J_0 B`` with ``A = sum_k a_k z^{-2k}``,
+    Above it ``1 - int_z^inf J_0 = 1 - J_1 A - J_0 B`` with ``A = sum_k a_k z^{-2k}``,
     ``B = sum_k b_k z^{-(2k+1)}``. Differentiating gives ``a_0 = -1``,
     ``b_k = -(2k + 1) a_k``, ``a_{k+1} = (2k + 1) b_k``.
     """
-    from scipy.special import j0, j1, struve
+    from scipy.special import j0, j1
 
     out = np.empty_like(z)
     small = z <= _INTEGRAL_J0_SWITCH
-    zs = z[small]
-    out[small] = zs * j0(zs) + 0.5 * math.pi * zs * (
-        j1(zs) * struve(0, zs) - j0(zs) * struve(1, zs)
-    )
+    out[small] = np.mean(np.sin(z[small][:, None] * _J0_SINES) / _J0_SINES, axis=1)
     zl = z[~small]
     inverse = 1.0 / zl
     power = np.ones_like(zl)
@@ -1200,6 +1224,17 @@ def _hankel_q_minus_p1(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     return out
 
 
+def _planar_spin_integrals(
+    q: npt.NDArray[np.float64], eta: float
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """``I_2``, ``I_3`` of :func:`_planar_spin_correction` and ``G_3(q x_m)``; no material."""
+    qx = q / math.sqrt(eta)
+    g3 = _bessel_g3(qx)
+    i2 = q * _bessel_f1(qx) - _hankel_q_minus_p1(q)
+    i3 = _bessel_f2(qx) - _log_k0_subtracted(q) - 0.5 * _one_minus_unit_chi(q) + 2.0 * q * q * g3
+    return i2, i3, g3
+
+
 def _planar_spin_correction(
     q: npt.NDArray[np.float64], eta: float, a: float, b: float
 ) -> npt.NDArray[np.float64]:
@@ -1226,6 +1261,7 @@ def _planar_spin_correction(
         I_2 = q F_1(q x_m) - (q - P_1(q)), \qquad
         I_3 = F_2(q x_m) - D(q) - \tfrac12 (1 - qK_1(q)) + 2q^2 G_3(q x_m).
 
+    (:func:`_planar_spin_integrals`).
     The parts beyond ``x_m`` are kept to ``x^-3`` (the leading term of each tail);
     what is dropped is relative ``O(eta)`` of ``C``, pinned against direct
     quadrature in ``tests/unit/test_gs_spin_factor.py``.
@@ -1234,17 +1270,9 @@ def _planar_spin_correction(
     at 180 degrees. :func:`_planar_cumulative` continues it past the disk (see
     there); the continuation is :func:`_planar_spin_continuation`.
     """
-    x_m = 1.0 / math.sqrt(eta)
+    i2, i3, _ = _planar_spin_integrals(q, eta)
     c1 = b * math.sqrt(eta)
     c2 = (a + b) * eta
-    qx = q * x_m
-    i2 = q * _bessel_f1(qx) - _hankel_q_minus_p1(q)
-    i3 = (
-        _bessel_f2(qx)
-        - _log_k0_subtracted(q)
-        - 0.5 * _one_minus_unit_chi(q)
-        + 2.0 * q * q * _bessel_g3(qx)
-    )
     out: npt.NDArray[np.float64] = 2.0 * c1 * i2 - 2.0 * c2 * i3
     return out
 
@@ -1261,6 +1289,71 @@ def _planar_spin_continuation(
     measured as a 1e-4 error in the first moment) leaves only a kink.
     """
     out: npt.NDArray[np.float64] = -2.0 * a * q * q * _bessel_g3(q / math.sqrt(eta))
+    return out
+
+
+def _planar_grid_size(beta: float) -> int:
+    """Nodes of the common ``q`` grid a planar node of width ``beta`` needs, a power of two.
+
+    The grid ends at :data:`_PLANAR_Q_MAX` and has to start at or below
+    ``_PLANAR_Q_MIN / beta``.
+    """
+    span = math.log(_PLANAR_Q_MAX) - math.log(_PLANAR_Q_MIN / beta)
+    return 1 << math.ceil(math.log2(span / _PLANAR_LOG_STEP))
+
+
+@lru_cache(maxsize=4)
+def _planar_q_grid(n: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """``q`` at ``n`` log-midpoints below :data:`_PLANAR_Q_MAX`, and ``1 - q K_1(q)`` there.
+
+    One grid for every node, whatever its ``eta`` and ``Lambda``, so that what depends on
+    ``q`` and ``eta`` alone is computed once. Read-only.
+    """
+    s_max = math.log(_PLANAR_Q_MAX)
+    q = np.exp(s_max - (n - np.arange(n) - 0.5) * _PLANAR_LOG_STEP)
+    unit = _one_minus_unit_chi(q)
+    q.flags.writeable = unit.flags.writeable = False
+    return q, unit
+
+
+@lru_cache(maxsize=_SHARED_ETAS)
+def _planar_spin_terms(
+    eta: float, n: int
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return what multiplies ``a`` and ``b`` in the spin correction plus its continuation.
+
+    :func:`_planar_spin_correction` and :func:`_planar_spin_continuation` are linear in
+    ``(a, b)``; these coefficients on :func:`_planar_q_grid` serve every step length and
+    material at one ``eta``. Evaluating them is thirty times a node's other work. Read-only.
+    """
+    q, _ = _planar_q_grid(n)
+    i2, i3, g3 = _planar_spin_integrals(q, eta)
+    term_a = -2.0 * eta * i3 - 2.0 * q * q * g3
+    term_b = 2.0 * math.sqrt(eta) * i2 - 2.0 * eta * i3
+    term_a.flags.writeable = term_b.flags.writeable = False
+    return term_a, term_b
+
+
+@lru_cache(maxsize=8)
+def _hankel_phase(n: int, delta: float) -> npt.NDArray[np.complex128]:
+    """Conjugate Fourier phase of the kernel ``e^t J_1(e^t)``, zero-padded period ``2 n``."""
+    from scipy.special import loggamma
+
+    w = (2.0 * np.pi * np.fft.rfftfreq(2 * n, d=delta)).astype(np.complex128)
+    phase: npt.NDArray[np.complex128] = np.conj(
+        np.exp(-1j * w * math.log(2.0) + loggamma(1.0 - 0.5j * w) - loggamma(1.0 + 0.5j * w))
+    )
+    phase.flags.writeable = False
+    return phase
+
+
+def _hankel_exceedance_samples(h: npt.NDArray[np.float64], delta: float) -> npt.NDArray[np.float64]:
+    """:func:`_hankel_exceedance_transform` of samples ``delta`` apart in ``ln q``."""
+    n = h.size
+    # T(r_m) at r_m = -s_m is a circular correlation, conj(K^) H^ transformed back:
+    # the phases of the window's origin cancel between the two transforms.
+    t = np.fft.irfft(_hankel_phase(n, delta) * np.fft.rfft(h, 2 * n), 2 * n)[:n]
+    out: npt.NDArray[np.float64] = t[::-1]
     return out
 
 
@@ -1290,21 +1383,9 @@ def _hankel_exceedance_transform(
     ``n`` nodes beyond either window edge, since the correlation is circular over
     the zero-padded period.
     """
-    from scipy.special import loggamma
-
     delta = (s_max - s_min) / n
     s = s_min + (np.arange(n) + 0.5) * delta
-    period = 2 * n
-    omega = 2.0 * np.pi * np.fft.fftfreq(period, d=delta)
-    padded = np.zeros(period)
-    padded[:n] = h(np.exp(s))
-    h_hat = np.fft.fft(padded) * delta * np.exp(-1j * omega * s[0])
-    w = omega.astype(np.complex128)
-    k_hat = np.exp(-1j * w * math.log(2.0) + loggamma(1.0 - 0.5j * w) - loggamma(1.0 + 0.5j * w))
-    # T(r) at r_m = -s_m: (1 / period) sum_k K^(w_k) conj(h^(w_k)) e^{i w_k r_m}.
-    spectrum = k_hat * np.conj(h_hat) * np.exp(-1j * omega * s[0])
-    t = np.fft.fft(spectrum)[:n].real / (period * delta)
-    return np.exp(-s)[::-1], t[::-1]
+    return np.exp(-s)[::-1], _hankel_exceedance_samples(h(np.exp(s)), delta)
 
 
 def _planar_cumulative(
@@ -1367,6 +1448,9 @@ def _planar_cumulative(
     ``e^{-M}``. The correction is ``O(q^2)`` without a logarithm at small ``q``, so
     the subtracted tail keeps its form with ``c = 1 - e^{-M}`` and
     ``beta^2 = Lambda'/c``; ``spin=None`` is that construction with no correction.
+
+    Every node is sampled on one ``q`` grid (:func:`_planar_q_grid`), which is what lets the
+    Bessel functions of ``q`` and ``eta`` be shared (:func:`_planar_spin_terms`).
     """
     if spin is None:
         lam_p = lam * (1.0 + eta)
@@ -1378,21 +1462,17 @@ def _planar_cumulative(
     c = -math.expm1(-mass)
     beta = math.sqrt(lam_p / c)
 
-    def subtracted(q: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        exponent = _one_minus_unit_chi(q)
-        if spin is not None:
-            exponent = (
-                exponent
-                + _planar_spin_correction(q, eta, spin[0], spin[1])
-                + _planar_spin_continuation(q, eta, spin[0])
-            )
-        one_minus_phi = -np.expm1(-lam_p * exponent)
-        return one_minus_phi - c * _one_minus_unit_chi(beta * q)
-
-    s_min = math.log(_PLANAR_Q_MIN / beta)
-    s_max = math.log(_PLANAR_Q_MAX)
-    n = 1 << math.ceil(math.log2((s_max - s_min) / _PLANAR_LOG_STEP))
-    x, remainder = _hankel_exceedance_transform(subtracted, s_min, s_max, n)
+    n = _planar_grid_size(beta)
+    q, unit = _planar_q_grid(n)
+    exponent = unit
+    if spin is not None:
+        term_a, term_b = _planar_spin_terms(eta, n)
+        exponent = unit + spin[0] * term_a + spin[1] * term_b
+    one_minus_phi = -np.expm1(-lam_p * exponent)
+    remainder = _hankel_exceedance_samples(
+        one_minus_phi - c * _one_minus_unit_chi(beta * q), _PLANAR_LOG_STEP
+    )
+    x = 1.0 / q[::-1]
 
     def exceedance(
         at: npt.NDArray[np.float64], rem: npt.NDArray[np.float64]
@@ -1408,6 +1488,12 @@ def _planar_cumulative(
     cdf = (1.0 - exceed) / f_max
     y = np.concatenate(([0.0, 0.0], 2.0 * eta * x[inside] ** 2, [2.0]))
     cumulative = np.concatenate(([0.0, math.exp(-mass) / f_max], cdf, [1.0]))
+    if not np.isfinite(cumulative).all():
+        # Condensed, this would be a table of zeros: an electron that does not scatter.
+        raise FloatingPointError(
+            f"planar multiple-scattering law is not finite at eta={eta!r}, Lambda={lam!r}, "
+            f"spin={spin!r}; a special function of this SciPy version failed there"
+        )
     # Numerical guard, not physics: the transform's 1e-15 absolute noise must not
     # hand the condensation a CDF outside [0, 1] or a decreasing step.
     np.clip(cumulative, 0.0, 1.0, out=cumulative)
@@ -1846,7 +1932,7 @@ _grid_cache: dict[tuple[int | float | str, ...], GSGridTables] = {}
 _grid_cache_lock = threading.Lock()
 
 
-_GS_GRID_CACHE_VERSION: int = 3
+_GS_GRID_CACHE_VERSION: int = 4
 """Version of the table construction and stored format, for the grid cache key.
 
 **Bump this when the stored format or a node's table contents change**: the
@@ -1859,6 +1945,10 @@ rows gained the widest-bin parameter and the planar construction replaced the
 nodes at VHEE screening; its legacy nodes were bit-identical to version 1.
 Version 3 (2026-12-10) adds bounded planar clinical composition and fits a
 widest-bin law to remaining legacy nodes. Version-2 grids cannot be reused.
+Version 4 (2027-01-01) samples every planar node on one ``q`` grid and takes the spin laws'
+moments from shared integrals: planar bin means above 1e-3 of the node's mean move by at most
+1e-5 relative, spin series nodes by 2e-13, and composed nodes are bit-identical. It also
+replaces a node that version 3 could store as zeros (:func:`_integral_j0`).
 A grid built with a spin law (:class:`McKinleyFeshbachLaw`) is keyed on this plus
 :data:`_GS_SPIN_CONSTRUCTION_VERSION` and the law's identity, in its own file; the
 screened-Rutherford key is unchanged by the law's existence.

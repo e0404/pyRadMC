@@ -459,6 +459,12 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Fixed
 
+- **A multiple-scattering table of zeros in cortical bone (EPICS set).** SciPy 1.17's Struve
+  function is NaN in a narrow interval; one node of the bone grid hit it, and an electron drawing
+  from that node (11 to 14 MeV, steps too short to matter away from voxel faces) did not
+  scatter. The tables no longer use that function, and a node that is not finite raises. Dose
+  on water, bone and lung slabs at 12 MeV: unchanged within 0.002 % of the maximum.
+
 - A CUDA run on more than one worker thread (`concurrent_batches` above 1, or several
   `devices`) could hang for ever, without an error, at its first launches. Warp's first
   lookup of a kernel writes to a table it does not lock (seen in Warp 1.16.0), and two
@@ -879,6 +885,13 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   the reference engine, which inverts one grid exactly, is unchanged by this item.
 
 ### Changed
+
+- **Multiple-scattering tables build about three times faster on the EPICS set.** A cold 20 MeV
+  window takes 30 s instead of 83 s for water, and 75 s instead of 254 s for water, cortical
+  bone and lung (16 workers). Bin means move by at most 1e-5 relative; 12 MeV electron dose on
+  slabs is unchanged within 0.002 % of its maximum. GS cache version 4: each composition is
+  built once more on the next run. Recorded in docs/decisions.md ("Shared terms in the GS table
+  build").
 
 - **Bremsstrahlung photons leave at the angle of Koch-Motz formula 2BS (2026-12-24); every
   default electron dose moves slightly in its bremsstrahlung tail, on both backends.**

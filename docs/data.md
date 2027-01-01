@@ -149,9 +149,10 @@ resolution, planar constants and clinical angular boundary. Version 3 (2026-12-1
 adopts bounded planar clinical composition and fits the widest-bin tail on
 remaining legacy nodes; this construction change moves clinical dose, as recorded
 in the [measurement and integration decision](decisions.md#clinical-screening-gs-integration-2026-12-10).
-Neither version-1 nor version-2 files are reused. The first run builds fresh
-tables: the measured 51 x 153 node clinical window took about 55 s with 16 workers
-and occupied 32 MB. Geometry and source changes then extend its window.
+Version 4 (2027-01-01) shares the costly integrals between nodes and materials and moves no
+dose measurably ([decision](decisions.md#shared-terms-in-the-gs-table-build-2027-01-01)).
+Files of earlier versions are not reused, so the first run after an update builds fresh
+tables. Geometry and source changes then extend the window.
 Builds made through build_gs_grid with explicit grid-constant overrides remain
 in memory. A
 cache write failure in either backend logs a warning and retains the tables in memory.
@@ -162,9 +163,16 @@ material composition (see the
 has its own file beside the screened-Rutherford one, keyed by the same identity plus
 the law's construction version and composition; the analytic source's file is
 unchanged. A first tabulated run therefore builds one grid per distinct material
-present: for a 20 MeV window, 82 s with 16 workers for water alone (37 s for the
-spin-free grid) and 254 s for water, cortical bone and lung, 22 MB per law on disk.
+present: for a 20 MeV window with 16 workers, about 30 s for water alone and 75 s for
+water, cortical bone and lung, 22 MB per law on disk.
 Warp uploads one block of eta columns per law.
+
+**When a table is built.** On the tabulated source, once for every elemental composition
+the cache has not seen. The composition must match exactly: a changed weight fraction is a
+new law and a new file. A new element matters only through the composition it is part of.
+Mass density, mean excitation energy and the geometry are not part of the identity. The analytic
+source has one grid for all materials. A higher beam energy, a lower cutoff or longer
+steps can widen the window; then only the missing nodes are built.
 
 **Nothing evicts a superseded identity.** A changed construction version, build
 constant or NumPy feature release writes a new file and leaves the previous one in

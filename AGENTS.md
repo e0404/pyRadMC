@@ -800,7 +800,8 @@ These outlive the work that produced them. Each is a live constraint, not histor
     error that the atom partly cancelled, not a table error. The fraction stays
     0.20 and electron output remains uncertified until an external benchmark
     shows whether the dose moved toward measurement.
-  - Construction identity is version 3: version-2 files must never be reused.
+  - Construction identity is version 4 (version 3 until 2027-01-01): files of earlier
+    versions must never be reused.
     Any further construction, boundary or row-format change bumps the identity
     and needs the clinical spherical-oracle and dose-effect tests, the existing
     VHEE step-invariance tests and the device/host tail-sampling test. The former
@@ -906,8 +907,11 @@ These outlive the work that produced them. Each is a live constraint, not histor
     its own GS grid: one persistent file per law, and on Warp one block of eta
     columns per law in the uploaded grid, reached through a `log_eta` row shifted by
     whole nodes (`build_gs_material_grid`; no `Tables` field, no kernel change).
-  - Cost: a cold build per distinct present composition (82 s with 16 workers for a
-    20 MeV water window, against 37 s spin-free), and device memory for one block per
+  - Cost: a cold build per distinct present composition (about 30 s with 16 workers for a
+    20 MeV water window, 75 s for water, bone and lung; 83 and 254 s before the shared terms
+    of 2027-01-01, docs/decisions.md). Every planar node is sampled on one `q` grid so that
+    its Bessel integrals depend on eta alone; a node-dependent grid would undo that. A
+    planar node that is not finite raises, it is never stored. Also device memory for one block per
     law (about 11 MB float32 each at 20 MeV). CUDA wall time: 1.00 on one material,
     1.03 on water/bone/lung slabs (three blocks). The screened-
     Rutherford grid, its cache file and the analytic set are bit-identical to before.
