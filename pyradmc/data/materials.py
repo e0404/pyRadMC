@@ -10,7 +10,9 @@ fit is a calibration, and each material carries its own calibration points).
 
 Materials are referred to everywhere by integer index (see
 :class:`pyradmc.data.interface.CrossSectionSource`); the index crosses unchanged into
-kernels, where a Python object cannot.
+kernels, where a Python object cannot. Which material an index names is the business of
+the :class:`~pyradmc.data.material_table.MaterialTable` that travels with it; this
+registry is the default table, and the indices below are positions in it.
 
 Data provenance:
 
@@ -24,7 +26,7 @@ Data provenance:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 __all__ = [
@@ -148,6 +150,8 @@ class MaterialData:
         electron field) from 1.25 MeV to 1 GeV, ascending, the nodes of the analytic
         source's pair interpolation. Empty for a material the analytic source does not
         answer for (tungsten, whose K edge lies above PCUT).
+    source
+        Where the values come from, as free text. It takes no part in comparisons.
     """
 
     name: str
@@ -160,6 +164,7 @@ class MaterialData:
     radiative_high_anchors: tuple[tuple[float, float], ...] = ()
     photoelectric_anchors: tuple[tuple[float, float], ...] = ()
     pair_anchors: tuple[tuple[float, float], ...] = ()
+    source: str = field(default="", compare=False)
 
 
 WATER: int = 0

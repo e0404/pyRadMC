@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -52,6 +53,7 @@ from numpy.typing import NDArray
 
 from pyradmc.data.handles import Table1D
 from pyradmc.data.interface import CrossSectionSource
+from pyradmc.data.materials import MATERIALS
 from pyradmc.geometry import mucache
 from pyradmc.geometry.source import BeamletSource, Primary, Source
 from pyradmc.rng import RNGState
@@ -940,6 +942,23 @@ class _RayWeightModel(ABC):
         return float(factors[0])
 
 
+def check_device_materials(cross_sections: CrossSectionSource, materials: Iterable[int]) -> None:
+    """Refuse a source whose table moves a material a head component names.
+
+    Jaws, leaves, filters and the air of the head are given by registry index
+    (:data:`~pyradmc.data.materials.TUNGSTEN`, ...). Their source may have a table of its
+    own as long as it keeps the registry's entry at each index used here.
+    """
+    table = cross_sections.material_table
+    for index in materials:
+        if index < min(len(table), len(MATERIALS)) and table[index] != MATERIALS[index]:
+            raise ValueError(
+                f"head components name materials by registry index, where {index} is "
+                f"{MATERIALS[index].name!r}, but this cross-section source has "
+                f"{table[index].name!r} there; give the head a source over the registry"
+            )
+
+
 class _StackTransmission(_RayWeightModel):
     """Narrow-beam transmission through a stack: ``exp(-sum_i (mu/rho)_i(E) rho_i t_i)``.
 
@@ -973,6 +992,7 @@ class _StackTransmission(_RayWeightModel):
                 f"cross-section source ({cross_sections.n_materials} materials); "
                 "device materials like tungsten need the tabulated backend"
             )
+        check_device_materials(cross_sections, stack.materials)
         if not 0.0 < e_min < e_max:
             raise ValueError(f"need 0 < e_min < e_max, got {e_min}, {e_max}")
         self._stack = stack

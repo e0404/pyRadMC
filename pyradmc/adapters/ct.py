@@ -32,7 +32,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
-from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, LUNG, MATERIALS, WATER
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, LUNG, WATER
 from pyradmc.geometry.grid import VoxelGrid
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ _DEFAULT_MATERIAL_INDICES: tuple[int, ...] = (AIR, LUNG, ADIPOSE, WATER, CORTICA
 
 @dataclass(frozen=True)
 class HounsfieldCalibration:
-    """A CT-number calibration: HU -> mass density and HU -> registry material.
+    """A CT-number calibration: HU -> mass density and HU -> material.
 
     Attributes
     ----------
@@ -76,15 +77,18 @@ class HounsfieldCalibration:
     material_thresholds
         Ascending HU cut points. ``n`` thresholds define ``n + 1`` bins.
     material_indices
-        The registry material index for each bin, low-HU to high-HU; length must be
-        ``len(material_thresholds) + 1``. Each must be a valid index into
-        :data:`pyradmc.data.materials.MATERIALS`.
+        The material index for each bin, low-HU to high-HU; length must be
+        ``len(material_thresholds) + 1``. Each must be a row of ``material_table``.
+    material_table
+        The table the indices point into, the registry by default. The grids made with
+        this calibration carry it.
     """
 
     density_hu: tuple[float, ...]
     density_values: tuple[float, ...]
     material_thresholds: tuple[float, ...]
     material_indices: tuple[int, ...]
+    material_table: MaterialTable = DEFAULT_MATERIAL_TABLE
     _density_hu_arr: npt.NDArray[np.float64] = field(init=False, repr=False, compare=False)
     _density_val_arr: npt.NDArray[np.float64] = field(init=False, repr=False, compare=False)
     _threshold_arr: npt.NDArray[np.float64] = field(init=False, repr=False, compare=False)
@@ -110,8 +114,11 @@ class HounsfieldCalibration:
                 f"{thresholds.size} thresholds define {thresholds.size + 1} bins, "
                 f"but got {indices.size} material_indices"
             )
-        if np.any((indices < 0) | (indices >= len(MATERIALS))):
-            raise ValueError("material_indices must all be valid registry indices")
+        if np.any((indices < 0) | (indices >= len(self.material_table))):
+            raise ValueError(
+                "material_indices must all be valid registry indices, or rows of the "
+                "calibration's own material_table"
+            )
 
         object.__setattr__(self, "_density_hu_arr", hu)
         object.__setattr__(self, "_density_val_arr", values)
@@ -125,7 +132,7 @@ class HounsfieldCalibration:
         )
 
     def material(self, hu: npt.ArrayLike) -> npt.NDArray[np.int32]:
-        """Registry material index for the given HU (scalar or array).
+        """Material index for the given HU (scalar or array).
 
         ``np.digitize`` places each HU in its bin (left-closed, ``x < threshold``);
         the bin index gathers the material index.
@@ -164,6 +171,7 @@ def grid_from_hu(
         origin=origin,
         density=calibration.density(hu),
         material=calibration.material(hu).astype(np.int32),
+        material_table=calibration.material_table,
     )
 
 

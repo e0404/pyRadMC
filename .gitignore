@@ -36,6 +36,7 @@ examples/halcyon_primary_fluence.dat
 # documentation asset belongs; an example's own output is not one.
 examples/*.png
 examples/*.csv
+examples/material_table_demo.json
 
 # Local scratch: comparison scripts, sweeps and figures that need the vendor workbook,
 # plus the run logs they were driven from. Not reproducible here, so not tracked.

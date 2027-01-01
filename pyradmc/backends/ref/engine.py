@@ -40,7 +40,7 @@ from pyradmc.geometry.exterior import (
     warn_exterior_air,
 )
 from pyradmc.geometry.field import MagneticField, field_is_nonzero
-from pyradmc.geometry.grid import VoxelGrid
+from pyradmc.geometry.grid import VoxelGrid, check_grid_materials
 from pyradmc.geometry.source import BeamletSource, Source
 from pyradmc.physics_options import (
     PhysicsOptions,
@@ -63,7 +63,7 @@ from pyradmc.scoring.dij import (
     resolve_truncation,
 )
 from pyradmc.scoring.dose import BatchedDoseScorer, ScoringGeometry
-from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_spr
+from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_row, water_spr
 from pyradmc.scoring.grid import ScoringGrid
 from pyradmc.transport.electron import (
     MATCHING_VOXEL_TOLERANCE,
@@ -105,7 +105,9 @@ def _deposit_weight_for(
     """
     if not validate_scoring_mode(scoring_mode, transport_electrons):
         return unit_weight
-    return partial(water_spr, cross_sections=cross_sections, ecut=ecut)
+    return partial(
+        water_spr, cross_sections=cross_sections, ecut=ecut, water=water_row(cross_sections)
+    )
 
 
 @dataclass(frozen=True)
@@ -144,7 +146,8 @@ class ReferenceEngine:
     _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Refuse a field map missing the grid or a foreign map; resolve the exterior air."""
+        """Refuse foreign materials, field or air map; resolve the exterior air."""
+        check_grid_materials(self.grid, self.cross_sections)
         if self.air_gap is not None:
             check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if isinstance(self.exterior_air, ExteriorAirMap) and not self.exterior_air.matches(
@@ -206,6 +209,7 @@ class ReferenceEngine:
             air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
             cross_section_extension=self._extension_note,
+            material_table=self.grid.material_table,
         )
 
     def _world(self) -> tuple[str, ...]:

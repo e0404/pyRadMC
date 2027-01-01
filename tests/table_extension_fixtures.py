@@ -12,6 +12,7 @@ for the compiler, never a statement about the libraries' data.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import pytest
 from pyradmc import ECUT_MEV, PCUT_MEV
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.data.interface import PhotonProcess
+from pyradmc.data.material_table import MaterialTable
 from pyradmc.data.materials import WATER
 from pyradmc.data.tabulated import build
 from pyradmc.data.tabulated.model import TabulatedData
@@ -104,10 +106,15 @@ class FakeCompiler:
     def __init__(self) -> None:
         self.calls: list[TableRecipe] = []
 
-    def __call__(self, recipe: TableRecipe, libraries: dict[str, Path]) -> TabulatedData:
+    def __call__(
+        self,
+        recipe: TableRecipe,
+        libraries: dict[str, Path],
+        material_table: MaterialTable | None = None,
+    ) -> TabulatedData:
         assert set(libraries) == {"epdl", "eedl"}
         self.calls.append(recipe)
-        return table_from_recipe(recipe)
+        return dataclasses.replace(table_from_recipe(recipe), material_table=material_table)
 
 
 def install_fake_libraries(monkeypatch: pytest.MonkeyPatch, directory: Path) -> Path:

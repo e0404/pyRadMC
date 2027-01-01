@@ -6,12 +6,13 @@ canonical geometric grids, fills the electron stopping quantities according to t
 chosen strategy, and hands back a :class:`~pyradmc.data.tabulated.model.TabulatedData`
 the loader can wrap. It is compile-time only — no kernel ever sees it.
 
-Materials come from the registry (:data:`pyradmc.data.materials.MATERIALS`): each
-entry's elemental mass fractions are the mixing key for the per-element EPDL/EEDL
-data, and its I-value, Sternheimer coefficients and ESTAR radiative anchors feed the
-Berger-Seltzer electron machinery (:mod:`pyradmc.data.berger_seltzer`). Compiled rows
-are a registry *prefix* so that material indices in the geometry index the table rows
-unchanged; the loader enforces this.
+Materials come from a :class:`~pyradmc.data.material_table.MaterialTable`, by default
+the registry (:data:`pyradmc.data.materials.MATERIALS`): each entry's elemental mass
+fractions are the mixing key for the per-element EPDL/EEDL data, and its I-value,
+Sternheimer coefficients and ESTAR radiative anchors feed the Berger-Seltzer electron
+machinery (:mod:`pyradmc.data.berger_seltzer`). Compiled rows are the table's rows in
+order, so that material indices in the geometry index them unchanged; the engines refuse
+a grid with another table.
 
 Two data sources are provenance-fixed regardless of strategy: **photons** come from
 EPDL (validated sub-percent against NIST XCOM), while the nuclear part of the
@@ -49,6 +50,7 @@ from pyradmc import ECUT_MEV, PCUT_MEV, RAYLEIGH_MOMENTUM_TRANSFER_PER_MEV, __ve
 from pyradmc.data import berger_seltzer
 from pyradmc.data.goudsmit_saunderson import subthreshold_moller_scattering_power
 from pyradmc.data.grids import extendable_log_grid
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.materials import MATERIALS, STANDARD_ATOMIC_WEIGHT, MaterialData
 from pyradmc.data.tables import TABLE_POINTS
 from pyradmc.data.tabulated import eedl, epdl
@@ -99,8 +101,9 @@ def compile_materials(
     n_points: int = TABLE_POINTS,
     delta_cut: float | None = None,
     libraries: Mapping[str, str] | None = None,
+    material_table: MaterialTable = DEFAULT_MATERIAL_TABLE,
 ) -> TabulatedData:
-    """Compile the first ``n_materials`` registry materials from EPDL and EEDL text.
+    """Compile the materials of a table from EPDL and EEDL text.
 
     Photons come from ``epdl_text`` and elastic scattering from ``eedl_text``; the
     electron stopping quantities follow ``strategy``. Grids are geometric from
@@ -108,9 +111,8 @@ def compile_materials(
     fixed spacing of their 30 MeV reference span (:func:`compiled_grids`): ``e_max``
     above 30 MeV appends nodes and moves none. ``delta_cut`` defaults to
     ``ecut`` (the delta-ray production threshold the restricted quantities are built
-    at). ``n_materials`` defaults to the whole registry; the compiled rows are the
-    registry prefix ``MATERIALS[:n_materials]``, aligned with geometry material
-    indices.
+    at). The compiled rows are those of ``material_table`` (the registry by
+    default), or its first ``n_materials``, aligned with geometry material indices.
 
     The result carries its build recipe
     (:class:`~pyradmc.data.tabulated.recipe.TableRecipe`): every argument above,
@@ -122,10 +124,14 @@ def compile_materials(
     """
     if e_max <= max(pcut, ecut):
         raise ValueError(f"e_max={e_max} MeV does not cover the transport range")
-    count = len(MATERIALS) if n_materials is None else n_materials
-    if not 1 <= count <= len(MATERIALS):
-        raise ValueError(f"n_materials={count} outside the registry (1..{len(MATERIALS)})")
-    materials = MATERIALS[:count]
+    count = len(material_table) if n_materials is None else n_materials
+    if not 1 <= count <= len(material_table):
+        raise ValueError(
+            f"n_materials={count} outside the material table (1..{len(material_table)})"
+        )
+    materials = material_table.rows[:count]
+    # Registry prefixes stay identified by name, as in every file written before tables.
+    own_table = None if materials == MATERIALS[:count] else MaterialTable(materials)
     cut = ecut if delta_cut is None else delta_cut
 
     photon_energies, electron_energies, coherent_x = compiled_grids(
@@ -266,7 +272,9 @@ def compile_materials(
             materials=tuple(m.name for m in materials),
             libraries=tuple(sorted((libraries or {}).items())),
             compiler=compiler_identity(),
+            materials_digest="" if own_table is None else own_table.digest(),
         ),
+        material_table=own_table,
     )
 
 

@@ -53,7 +53,6 @@ from pyradmc import (
 )
 from pyradmc.backends.warp.physics import warp_physics
 from pyradmc.data.interface import _GS_BINS_PER_LOG, _GS_THETA2_MIN, PhotonProcess
-from pyradmc.data.materials import WATER
 from pyradmc.geometry.field import FIELD_NONE
 from pyradmc.rng.warp_shim import WarpRNGState, init_slot, spawn_stream, uniform
 from pyradmc.transport.electron import (
@@ -626,6 +625,7 @@ def _spr_factor(
     In-kernel mirror of :func:`pyradmc.scoring.dose_to_water.water_spr`: the
     restricted collision stopping-power ratio water/medium at the deposit's
     cutoff-clamped energy (the lookup additionally clamps to the table domain).
+    ``dose_to_water`` is 0 for dose-to-medium, else one more than water's material index.
     Exactly 1.0 under dose-to-medium — and for water deposits, where it is the
     ratio of two identical lookups. The water case returns the exact 1.0
     *without dividing*: the host mirror gets x/x == 1.0 from IEEE float64, but
@@ -634,11 +634,12 @@ def _spr_factor(
     """
     if dose_to_water == 0:
         return 1.0
-    if mat == WATER:
+    water = dose_to_water - 1
+    if mat == water:
         return 1.0
     e = wp.max(energy, ecut)
     s_water = lookup_2d(
-        tab.stopping_restricted, WATER, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
+        tab.stopping_restricted, water, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e
     )
     s_medium = lookup_2d(
         tab.stopping_restricted, mat, tab.e_log_e_min, tab.e_inv_dlog, tab.n_points, e

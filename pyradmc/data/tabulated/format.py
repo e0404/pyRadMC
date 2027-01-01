@@ -14,6 +14,9 @@ The manifest also carries the table's build recipe
 optional rather than a new format version: a file without it (compiled before
 recipes existed) loads exactly as before and simply cannot be widened at launch, and a
 build that predates recipes still reads a file that has one.
+
+A table compiled for other materials than the registry's carries them in full under the
+optional key ``"material_table"``, so the file says what its rows are without a database.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pyradmc.data.material_table import MaterialTable
 from pyradmc.data.tabulated.model import TabulatedData
 from pyradmc.data.tabulated.recipe import TableRecipe
 
@@ -85,6 +89,8 @@ def save_tables(data: TabulatedData, path: Path | str, *, dtype: type = np.float
             data.recipe, dtype=np.dtype(dtype).name, format_version=FORMAT_VERSION
         )
         manifest["recipe"] = stamped.to_dict()
+    if data.material_table is not None:
+        manifest["material_table"] = data.material_table.to_dict()
     arrays["_manifest"] = np.array(json.dumps(manifest))
     with path.open("wb") as handle:
         # numpy's savez stub mistypes the **kwargs of named arrays; the call is valid.
@@ -103,6 +109,7 @@ def load_tables(path: Path | str) -> TabulatedData:
                 f"this build reads version {FORMAT_VERSION}. Recompile from source."
             )
         recipe = manifest.get("recipe")
+        rows = manifest.get("material_table")
         return TabulatedData(
             photon_energies=npz["photon_energies"],
             mu_over_rho={proc: npz[f"mu_{proc}"] for proc in manifest["processes"]},
@@ -120,4 +127,5 @@ def load_tables(path: Path | str) -> TabulatedData:
                 npz["coherent_cumulative"] if manifest.get("has_coherent") else None
             ),
             recipe=None if recipe is None else TableRecipe.from_dict(recipe),
+            material_table=None if rows is None else MaterialTable.from_dict(rows),
         )

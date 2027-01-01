@@ -56,7 +56,11 @@ class TableRecipe:
         The energy the compile was asked to reach (MeV); the grids end at the
         first node at or above it.
     materials
-        Registry names of the compiled rows, a registry prefix.
+        Names of the compiled rows.
+    materials_digest
+        :meth:`~pyradmc.data.material_table.MaterialTable.digest` of the rows, or empty
+        for a registry prefix. An empty one is left out of :meth:`to_dict`, so recipes
+        of registry tables read and digest as they did before tables existed.
     libraries
         ``(library, SHA-256 of its file)`` pairs, sorted (``"eedl"``, ``"epdl"``):
         the bytes the table was compiled from. Empty when the compile was not told
@@ -90,6 +94,7 @@ class TableRecipe:
     compiler: str = ""
     grid_rule: str = GRID_RULE
     recipe_version: int = RECIPE_VERSION
+    materials_digest: str = ""
 
     def to_dict(self) -> dict[str, object]:
         """Return the recipe as plain JSON-serializable values.
@@ -100,6 +105,8 @@ class TableRecipe:
         raw = asdict(self)
         raw["materials"] = list(self.materials)
         raw["libraries"] = dict(self.libraries)
+        if not self.materials_digest:
+            del raw["materials_digest"]
         return raw
 
     @classmethod

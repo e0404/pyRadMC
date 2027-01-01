@@ -42,7 +42,7 @@ from __future__ import annotations
 from pyradmc.data.interface import CrossSectionSource
 from pyradmc.data.materials import WATER
 
-__all__ = ["validate_scoring_mode", "water_spr"]
+__all__ = ["validate_scoring_mode", "water_row", "water_spr"]
 
 
 def validate_scoring_mode(scoring_mode: str, transport_electrons: bool) -> bool:
@@ -64,21 +64,35 @@ def validate_scoring_mode(scoring_mode: str, transport_electrons: bool) -> bool:
     return scoring_mode == "dose_to_water"
 
 
+def water_row(cross_sections: CrossSectionSource) -> int:
+    """Return the index of water in the source's material table.
+
+    Raises ``ValueError`` without a row called ``"water"`` that the source covers: there
+    is then no stopping power to convert to.
+    """
+    index = cross_sections.material_table.index("water")
+    if index >= cross_sections.n_materials:
+        raise ValueError(f"the cross-section source has no data for 'water' (index {index})")
+    return index
+
+
 def water_spr(
     energy: float,
     material: int,
     *,
     cross_sections: CrossSectionSource,
     ecut: float,
+    water: int = WATER,
 ) -> float:
     """Restricted collision stopping-power ratio water/medium at ``energy``.
 
     ``energy`` is clamped to ``ecut`` from below (module docstring). Exactly 1.0
-    when ``material`` is water: the ratio of two identical lookups. Keyword-only
+    when ``material`` is water: the ratio of two identical lookups. ``water`` is the
+    source's index of water (:func:`water_row`). Keyword-only
     data arguments so the engines can bind them with ``functools.partial`` into
     the transport loops' ``deposit_weight`` callback.
     """
     e = max(energy, ecut)
     return cross_sections.restricted_stopping_power(
-        e, WATER, ecut
+        e, water, ecut
     ) / cross_sections.restricted_stopping_power(e, material, ecut)

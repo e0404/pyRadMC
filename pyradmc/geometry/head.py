@@ -73,7 +73,7 @@ from pyradmc import ECUT_MEV, ELECTRON_MASS_MEV, PCUT_MEV
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
 from pyradmc.data.materials import AIR
 from pyradmc.geometry import mucache
-from pyradmc.geometry.collimation import BeamFrame, BeamLimitingStack
+from pyradmc.geometry.collimation import BeamFrame, BeamLimitingStack, check_device_materials
 from pyradmc.geometry.phasespace import (
     IAEA_ELECTRON,
     IAEA_PHOTON,
@@ -137,6 +137,7 @@ class _MuTables:
                 "a device or air material index is beyond this cross-section source; "
                 "tungsten devices need the tabulated backend"
             )
+        check_device_materials(cross_sections, (material for material, _ in pairs))
         # Mass-coefficient curves come from the per-source memo (mucache): the same
         # scalar queries at the same float(e) nodes as the loops they replace, so the
         # tables are bit-identical, but paid once per (source, material, grid) rather

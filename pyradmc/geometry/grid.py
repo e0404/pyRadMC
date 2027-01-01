@@ -18,11 +18,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from pyradmc.data.handles import DensityMap, MaterialMap
-from pyradmc.data.materials import MATERIALS, WATER
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+from pyradmc.data.materials import WATER
+
+if TYPE_CHECKING:
+    from pyradmc.data.interface import CrossSectionSource
 
 __all__ = [
     "VoxelGrid",
@@ -507,7 +512,10 @@ class VoxelGrid:
     density
         Mass density per voxel in g/cm^3, shape ``shape``.
     material
-        Material index per voxel (see :mod:`pyradmc.data.materials`), shape ``shape``.
+        Material index per voxel, a row of ``material_table``, shape ``shape``.
+    material_table
+        The materials the indices name, the registry by default. The engines refuse a
+        cross-section source built over another table (:func:`check_grid_materials`).
     """
 
     shape: tuple[int, int, int]
@@ -515,6 +523,7 @@ class VoxelGrid:
     density: np.ndarray
     material: np.ndarray
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    material_table: MaterialTable = DEFAULT_MATERIAL_TABLE
 
     def __post_init__(self) -> None:
         """Validate array shapes, dtypes, and physical ranges."""
@@ -528,8 +537,11 @@ class VoxelGrid:
             raise ValueError(f"material shape {self.material.shape} != grid shape {self.shape}")
         if np.any(self.density <= 0.0):
             raise ValueError("non-positive voxel density; vacuum is not supported")
-        if np.any((self.material < 0) | (self.material >= len(MATERIALS))):
-            raise ValueError("material index outside the registry")
+        if np.any((self.material < 0) | (self.material >= len(self.material_table))):
+            raise ValueError(
+                "material index outside the registry or the grid's own material table "
+                f"({len(self.material_table)} rows)"
+            )
 
     @classmethod
     def uniform_water(
@@ -600,3 +612,23 @@ class VoxelGrid:
             rho_max = float(self.density[self.material == material].max())
             pairs.append((int(material), rho_max))
         return tuple(pairs)
+
+
+def check_grid_materials(grid: VoxelGrid, cross_sections: CrossSectionSource) -> None:
+    """Refuse a grid and a source whose material indices mean different materials.
+
+    Both engines run it at construction. The two tables must hold the same values at
+    every index they share. One may be longer: a source compiled for the first few
+    materials answers for a grid that uses only those, and raises on a query beyond.
+    """
+    ours, theirs = grid.material_table, cross_sections.material_table
+    if ours is theirs:
+        return
+    for index, (left, right) in enumerate(zip(ours, theirs, strict=False)):
+        if left != right:
+            detail = "another material" if left.name != right.name else "other values"
+            raise ValueError(
+                f"the grid and the cross-section source use different material tables: row "
+                f"{index} is {left.name!r} in the grid and {right.name!r} in the source "
+                f"({detail}). Build both with the same material_table"
+            )

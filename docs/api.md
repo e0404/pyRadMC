@@ -80,6 +80,8 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.data.materials.MaterialData
 
+::: pyradmc.data.material_table
+
 ## Sources
 
 ::: pyradmc.geometry.source.Source

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from pyradmc.data.material_table import MaterialTable
 from pyradmc.data.tabulated.recipe import TableRecipe
 
 __all__ = ["TabulatedData"]
@@ -22,13 +23,14 @@ __all__ = ["TabulatedData"]
 class TabulatedData:
     """Material-resolved interaction data on two shared log-energy grids.
 
-    Rows of every ``(n_materials, n_points)`` array are indexed by the material
-    registry (:data:`pyradmc.data.materials.MATERIALS`); ``materials`` records the
-    names in that order so a loaded table can be checked against the registry it
-    will be used with. Electron quantities that depend on the delta-ray production
-    threshold (``restricted_stopping``, ``moller``, ``scattering_power``) are
-    tabulated *at* ``delta_cut``; a source built from this data rejects a query at
-    a different cut rather than silently returning the wrong restriction.
+    Rows of every ``(n_materials, n_points)`` array are indexed by material;
+    ``materials`` records the names in that order. ``material_table`` holds the rows
+    themselves when the table was compiled for other materials than the leading
+    entries of the registry (:data:`pyradmc.data.materials.MATERIALS`). Electron
+    quantities that depend on the delta-ray production threshold
+    (``restricted_stopping``, ``moller``, ``scattering_power``) are tabulated *at*
+    ``delta_cut``; a source built from this data rejects a query at a different cut
+    rather than silently returning the wrong restriction.
     """
 
     photon_energies: np.ndarray  # (n_photon,) MeV
@@ -52,3 +54,5 @@ class TabulatedData:
     # needs to compile the same table wider, and what fixes the lookup spacing to the
     # reference span. None for a hand-built table or a file compiled before recipes.
     recipe: TableRecipe | None = None
+    # The materials of the rows; None for a registry prefix, which the names identify.
+    material_table: MaterialTable | None = None

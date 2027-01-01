@@ -34,6 +34,17 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
 
 ### Added
 
+- **A material table of your own (`pyradmc.data.material_table`).** The materials a voxel
+  index names can now be read from an ASCII or JSON file whose rows refer to named
+  materials, in any order and number (`read_material_table`); further named materials come
+  from a JSON file (`read_named_materials`). `VoxelGrid`, `AirGap`,
+  `HounsfieldCalibration`, both cross-section sources and `compile_materials` take a
+  `material_table`; the build tool takes `--materials` and `--named-materials`. Engines
+  refuse a grid, source or air gap whose tables disagree, and a result records its table.
+  The default is the registry: doses, compiled files and cache keys are bit-identical. An
+  own `CrossSectionSource` over other materials must override `material_table`. See
+  `examples/material_table_demo.py`.
+
 - **A warning when electrons scatter in a material heavier than iron on the EPICS set
   (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
   `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The
