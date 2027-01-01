@@ -187,6 +187,11 @@ class TestFiles:
             ({"mean_excitation_mev": float("nan")}, "mean_excitation_mev"),
             ({"radiative_anchors": [[1.0, 0.01]]}, "radiative_anchors"),
             ({"radiative_anchors": [[1.0, 0.01], [20.0, 0.4], [10.0, 0.2]]}, "ascending"),
+            ({"radiative_high_anchors": []}, "radiative_high_anchors.*1000 MeV"),
+            ({"radiative_high_anchors": [[30.0, 0.65]]}, "radiative_high_anchors.*1000 MeV"),
+            ({"radiative_high_anchors": [[15.0, 0.3], [1000.0, 26.8]]}, "above 20 MeV"),
+            ({"pair_anchors": [[1.25, 1.8e-5], [30.0, 0.0097]]}, "pair_anchors.*1000 MeV"),
+            ({"pair_anchors": [[1.0, 1.0e-6], [1000.0, 0.02]]}, "pair_anchors.*threshold"),
             ({"sternheimer": {"a": 0.1}}, "sternheimer"),
             ({"colour": "red"}, "'colour'"),
         ],
@@ -200,6 +205,25 @@ class TestFiles:
         path.write_text(json.dumps({"materials": [entry]}), encoding="utf-8")
         with pytest.raises(ValueError, match=message):
             read_named_materials(path)
+
+    def test_a_material_built_in_python_needs_the_same_coverage(self) -> None:
+        """Data that stop early would be extrapolated silently; no table holds them."""
+        short = dataclasses.replace(
+            MATERIALS[WATER], radiative_high_anchors=MATERIALS[WATER].radiative_high_anchors[:1]
+        )
+        with pytest.raises(ValueError, match=r"'water'.*radiative_high_anchors.*1000 MeV"):
+            MaterialTable((short,))
+
+    def test_an_accepted_material_answers_over_the_whole_domain(self, tmp_path: Path) -> None:
+        """What the reader lets through has finite data to 1 GeV, ranges included."""
+        entry = {**DEFAULT_MATERIAL_TABLE.to_dict()["materials"][WATER], "name": "gel"}
+        path = tmp_path / "mine.json"
+        path.write_text(json.dumps({"materials": [entry]}), encoding="utf-8")
+        table = MaterialTable.from_names(["gel"], read_named_materials(path))
+        source = AnalyticCrossSections(material_table=table)
+        for energy in (6.0, 30.0, source.energy_max):
+            assert np.isfinite(source.csda_range(energy, 0))
+            assert np.isfinite(source.mu_over_rho_total(energy, 0))
 
     def test_a_database_entry_must_be_complete(self, tmp_path: Path) -> None:
         """A missing value raises: nothing is derived or defaulted silently."""

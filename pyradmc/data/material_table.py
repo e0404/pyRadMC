@@ -44,6 +44,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from pyradmc import ELECTRON_MASS_MEV
 from pyradmc.data.materials import (
     MATERIALS,
     MaterialData,
@@ -90,6 +91,13 @@ _ATOMIC_NUMBER = {symbol: z for z, symbol in _SYMBOLS.items()}
 _COMPOSITION_SUM_TOLERANCE = 1.0e-3
 """Rounding allowed in published mass fractions; beyond it an element is missing."""
 
+_DATA_TOP_MEV = 1000.0
+"""Energy a material's own data must reach: the top of the analytic source's domain and
+of the range tables, and the last energy a compiled table is widened to. The models hold
+the last value (radiative) or have none (pair) above their data."""
+
+_PAIR_THRESHOLD_MEV = 2.0 * ELECTRON_MASS_MEV
+
 _ANCHOR_FIELDS = (
     "radiative_anchors",
     "radiative_high_anchors",
@@ -98,6 +106,35 @@ _ANCHOR_FIELDS = (
 )
 _REQUIRED = ("density", "composition", "mean_excitation_mev", "sternheimer", "radiative_anchors")
 _OPTIONAL = ("electrons_per_gram", "source", *_ANCHOR_FIELDS[1:])
+
+
+def _check_coverage(material: MaterialData) -> None:
+    """Refuse radiative or pair data that do not span the energies they are used at.
+
+    The CSDA range tables integrate the radiative stopping power to 30 MeV or more even
+    for a 6 MeV run, and above its last anchor it is extrapolated without a word. Pair
+    data may be absent: the analytic source then does not answer for the material.
+    """
+    low, high = material.radiative_anchors, material.radiative_high_anchors
+    if len(low) != 3:
+        raise ValueError("radiative_anchors needs exactly three energies")
+    if not high or high[-1][0] < _DATA_TOP_MEV:
+        raise ValueError(
+            f"radiative_high_anchors must continue radiative_anchors to {_DATA_TOP_MEV:g} MeV"
+        )
+    if high[0][0] <= low[-1][0]:
+        raise ValueError(
+            f"radiative_high_anchors must start above {low[-1][0]:g} MeV, where "
+            "radiative_anchors end"
+        )
+    pair = material.pair_anchors
+    if pair and pair[-1][0] < _DATA_TOP_MEV:
+        raise ValueError(
+            f"pair_anchors must reach {_DATA_TOP_MEV:g} MeV, or be left out for a material "
+            "used with the tabulated source only"
+        )
+    if pair and pair[0][0] <= _PAIR_THRESHOLD_MEV:
+        raise ValueError(f"pair_anchors must lie above the threshold, {_PAIR_THRESHOLD_MEV:g} MeV")
 
 
 @dataclass(frozen=True)
@@ -116,7 +153,7 @@ class MaterialTable:
     rows: tuple[MaterialData, ...]
 
     def __post_init__(self) -> None:
-        """Refuse an empty table and a name that would identify two rows."""
+        """Refuse an empty table, a repeated name and data that stop too early."""
         object.__setattr__(self, "rows", tuple(self.rows))
         if not self.rows:
             raise ValueError("a material table has no rows")
@@ -125,6 +162,10 @@ class MaterialTable:
             if row.name in seen:
                 raise ValueError(f"the material table names {row.name!r} twice")
             seen.add(row.name)
+            try:
+                _check_coverage(row)
+            except ValueError as exc:
+                raise ValueError(f"material {row.name!r}: {exc}") from exc
 
     @classmethod
     def from_names(
@@ -358,11 +399,9 @@ def _complete(entry: dict[str, Any]) -> MaterialData:
         if not isinstance(source, str):
             raise ValueError("source must be text")
         anchors = {field: _anchors(field, entry.get(field, [])) for field in _ANCHOR_FIELDS}
-        if len(anchors["radiative_anchors"]) != 3:
-            raise ValueError("radiative_anchors needs exactly three energies")
         if len(anchors["photoelectric_anchors"]) not in (0, 2):
             raise ValueError("photoelectric_anchors needs two energies, or none")
-        return MaterialData(
+        material = MaterialData(
             name=name,
             density=_positive("density", entry["density"]),
             electrons_per_gram=(
@@ -376,6 +415,8 @@ def _complete(entry: dict[str, Any]) -> MaterialData:
             source=source,
             **anchors,
         )
+        _check_coverage(material)
+        return material
     except ValueError as exc:
         raise ValueError(f"material {name!r}: {exc}") from exc
 

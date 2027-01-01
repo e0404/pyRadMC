@@ -266,6 +266,9 @@ Materials of your own go in a JSON file that gives every value, with the fields 
 `MaterialData` and the composition by element symbol; `write_material_table` shows the form.
 `read_named_materials("mine.json")` returns them with the built-in ones, for
 `read_material_table(path, named)` or the build's `--named-materials mine.json`. A file
-cannot redefine a built-in name.
+cannot redefine a built-in name. Radiative stopping data must continue to 1 GeV
+(`radiative_high_anchors`), because the range tables integrate past 20 MeV even for a 6 MeV
+run. Pair data must reach 1 GeV too, or be left out for a material used with the EPICS set
+only.
 
 A row cannot yet change one value of a named material, or give only a composition.
