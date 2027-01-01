@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 from pathlib import Path
 
 import pytest
 
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.tabulated import build
 
 
@@ -122,6 +124,7 @@ def test_main_compiles_the_whole_registry_by_default(
     def fake_compile(epdl_text: str, eedl_text: str, **kwargs: object) -> object:
         calls["n_materials"] = kwargs.get("n_materials", "missing")
         calls["texts"] = (epdl_text, eedl_text)
+        calls["material_table"] = kwargs["material_table"]
         return SimpleNamespace(provenance="fake")
 
     monkeypatch.setattr(build, "compile_materials", fake_compile)
@@ -140,6 +143,19 @@ def test_main_compiles_the_whole_registry_by_default(
 
     build.main([*common, "--n-materials", "1"])
     assert calls["n_materials"] == 1  # the historical water-only prefix
+    assert calls["material_table"] is DEFAULT_MATERIAL_TABLE
+
+    table = tmp_path / "ct.txt"
+    table.write_text("name material\nair -\nsoft gel\n", encoding="utf-8")
+    entry = {**DEFAULT_MATERIAL_TABLE.to_dict()["materials"][0], "name": "gel"}
+    named = tmp_path / "named.json"
+    named.write_text(json.dumps({"materials": [entry]}), encoding="utf-8")
+    build.main([*common, "--materials", str(table), "--named-materials", str(named)])
+    compiled = calls["material_table"]
+    assert isinstance(compiled, MaterialTable)
+    assert compiled.names == ("air", "soft")
+    with pytest.raises(SystemExit):
+        build.main([*common, "--named-materials", str(named)])
 
 
 def test_download_progress_goes_through_logging_not_stdout(

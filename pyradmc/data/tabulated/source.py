@@ -29,7 +29,8 @@ import numpy as np
 
 from pyradmc.data.goudsmit_saunderson import McKinleyFeshbachLaw
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
-from pyradmc.data.materials import MATERIALS, WATER
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+from pyradmc.data.materials import WATER
 from pyradmc.data.tables import lookup_loglinear_2d
 from pyradmc.data.tabulated.model import TabulatedData
 from pyradmc.physics.rayleigh import sample_coherent_cos_theta_form_factor
@@ -83,6 +84,27 @@ def _grid_metadata(
     return float(log_e[0]), float(top / (log_e[top] - log_e[0])), n
 
 
+def _compiled_materials(data: TabulatedData) -> MaterialTable:
+    """Return the materials of a compiled table's rows.
+
+    Its own ``material_table``, or the registry prefix its names must then spell.
+    """
+    if data.material_table is not None:
+        if data.material_table.names != data.materials:
+            raise ValueError(
+                f"compiled materials {data.materials} do not match the table's own rows "
+                f"{data.material_table.names}"
+            )
+        return data.material_table
+    count = len(data.materials)
+    registry = DEFAULT_MATERIAL_TABLE.names
+    if count == 0 or data.materials != registry[:count]:
+        raise ValueError(
+            f"compiled materials {data.materials} do not match the registry {registry}"
+        )
+    return MaterialTable(DEFAULT_MATERIAL_TABLE.rows[:count])
+
+
 class TabulatedCrossSections(CrossSectionSource):
     """Interpolating source over compiled :class:`TabulatedData`.
 
@@ -96,11 +118,7 @@ class TabulatedCrossSections(CrossSectionSource):
         data: TabulatedData,
         geometry_densities: tuple[tuple[int, float], ...] = ((WATER, 1.0),),
     ) -> None:
-        registry = tuple(m.name for m in MATERIALS)
-        if data.materials != registry[: len(data.materials)]:
-            raise ValueError(
-                f"compiled materials {data.materials} do not match the registry {registry}"
-            )
+        self._material_table = _compiled_materials(data)
         for material, density in geometry_densities:
             if not 0 <= material < len(data.materials):
                 raise ValueError(f"material index {material} not in the compiled table")
@@ -147,6 +165,11 @@ class TabulatedCrossSections(CrossSectionSource):
     def geometry_densities(self) -> tuple[tuple[int, float], ...]:
         """The ``(material, maximum mass density)`` pairs the majorant covers."""
         return self._geometry_densities
+
+    @property
+    def material_table(self) -> MaterialTable:
+        """The materials the table was compiled for, one per row."""
+        return self._material_table
 
     @property
     def n_materials(self) -> int:
@@ -272,9 +295,7 @@ class TabulatedCrossSections(CrossSectionSource):
             raise ValueError(f"material index {material} beyond this source")
         laws = self._spin_laws
         if laws is None:
-            laws = tuple(
-                McKinleyFeshbachLaw(MATERIALS[m].composition) for m in range(self.n_materials)
-            )
+            laws = tuple(McKinleyFeshbachLaw(row.composition) for row in self._material_table)
             self._unwarned_high_z = {
                 m for m, law in enumerate(laws) if law.strength()[1] > SPIN_FACTOR_MAX_Z
             }
@@ -282,8 +303,8 @@ class TabulatedCrossSections(CrossSectionSource):
         if material in self._unwarned_high_z:
             self._unwarned_high_z.discard(material)
             warnings.warn(
-                f"electrons scatter in {MATERIALS[material].name} with an angular shape that "
-                "does not hold for elements heavier than iron: against EEDL, single "
+                f"electrons scatter in {self._material_table[material].name} with an angular "
+                "shape that does not hold for elements heavier than iron: against EEDL, single "
                 "deflections by 45 degrees in tungsten at 10 MeV are about 20 % too rare and "
                 "by 90 degrees half as frequent. The mean scattering strength is right. Do "
                 "not rely on electron dose in or next to this material",

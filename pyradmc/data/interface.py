@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+
 if TYPE_CHECKING:
     import numpy.typing as npt
 
@@ -112,21 +114,31 @@ class CrossSectionSource(ABC):
     """
 
     @property
+    def material_table(self) -> MaterialTable:
+        """The table this source's material indices point into.
+
+        The registry by default. An engine refuses a grid whose table names another
+        material at any index the two share
+        (:func:`~pyradmc.geometry.grid.check_grid_materials`), so a source over other
+        materials must override this. The quantities derived from a material's
+        composition below are computed from its rows.
+        """
+        return DEFAULT_MATERIAL_TABLE
+
+    @property
     def n_materials(self) -> int:
-        """How many registry materials this source can answer for.
+        """How many rows of :attr:`material_table` this source can answer for.
 
         Tables are flattened for material indices ``0 .. n_materials - 1``
         (:func:`~pyradmc.data.tables.build_cross_section_tables` sizes its rows by
         this), and a query beyond it must raise rather than approximate: a source
         silently answering for a material it has no data for is a silent transport
-        bias. The default — the full registry — is for material-*independent*
+        bias. The default — the full table — is for material-*independent*
         sources (test instruments); a calibrated source overrides it with its real
         coverage (the analytic source: the low-Z registry media; the tabulated source: the
         compiled row count).
         """
-        from pyradmc.data.materials import MATERIALS
-
-        return len(MATERIALS)
+        return len(self.material_table)
 
     @property
     def energy_max(self) -> float:
@@ -301,11 +313,10 @@ class CrossSectionSource(ABC):
         carrying real elastic differential data may override it.
         """
         from pyradmc.data.goudsmit_saunderson import moliere_screening
-        from pyradmc.data.materials import MATERIALS
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
-        return moliere_screening(MATERIALS[material].composition, energy)
+        return moliere_screening(self.material_table[material].composition, energy)
 
     def elastic_spin_factor(self, material: int) -> McKinleyFeshbachLaw | None:
         r"""Return the spin factor of the elastic single-scattering shape, or ``None``.
@@ -505,7 +516,6 @@ class CrossSectionSource(ABC):
         three methods of this block together.
         """
         from pyradmc.data.bethe_heitler import screening_parameters
-        from pyradmc.data.materials import MATERIALS
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
@@ -515,7 +525,7 @@ class CrossSectionSource(ABC):
             self._brems_screening_cache = cache
         screening = cache.get(material)
         if screening is None:
-            screening = screening_parameters(MATERIALS[material].composition)
+            screening = screening_parameters(self.material_table[material].composition)
             cache[material] = screening
         return screening
 
@@ -681,7 +691,7 @@ class CrossSectionSource(ABC):
         :func:`pyradmc.data.positron.positron_restricted_collision_stopping`
         (governing equation and stated approximations there).
 
-        Concrete on the interface, evaluated from the registry material's
+        Concrete on the interface, evaluated from the material's
         I-value, density effect and electron density — the same inputs every
         implementation's electron stopping power is built from — so the analytic
         and tabulated backends answer identically. A source carrying positron
@@ -694,12 +704,13 @@ class CrossSectionSource(ABC):
         (:meth:`radiative_stopping_power`) — a stated approximation, see
         :mod:`pyradmc.data.positron`.
         """
-        from pyradmc.data.materials import MATERIALS
         from pyradmc.data.positron import positron_restricted_collision_stopping
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
-        return positron_restricted_collision_stopping(energy, MATERIALS[material], delta_cut)
+        return positron_restricted_collision_stopping(
+            energy, self.material_table[material], delta_cut
+        )
 
     def bhabha_cross_section(self, energy: float, material: int, delta_cut: float) -> float:
         """Restricted Bhabha cross-section per unit mass, in cm^2/g.
@@ -712,12 +723,11 @@ class CrossSectionSource(ABC):
         doi:10.1098/rspa.1936.0046;
         :func:`pyradmc.data.positron.restricted_bhabha_cross_section`.
         """
-        from pyradmc.data.materials import MATERIALS
         from pyradmc.data.positron import restricted_bhabha_cross_section
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
-        return restricted_bhabha_cross_section(energy, MATERIALS[material], delta_cut)
+        return restricted_bhabha_cross_section(energy, self.material_table[material], delta_cut)
 
     def annihilation_cross_section(self, energy: float, material: int) -> float:
         """Two-photon annihilation-in-flight cross-section per unit mass, in cm^2/g.
@@ -730,14 +740,12 @@ class CrossSectionSource(ABC):
         transport never sees: a positron at or below the cutoff annihilates at
         rest.
         """
-        from pyradmc.data.materials import MATERIALS
         from pyradmc.data.positron import annihilation_cross_section_per_electron
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
-        return MATERIALS[material].electrons_per_gram * annihilation_cross_section_per_electron(
-            energy
-        )
+        per_gram = self.material_table[material].electrons_per_gram
+        return per_gram * annihilation_cross_section_per_electron(energy)
 
     def positron_restricted_range(self, energy: float, material: int, delta_cut: float) -> float:
         """Restricted-collision range of a *positron* down to ``delta_cut``, in g/cm^2.
@@ -831,12 +839,11 @@ class CrossSectionSource(ABC):
         so no implementation can omit it and no backend can drift on the shape. A
         source with differential pair data of its own may override it.
         """
-        from pyradmc.data.materials import MATERIALS
         from pyradmc.data.pair import pair_screening_parameters
 
         if not 0 <= material < self.n_materials:
             raise ValueError(f"material index {material} beyond this source")
-        return pair_screening_parameters(MATERIALS[material].composition)
+        return pair_screening_parameters(self.material_table[material].composition)
 
     # -- construction -------------------------------------------------------
 

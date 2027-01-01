@@ -65,9 +65,9 @@ from pyradmc.data.berger_seltzer import (
 )
 from pyradmc.data.goudsmit_saunderson import transport_moment_scattering_power
 from pyradmc.data.interface import CrossSectionSource, PhotonProcess
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.materials import (
     AVOGADRO,
-    MATERIALS,
     STANDARD_ATOMIC_WEIGHT,
     WATER,
     MaterialData,
@@ -87,10 +87,10 @@ ANALYTIC_ENERGY_MAX_MEV: float = 1000.0
 """Top of the analytic source's domain: its last pair (XCOM) and radiative (ESTAR) anchor."""
 
 
-def _analytic_material_count() -> int:
-    """Count the registry prefix whose materials all carry the photon anchors."""
+def _analytic_material_count(table: MaterialTable) -> int:
+    """Count the leading rows of ``table`` that all carry the photon anchors."""
     count = 0
-    for material in MATERIALS:
+    for material in table:
         if not (material.photoelectric_anchors and material.pair_anchors):
             break
         count += 1
@@ -192,9 +192,18 @@ class AnalyticCrossSections(CrossSectionSource):
         geometry. The Woodcock majorant is taken over exactly these; transporting
         through a geometry containing a denser voxel than declared here silently
         biases the transport (see :meth:`majorant`).
+    material_table
+        The table the indices point into, the registry by default. The source answers
+        for its rows up to the first without photon anchors.
     """
 
-    def __init__(self, geometry_densities: tuple[tuple[int, float], ...] = ((WATER, 1.0),)) -> None:
+    def __init__(
+        self,
+        geometry_densities: tuple[tuple[int, float], ...] = ((WATER, 1.0),),
+        material_table: MaterialTable = DEFAULT_MATERIAL_TABLE,
+    ) -> None:
+        self._material_table = material_table
+        self._n_materials = _analytic_material_count(material_table)
         for material, density in geometry_densities:
             self._check_material(material)
             if density <= 0.0:
@@ -204,14 +213,19 @@ class AnalyticCrossSections(CrossSectionSource):
         self._ranges: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     @property
-    def n_materials(self) -> int:
-        """The low-Z registry prefix: water, air, lung, adipose tissue, cortical bone.
+    def material_table(self) -> MaterialTable:
+        """The table this source was built over."""
+        return self._material_table
 
-        Every material up to the first without photon anchors; tungsten has none (its
-        K edge lies above PCUT), so the analytic source stops before it and a query for
-        it raises.
+    @property
+    def n_materials(self) -> int:
+        """The table's rows up to the first without photon anchors.
+
+        In the registry: water, air, lung, adipose tissue, cortical bone. Tungsten has
+        no anchors (its K edge lies above PCUT), so the analytic source stops before it
+        and a query for it raises.
         """
-        return _analytic_material_count()
+        return self._n_materials
 
     @property
     def energy_max(self) -> float:
@@ -240,7 +254,8 @@ class AnalyticCrossSections(CrossSectionSource):
             raise ValueError(f"non-positive photon energy {energy} MeV")
         self._check_material(material)
         if process == PhotonProcess.COMPTON:
-            return MATERIALS[material].electrons_per_gram * _klein_nishina_total_cm2(energy)
+            per_gram = self._material_table[material].electrons_per_gram
+            return per_gram * _klein_nishina_total_cm2(energy)
         if process == PhotonProcess.PHOTOELECTRIC:
             return self._photon_model(material).photoelectric(energy)
         if process == PhotonProcess.PAIR:
@@ -279,7 +294,9 @@ class AnalyticCrossSections(CrossSectionSource):
         material's registry entry: its I-value and Sternheimer coefficients.
         """
         self._check_electron_args(energy, material)
-        return berger_seltzer.restricted_collision_stopping(energy, MATERIALS[material], delta_cut)
+        return berger_seltzer.restricted_collision_stopping(
+            energy, self._material_table[material], delta_cut
+        )
 
     def radiative_stopping_power(self, energy: float, material: int) -> float:
         """Radiative stopping power, in MeV cm^2/g: a calibration to ESTAR.
@@ -291,7 +308,7 @@ class AnalyticCrossSections(CrossSectionSource):
         Seltzer's data behind ESTAR; ICRU Report 37 (1984)).
         """
         self._check_electron_args(energy, material)
-        return berger_seltzer.radiative_stopping_power(energy, MATERIALS[material])
+        return berger_seltzer.radiative_stopping_power(energy, self._material_table[material])
 
     def moller_cross_section(self, energy: float, material: int, delta_cut: float) -> float:
         """Restricted Moller cross-section per unit mass, in cm^2/g.
@@ -301,7 +318,7 @@ class AnalyticCrossSections(CrossSectionSource):
         """
         self._check_electron_args(energy, material)
         return berger_seltzer.restricted_moller_cross_section(
-            energy, MATERIALS[material], delta_cut
+            energy, self._material_table[material], delta_cut
         )
 
     def csda_range(self, energy: float, material: int) -> float:
@@ -317,7 +334,7 @@ class AnalyticCrossSections(CrossSectionSource):
         table = self._ranges.get(material)
         if table is None:
             table = berger_seltzer.csda_range_table(
-                MATERIALS[material], e_top=ANALYTIC_ENERGY_MAX_MEV
+                self._material_table[material], e_top=ANALYTIC_ENERGY_MAX_MEV
             )
             self._ranges[material] = table
         log_energies, ranges = table
@@ -340,18 +357,20 @@ class AnalyticCrossSections(CrossSectionSource):
         self._check_electron_args(energy, material)
         if delta_cut <= 0.0:
             raise ValueError(f"non-positive delta_cut {delta_cut} MeV")
-        return transport_moment_scattering_power(MATERIALS[material].composition, energy, delta_cut)
+        return transport_moment_scattering_power(
+            self._material_table[material].composition, energy, delta_cut
+        )
 
     def _photon_model(self, material: int) -> _PhotonModel:
         model = self._photon.get(material)
         if model is None:
-            model = _PhotonModel(MATERIALS[material])
+            model = _PhotonModel(self._material_table[material])
             self._photon[material] = model
         return model
 
     def _check_material(self, material: int) -> None:
         if not 0 <= material < self.n_materials:
-            names = ", ".join(m.name for m in MATERIALS[: self.n_materials])
+            names = ", ".join(m.name for m in self._material_table.rows[: self.n_materials])
             raise ValueError(
                 f"material index {material} beyond the analytic source ({names}); "
                 "use a tabulated source for it"

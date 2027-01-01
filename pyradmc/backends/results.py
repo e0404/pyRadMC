@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from pyradmc.data.material_table import MaterialTable
     from pyradmc.physics_options import ResolvedPhysics
 
 __all__ = ["RunProvenance", "TransportResult"]
@@ -110,6 +111,10 @@ class RunProvenance:
     original and widened tops, the run ceiling, and the widened table's recipe
     digest (its cache key). ``cross_sections`` is then the widened table's citation,
     which is the original's."""
+    material_table: MaterialTable | None = None
+    """The materials the grid's indices named, with every value of each row
+    (:func:`~pyradmc.data.material_table.write_material_table` archives it). ``None``
+    only on a hand-built record."""
 
     def summary(self) -> str:
         """One-line human-readable digest, for logs and file headers."""

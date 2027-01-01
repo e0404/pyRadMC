@@ -71,7 +71,7 @@ from pyradmc.geometry.exterior import (
     warn_exterior_air,
 )
 from pyradmc.geometry.field import FIELD_NONE, MagneticField, field_is_nonzero
-from pyradmc.geometry.grid import VoxelGrid
+from pyradmc.geometry.grid import VoxelGrid, check_grid_materials
 from pyradmc.geometry.segments import SegmentedFanSource, SegmentedPlanSource
 from pyradmc.geometry.source import (
     BeamletGridSource,
@@ -108,7 +108,7 @@ from pyradmc.scoring.dij import (
     resolve_truncation,
 )
 from pyradmc.scoring.dose import ScoringGeometry
-from pyradmc.scoring.dose_to_water import validate_scoring_mode
+from pyradmc.scoring.dose_to_water import validate_scoring_mode, water_row
 from pyradmc.scoring.grid import ScoringGrid
 from pyradmc.transport.electron import (
     MATCHING_VOXEL_TOLERANCE,
@@ -1581,13 +1581,14 @@ class WarpEngine:
     _extension_note: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Refuse a negative drain block, a field map missing the grid, a foreign map."""
+        """Refuse a negative drain block and foreign materials, field or air map."""
         if isinstance(self.exterior_air, ExteriorAirMap) and not self.exterior_air.matches(
             self.grid
         ):
             raise ValueError("the exterior-air map was derived from another grid")
         if self.drain_rounds is not None and self.drain_rounds < 0:
             raise ValueError(f"drain_rounds must be None or >= 0, got {self.drain_rounds}")
+        check_grid_materials(self.grid, self.cross_sections)
         if self.air_gap is not None:
             check_air_gap(self.air_gap, self.grid, self.cross_sections)
         if self.magnetic_field is not None and not self.magnetic_field.covers(self.grid):
@@ -1666,7 +1667,14 @@ class WarpEngine:
             air_gap=None if self.air_gap is None else self.air_gap.provenance,
             physics=physics,
             cross_section_extension=self._extension_note,
+            material_table=self.grid.material_table,
         )
+
+    def _dose_to_water_code(self, scoring_mode: str, transport_electrons: bool) -> int:
+        """Return the kernels' ``dose_to_water``: 0 is medium, ``1 + water's row`` water."""
+        if not validate_scoring_mode(scoring_mode, transport_electrons):
+            return 0
+        return 1 + water_row(self.cross_sections)
 
     def _chunk_histories(self, device: str | None = None, queue_factor: int | None = None) -> int:
         """Resolve ``chunk_size``, auto-sizing per device when it was left unset.
@@ -1945,7 +1953,7 @@ class WarpEngine:
         if in_kernel:
             kind = PHOTON if primary_kind == "photon" else ELECTRON
 
-        dose_to_water = 1 if validate_scoring_mode(scoring_mode, transport_electrons) else 0
+        dose_to_water = self._dose_to_water_code(scoring_mode, transport_electrons)
         msc_model_gs = _validate_msc_model(msc_model)
         if step_energy_fraction is None:
             step_energy_fraction = default_step_energy_fraction(msc_model)
@@ -2965,7 +2973,7 @@ class WarpEngine:
             raise ValueError(f"need a positive beamlet group size, got {beamlet_group_size}")
         if concurrent_batches < 1:
             raise ValueError(f"need at least one lane, got concurrent_batches={concurrent_batches}")
-        dose_to_water = 1 if validate_scoring_mode(scoring_mode, transport_electrons) else 0
+        dose_to_water = self._dose_to_water_code(scoring_mode, transport_electrons)
         msc_model_gs = _validate_msc_model(msc_model)
         if step_energy_fraction is None:
             step_energy_fraction = default_step_energy_fraction(msc_model)

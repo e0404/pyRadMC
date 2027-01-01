@@ -26,7 +26,8 @@ xs = AnalyticCrossSections(geometry_densities=grid.max_density_by_material())
 
 Compiled from the IAEA EPICS 2023 evaluations: EPDL photon cross-sections (sub-percent
 against NIST XCOM) including MF=27 coherent form factors, EEDL elastic scattering, and
-ICRU-37 Berger-Seltzer electron stopping. Covers the whole material registry.
+ICRU-37 Berger-Seltzer electron stopping. Covers the whole material registry, or a
+[material table of your own](#your-own-material-table).
 
 ```bash
 python -m pyradmc.data.tabulated.build --output materials.npz
@@ -219,3 +220,55 @@ from pyradmc import MATERIALS, WATER, LUNG, CORTICAL_BONE
 
 The analytic source answers for the low-Z media and raises for tungsten — a source that
 silently answered for a material it has no data for would be a silent transport bias.
+
+### Your own material table
+
+A voxel names its material by an index into an ordered table. The registry is the default
+table. Another one is a text file, one named material per row, in the order you want:
+
+```text
+name          material
+outside       air
+lung          -           # "-": the material of the row's own name
+soft_tissue   water
+bone          cortical_bone
+```
+
+Columns are separated by blanks or commas. A `.json` file with the same two fields works as
+well: `{"materials": [{"name": "outside", "material": "air"}, ...]}`.
+
+```python
+from pyradmc.data.material_table import read_material_table
+
+table = read_material_table("ct_materials.txt")
+grid = VoxelGrid(..., material=indices, material_table=table)
+xs = AnalyticCrossSections(grid.max_density_by_material(), material_table=table)
+```
+
+A CT calibration takes the same argument (`HounsfieldCalibration(material_table=table)`) and
+hands the table to its grids. For the EPICS set, compile the table; the file then carries
+its materials and `TabulatedCrossSections` needs no further argument:
+
+```bash
+python -m pyradmc.data.tabulated.build --output ct.npz --materials ct_materials.txt
+```
+
+Everything that holds an index carries its table, and mixing two is refused: the engines
+compare the grid's with the source's and with an `AirGap`'s. Jaws, leaves and the air of a
+machine head keep the registry's indices, so give the head a source over the registry. Dose
+to water needs a row called `water`. Each result records the table
+(`result.provenance.material_table`), and `write_material_table` saves it with every value
+in full. The order of the rows does not move a dose, apart from float32 rounding in the
+angular table keys on the Warp backend with the EPICS set
+(`examples/material_table_demo.py`).
+
+Materials of your own go in a JSON file that gives every value, with the fields of
+`MaterialData` and the composition by element symbol; `write_material_table` shows the form.
+`read_named_materials("mine.json")` returns them with the built-in ones, for
+`read_material_table(path, named)` or the build's `--named-materials mine.json`. A file
+cannot redefine a built-in name. Radiative stopping data must continue to 1 GeV
+(`radiative_high_anchors`), because the range tables integrate past 20 MeV even for a 6 MeV
+run. Pair data must reach 1 GeV too, or be left out for a material used with the EPICS set
+only.
+
+A row cannot yet change one value of a named material, or give only a composition.

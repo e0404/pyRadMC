@@ -30,7 +30,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyradmc.data.materials import AIR, MATERIALS
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+from pyradmc.data.materials import AIR
 from pyradmc.geometry.grid import VoxelGrid, point_inside, slab_entry_distance
 
 if TYPE_CHECKING:
@@ -321,21 +322,26 @@ class AirGap:
     density
         Mass density of the air, g/cm^3; the registry's dry air by default.
     material
-        Registry index of the air's material; the cross-section source must answer
-        for it (both the tabulated and the analytic source answer for air).
+        Index of the air's material in ``material_table``; the cross-section source must
+        answer for it (both the tabulated and the analytic source answer for air).
     max_substep
         Longest condensed-history substep in the air under ``air_gap="transport"``,
         cm; :data:`AIR_SUBSTEP_MAX_CM` (5 cm) by default. Accuracy-defining
         (AGENTS.md 2.8): the default is the measured one, and a different value
         needs that measurement repeated (the table in :data:`AIR_SUBSTEP_MAX_CM`).
         The analytic crossing does not step and does not read it.
+    material_table
+        The table ``material`` points into, the registry by default. It must be the
+        grid's: with a table of your own, give both, for example
+        ``material=table.index("air"), material_table=table``.
     """
 
     lower: tuple[float, float, float]
     upper: tuple[float, float, float]
-    density: float = MATERIALS[AIR].density
+    density: float = DEFAULT_MATERIAL_TABLE[AIR].density
     material: int = AIR
     max_substep: float = AIR_SUBSTEP_MAX_CM
+    material_table: MaterialTable = DEFAULT_MATERIAL_TABLE
 
     def __post_init__(self) -> None:
         """Normalize the corners to floats and refuse an empty box or a bad density."""
@@ -347,8 +353,8 @@ class AirGap:
             raise ValueError(f"empty air box: lower={lower}, upper={upper}")
         if not (math.isfinite(self.density) and self.density > 0.0):
             raise ValueError(f"air density must be positive, got {self.density}")
-        if not 0 <= self.material < len(MATERIALS):
-            raise ValueError(f"material index {self.material} not in the registry")
+        if not 0 <= self.material < len(self.material_table):
+            raise ValueError(f"material index {self.material} not in the registry or table")
         if not (math.isfinite(self.max_substep) and self.max_substep > 0.0):
             raise ValueError(f"the air's max_substep must be positive, got {self.max_substep}")
         object.__setattr__(self, "lower", lower)
@@ -387,7 +393,7 @@ class AirGap:
         if self.max_substep != AIR_SUBSTEP_MAX_CM:
             cap = f", substep cap {self.max_substep:.6g} cm"
         return (
-            f"air gap {MATERIALS[self.material].name} at {self.density:.6g} g/cm3, "
+            f"air gap {self.material_table[self.material].name} at {self.density:.6g} g/cm3, "
             f"box {self.lower} to {self.upper} cm{cap}"
         )
 
@@ -403,9 +409,15 @@ def check_air_gap(air_gap: AirGap, grid: VoxelGrid, cross_sections: CrossSection
             f"the air-gap box {air_gap.lower} to {air_gap.upper} cm does not contain the "
             f"transport grid {grid.origin} to {grid.upper_corner} cm"
         )
+    if air_gap.material_table != grid.material_table:
+        raise ValueError(
+            "the air gap and the grid use different material tables; build the air gap with "
+            "the grid's, for example AirGap(..., material=table.index('air'), "
+            "material_table=table)"
+        )
     if not 0 <= air_gap.material < cross_sections.n_materials:
         raise ValueError(
-            f"the air-gap material {MATERIALS[air_gap.material].name!r} (index "
+            f"the air-gap material {air_gap.material_table[air_gap.material].name!r} (index "
             f"{air_gap.material}) is beyond the cross-section source's "
             f"{cross_sections.n_materials} material(s); a tabulated source compiled for "
             "the registry answers for every registry material, the analytic source for "

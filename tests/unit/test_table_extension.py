@@ -26,7 +26,8 @@ import pytest
 
 from pyradmc import ECUT_MEV, PCUT_MEV
 from pyradmc.data.interface import PhotonProcess
-from pyradmc.data.materials import WATER
+from pyradmc.data.material_table import MaterialTable
+from pyradmc.data.materials import MATERIALS, WATER
 from pyradmc.data.tabulated import build, extension
 from pyradmc.data.tabulated.extension import (
     EXTENSION_LADDER_MEV,
@@ -151,6 +152,7 @@ def test_the_cache_key_is_stable() -> None:
         {"dtype": "float32"},
         {"format_version": FORMAT_VERSION + 1},
         {"compiler": "another build"},
+        {"materials_digest": "0" * 64},
     ],
 )
 def test_every_recipe_field_enters_the_key(change: dict[str, object]) -> None:
@@ -259,7 +261,7 @@ def test_a_wider_table_that_moves_an_existing_value_is_refused(
     """A compiler that no longer reproduces the user's table must not stand in for it."""
     install_fake_libraries(monkeypatch, tmp_path / "epics")
 
-    def drifted(recipe: TableRecipe, libraries: dict[str, Path]) -> object:
+    def drifted(recipe: TableRecipe, libraries: dict[str, Path], materials: object) -> object:
         data = table_from_recipe(recipe)
         data.restricted_stopping[0, 3] *= 1.0 + 1.0e-6
         return data
@@ -267,6 +269,24 @@ def test_a_wider_table_that_moves_an_existing_value_is_refused(
     monkeypatch.setattr(extension, "compile_from_recipe", drifted)
     with pytest.raises(TableExtensionError, match="does not reproduce"):
         extended_source(TabulatedCrossSections(analytic_table(30.0)), 50.0)
+
+
+def test_widening_keeps_the_tables_own_materials(
+    table_cache: Path, compiler: FakeCompiler, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A table over other materials is widened for those, under a key of its own."""
+    install_fake_libraries(monkeypatch, tmp_path / "epics")
+    table = MaterialTable(
+        (dataclasses.replace(MATERIALS[WATER], mean_excitation_mev=78.0e-6, name="water_78"),)
+    )
+    plain = analytic_recipe(30.0)
+    recipe = dataclasses.replace(plain, materials=table.names, materials_digest=table.digest())
+    data = dataclasses.replace(table_from_recipe(recipe), material_table=table)
+    wide = extended_source(TabulatedCrossSections(data), 50.0)
+    assert wide.material_table == table
+    assert wide.data.recipe is not None
+    assert wide.data.recipe.materials_digest == table.digest()
+    assert cache_entry(recipe) != cache_entry(plain)
 
 
 # -- no network: the libraries must already be cached ---------------------------

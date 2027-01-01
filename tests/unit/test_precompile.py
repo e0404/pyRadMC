@@ -58,10 +58,10 @@ def test_e_max_must_cover_the_transport_range() -> None:
 
 
 def test_n_materials_must_be_a_registry_prefix() -> None:
-    """Compiled rows are registry-index-aligned; out-of-range counts are rejected."""
-    with pytest.raises(ValueError, match="outside the registry"):
+    """Compiled rows are aligned with the table's indices; out-of-range counts are rejected."""
+    with pytest.raises(ValueError, match="outside the material table"):
         compile_materials("", "", n_materials=0)
-    with pytest.raises(ValueError, match="outside the registry"):
+    with pytest.raises(ValueError, match="outside the material table"):
         compile_materials("", "", n_materials=len(MATERIALS) + 1)
 
 

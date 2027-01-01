@@ -58,6 +58,7 @@ from pathlib import Path
 import numpy as np
 
 from pyradmc.data.interface import DOMAIN_EDGE_RTOL, CrossSectionSource, require_energy_domain
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.tabulated import build
 from pyradmc.data.tabulated.format import FORMAT_VERSION, load_tables, save_tables
 from pyradmc.data.tabulated.model import TabulatedData
@@ -155,12 +156,17 @@ def widened_recipe(recipe: TableRecipe, e_max: float) -> TableRecipe:
     )
 
 
-def compile_from_recipe(recipe: TableRecipe, libraries: Mapping[str, Path]) -> TabulatedData:
+def compile_from_recipe(
+    recipe: TableRecipe,
+    libraries: Mapping[str, Path],
+    material_table: MaterialTable | None = None,
+) -> TabulatedData:
     """Compile the table ``recipe`` describes from the library files ``libraries``.
 
     ``libraries`` maps ``"epdl"`` and ``"eedl"`` to files already verified against
-    the recipe's digests. The result is in memory (float64); the caller writes it at
-    the recipe's dtype.
+    the recipe's digests. ``material_table`` holds the materials of a table compiled for
+    others than the registry's; the recipe has only their digest. The result is in memory
+    (float64); the caller writes it at the recipe's dtype.
     """
     data = compile_materials(
         libraries["epdl"].read_text(encoding="latin-1"),
@@ -173,11 +179,16 @@ def compile_from_recipe(recipe: TableRecipe, libraries: Mapping[str, Path]) -> T
         n_points=recipe.n_points,
         delta_cut=recipe.delta_cut,
         libraries=dict(recipe.libraries),
+        material_table=material_table or DEFAULT_MATERIAL_TABLE,
     )
-    if data.materials != recipe.materials:
+    assert data.recipe is not None
+    if (data.materials, data.recipe.materials_digest) != (
+        recipe.materials,
+        recipe.materials_digest,
+    ):
         raise TableExtensionError(
-            f"the material registry now compiles {data.materials}, but the table was "
-            f"compiled for {recipe.materials}; recompile it with this pyradmc"
+            f"the materials now compile as {data.materials}, but the table was compiled for "
+            f"{recipe.materials} or for other values of them; recompile it with this pyradmc"
         )
     return data
 
@@ -244,7 +255,8 @@ def extended_source(source: TabulatedCrossSections, energy: float) -> TabulatedC
                 energy,
                 path,
             )
-            _write_entry(compile_from_recipe(target, libraries), path, target.dtype)
+            compiled = compile_from_recipe(target, libraries, source.data.material_table)
+            _write_entry(compiled, path, target.dtype)
         else:
             logger.info(
                 "using the cross-section table widened to %g MeV from %s", target.e_max, path
@@ -411,7 +423,10 @@ def _require_same_table(original: TabulatedData, wide: TabulatedData, path: Path
     ]
     if set(wide.mu_over_rho) != set(original.mu_over_rho):
         differs.append("photon channels")
-    if original.delta_cut != wide.delta_cut or original.materials != wide.materials:
+    if original.delta_cut != wide.delta_cut or (
+        original.materials,
+        original.material_table,
+    ) != (wide.materials, wide.material_table):
         differs.append("delta_cut or materials")
     if differs:
         top = "<MeV>" if wide.recipe is None else f"{wide.recipe.e_max:g}"

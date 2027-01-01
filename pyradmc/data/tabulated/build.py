@@ -33,6 +33,12 @@ from pathlib import Path
 import numpy as np
 
 from pyradmc import ECUT_MEV, PCUT_MEV, __version__
+from pyradmc.data.material_table import (
+    DEFAULT_MATERIAL_TABLE,
+    NAMED_MATERIALS,
+    read_material_table,
+    read_named_materials,
+)
 from pyradmc.data.tables import TABLE_POINTS
 from pyradmc.data.tabulated.format import save_tables
 from pyradmc.data.tabulated.precompile import ElectronStoppingStrategy, compile_materials
@@ -186,7 +192,19 @@ def main(argv: list[str] | None = None) -> None:
         "--n-materials",
         type=int,
         default=None,
-        help="compile only the first N registry materials (default: whole registry)",
+        help="compile only the first N materials (default: all)",
+    )
+    parser.add_argument(
+        "--materials",
+        type=Path,
+        default=None,
+        help="material table to compile, .json or ASCII (default: the registry)",
+    )
+    parser.add_argument(
+        "--named-materials",
+        type=Path,
+        default=None,
+        help="JSON file of further named materials the table may refer to",
     )
     parser.add_argument(
         "--strategy",
@@ -213,6 +231,16 @@ def main(argv: list[str] | None = None) -> None:
     if args.output is None and not args.fetch_only:
         parser.error("--output is required unless --fetch-only is given")
 
+    if args.named_materials is not None and args.materials is None:
+        parser.error("--named-materials needs a --materials table that refers to them")
+    # Read before any download: a mistake in the file should not cost one.
+    material_table = DEFAULT_MATERIAL_TABLE
+    if args.materials is not None:
+        named = NAMED_MATERIALS
+        if args.named_materials is not None:
+            named = read_named_materials(args.named_materials)
+        material_table = read_material_table(args.materials, named)
+
     verify = not args.allow_unverified_library
     if not verify:
         logger.warning(
@@ -234,6 +262,7 @@ def main(argv: list[str] | None = None) -> None:
         epdl.read_text(encoding="latin-1"),
         eedl.read_text(encoding="latin-1"),
         n_materials=args.n_materials,
+        material_table=material_table,
         strategy=ElectronStoppingStrategy(args.strategy),
         pcut=args.pcut,
         ecut=args.ecut,
