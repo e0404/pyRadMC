@@ -7,6 +7,7 @@ backend: an index read through the wrong table anywhere on the path shows up her
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -14,8 +15,9 @@ import pytest
 
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
+from pyradmc.data.derive import shifted_density_effect
 from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
-from pyradmc.data.materials import MATERIALS
+from pyradmc.data.materials import LUNG, MATERIALS
 from pyradmc.geometry.air_gap import AirGap
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import PencilBeamSource
@@ -94,3 +96,50 @@ def test_dose_to_water_needs_a_water_row(backend: str) -> None:
         engine = warp.WarpEngine(grid, source)
     with pytest.raises(ValueError, match="'water'"):
         engine.run(beam, n_histories=4, n_batches=2, seed=1, scoring_mode="dose_to_water")
+
+
+@pytest.mark.parametrize(
+    ("backend", "histories", "tolerance"), [("ref", 400, 0.02), ("warp", 20_000, 0.01)]
+)
+def test_a_changed_density_effect_reaches_the_dose(
+    backend: str, histories: int, tolerance: float
+) -> None:
+    """Lung with the density effect of its bulk density deposits what its stopping gains.
+
+    The voxels are the same 0.26 g/cm^3 in both runs; only the density the collision
+    stopping power is evaluated at differs. Few 10 MeV electrons stop or scatter out within
+    4 cm, so the dose follows the restricted stopping power.
+    """
+    lung = MATERIALS[LUNG]
+    bulk = dataclasses.replace(
+        lung,
+        density=0.26,
+        sternheimer=shifted_density_effect(lung.sternheimer, 0.26 / lung.density, 1.0),
+    )
+    doses, stopping = [], []
+    for material in (lung, bulk):
+        table = MaterialTable((material,))
+        shape = (1, 1, 4)
+        grid = VoxelGrid(
+            shape,
+            (60.0, 60.0, 1.0),
+            np.full(shape, 0.26),
+            np.zeros(shape, dtype=np.int32),
+            (-30.0, -30.0, 0.0),
+            table,
+        )
+        source = AnalyticCrossSections(((0, 0.26),), material_table=table)
+        beam = PencilBeamSource(10.0, (0.0, 0.0, -1.0), (0.0, 0.0, 1.0))
+        if backend == "ref":
+            engine: Any = ReferenceEngine(grid, source, HostRNG())
+        else:
+            warp = pytest.importorskip("pyradmc.backends.warp.engine")
+            engine = warp.WarpEngine(grid, source, device="cpu")
+        result = engine.run(
+            beam, n_histories=histories, n_batches=4, seed=5, primary_kind="electron"
+        )
+        doses.append(float(result.dose.sum()))
+        stopping.append(source.restricted_stopping_power(9.5, 0, 0.2))
+    expected = stopping[1] / stopping[0]
+    assert expected > 1.04
+    assert doses[1] / doses[0] == pytest.approx(expected, abs=tolerance)

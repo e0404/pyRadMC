@@ -17,7 +17,6 @@ import pytest
 from pyradmc.adapters.ct import DEFAULT_CALIBRATION, grid_from_hu
 from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.data.material_table import (
-    _SYMBOLS,
     DEFAULT_MATERIAL_TABLE,
     NAMED_MATERIALS,
     MaterialTable,
@@ -30,7 +29,6 @@ from pyradmc.data.materials import (
     CORTICAL_BONE,
     LUNG,
     MATERIALS,
-    STANDARD_ATOMIC_WEIGHT,
     TUNGSTEN,
     WATER,
 )
@@ -99,10 +97,6 @@ class TestTable:
 class TestFiles:
     """ASCII and JSON tables, and the named-material database."""
 
-    def test_every_element_with_a_weight_has_a_symbol(self) -> None:
-        """A composition the registry can hold can be written to a file."""
-        assert set(_SYMBOLS) == set(STANDARD_ATOMIC_WEIGHT)
-
     def test_ascii_and_json_read_the_same_table(self, tmp_path: Path) -> None:
         """Both formats give the same rows; an empty ``material`` means the row's own name."""
         spaces = tmp_path / "a.txt"
@@ -140,7 +134,7 @@ class TestFiles:
             ("name\n", "no rows"),
             ("material\nwater\n", "no 'name' column"),
             ("name name\nwater water\n", "column 'name' twice"),
-            ("name I_eV\nwater 78\n", "column 'I_eV'"),
+            ("name colour\nwater red\n", "column 'colour'"),
             ("name material\nwater\n", "line 2"),
             ("name material\n- water\n", "line 2"),
             ("name\nmuscle\n", "line 2.*'muscle'"),
@@ -225,13 +219,13 @@ class TestFiles:
             assert np.isfinite(source.csda_range(energy, 0))
             assert np.isfinite(source.mu_over_rho_total(energy, 0))
 
-    def test_a_database_entry_must_be_complete(self, tmp_path: Path) -> None:
-        """A missing value raises: nothing is derived or defaulted silently."""
+    def test_a_composition_needs_a_density(self, tmp_path: Path) -> None:
+        """The one value nothing can derive: a composition without it is refused."""
         entry = dict(DEFAULT_MATERIAL_TABLE.to_dict()["materials"][WATER], name="gel")
-        del entry["sternheimer"]
+        del entry["density"]
         path = tmp_path / "bad.json"
         path.write_text(json.dumps({"materials": [entry]}), encoding="utf-8")
-        with pytest.raises(ValueError, match=r"'gel'.*sternheimer"):
+        with pytest.raises(ValueError, match=r"'gel'.*density"):
             read_named_materials(path)
 
 

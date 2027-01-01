@@ -12,24 +12,35 @@ the registry (:data:`~pyradmc.data.materials.MATERIALS`) at its usual indices.
 name. A table row refers to one and takes all its values. :func:`read_named_materials`
 adds a user's own from a JSON file.
 
-**Files.** :func:`read_material_table` reads a table whose rows refer to named materials,
-as ASCII (columns separated by blanks or commas, ``#`` starts a comment, ``-`` is an empty
-field)::
+**Files.** :func:`read_material_table` reads a table as ASCII (columns separated by
+blanks or commas, ``#`` starts a comment, ``-`` is an empty field)::
 
-    name      material
-    air       -          # empty: the material of the row's own name
-    soft      water
-    lung      -
+    name      material  density  I_eV   H      C      O      F
+    air       -         -        -      -      -      -      -      # named, by its own name
+    soft      water     -        -      -      -      -      -      # named
+    water     -         -        78     -      -      -      -      # one value changed
+    lung_26   lung      0.26     -      -      -      -      -
+    ptfe      -         2.2      99.1   -      24.02  -      75.98  # a composition
 
-or as JSON, ``{"materials": [{"name": "air"}, {"name": "soft", "material": "water"}]}``. A
-JSON row may instead give a material in full, with the fields of
-:class:`~pyradmc.data.materials.MaterialData` and the composition by element symbol.
-That is the form of a named-material file, and what :func:`write_material_table` writes: a
-resolved table that no later change of the database can alter.
+Only ``name`` is required. A row is one of two things:
 
-A row cannot yet change a single value of a named material or give only a composition:
-the values that would then be missing have to be derived, and nothing here derives one. A
-file that asks for it is refused.
+- **A named material.** ``material``, or the row's own name if that is empty. Each other
+  filled field replaces the published value. If the density or the mean excitation energy
+  changes, the density-effect coefficients follow
+  (:func:`~pyradmc.data.derive.shifted_density_effect`). ``density`` is the density that
+  effect is evaluated at; the voxels' densities are the grid's.
+- **A composition.** Mass fractions, or per cent, under element symbols, and a ``density``.
+  What is left empty is derived (:mod:`pyradmc.data.derive`).
+
+``estar`` names a file downloaded from NIST ESTAR, relative to the table's folder, whose
+radiative stopping power replaces the row's.
+
+The JSON form is ``{"materials": [{"name": "air"}, {"name": "ptfe", "density": 2.2,
+"composition": {"C": 0.24, "F": 0.76}}]}``, with the fields of
+:class:`~pyradmc.data.materials.MaterialData` (``mean_excitation_mev`` in MeV), ``material``
+and ``estar``. :func:`read_named_materials` reads the same entries.
+:func:`write_material_table` writes every value: a resolved table that no later change of
+the database or of a derivation can alter.
 """
 
 from __future__ import annotations
@@ -45,12 +56,14 @@ from types import MappingProxyType
 from typing import Any
 
 from pyradmc import ELECTRON_MASS_MEV
-from pyradmc.data.materials import (
-    MATERIALS,
-    MaterialData,
-    SternheimerParameters,
-    electrons_per_gram_from_composition,
+from pyradmc.data.derive import (
+    derive_material,
+    mev_from_ev,
+    read_estar_radiative,
+    shifted_density_effect,
 )
+from pyradmc.data.elements import ELEMENTS
+from pyradmc.data.materials import MATERIALS, MaterialData, SternheimerParameters
 
 __all__ = [
     "DEFAULT_MATERIAL_TABLE",
@@ -64,29 +77,7 @@ __all__ = [
 NAMED_MATERIALS: Mapping[str, MaterialData] = MappingProxyType({m.name: m for m in MATERIALS})
 """The materials shipped with published values, by name: the registry's entries."""
 
-_SYMBOLS: dict[int, str] = {
-    1: "H",
-    6: "C",
-    7: "N",
-    8: "O",
-    11: "Na",
-    12: "Mg",
-    13: "Al",
-    15: "P",
-    16: "S",
-    17: "Cl",
-    18: "Ar",
-    19: "K",
-    20: "Ca",
-    26: "Fe",
-    28: "Ni",
-    29: "Cu",
-    30: "Zn",
-    74: "W",
-}
-"""Symbol of every element :data:`~pyradmc.data.materials.STANDARD_ATOMIC_WEIGHT` has."""
-
-_ATOMIC_NUMBER = {symbol: z for z, symbol in _SYMBOLS.items()}
+_ATOMIC_NUMBER = {data.symbol: z for z, data in ELEMENTS.items()}
 
 _COMPOSITION_SUM_TOLERANCE = 1.0e-3
 """Rounding allowed in published mass fractions; beyond it an element is missing."""
@@ -104,8 +95,21 @@ _ANCHOR_FIELDS = (
     "photoelectric_anchors",
     "pair_anchors",
 )
-_REQUIRED = ("density", "composition", "mean_excitation_mev", "sternheimer", "radiative_anchors")
-_OPTIONAL = ("electrons_per_gram", "source", *_ANCHOR_FIELDS[1:])
+_CHANGEABLE = (
+    "density",
+    "mean_excitation_mev",
+    "sternheimer",
+    *_ANCHOR_FIELDS,
+    "estar",
+    "source",
+)
+"""Fields a row may fill beside a named material; its composition is the material."""
+
+_COLUMNS = ("name", "material", "density", "I_eV", "estar")
+"""ASCII columns beside the element symbols."""
+
+_EXCITATION_RANGE_EV = (10.0, 1000.0)
+"""Hydrogen has 19.2 eV and uranium 890; outside this, the unit is wrong."""
 
 
 def _check_coverage(material: MaterialData) -> None:
@@ -206,10 +210,16 @@ class MaterialTable:
 
     @classmethod
     def from_dict(
-        cls, raw: object, named: Mapping[str, MaterialData] = NAMED_MATERIALS
+        cls,
+        raw: object,
+        named: Mapping[str, MaterialData] = NAMED_MATERIALS,
+        folder: Path | str = ".",
     ) -> MaterialTable:
-        """Rebuild a table from :meth:`to_dict` output or the contents of a JSON table file."""
-        return cls(tuple(_from_entry(entry, named) for entry in _entries(raw)))
+        """Rebuild a table from :meth:`to_dict` output or the contents of a JSON table file.
+
+        ``folder`` is where relative ``estar`` file names start.
+        """
+        return cls(tuple(_from_entry(entry, named, Path(folder)) for entry in _entries(raw)))
 
     def digest(self) -> str:
         """SHA-256 over every row's values in order: the identity of the table.
@@ -238,8 +248,8 @@ def read_material_table(
     text = path.read_text(encoding="utf-8")
     try:
         if path.suffix.lower() == ".json":
-            return MaterialTable.from_dict(json.loads(text), named)
-        return _parse_ascii(text, named)
+            return MaterialTable.from_dict(json.loads(text), named, path.parent)
+        return _parse_ascii(text, named, path.parent)
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
 
@@ -249,17 +259,17 @@ def read_named_materials(
 ) -> dict[str, MaterialData]:
     """Read a JSON file of named materials and return them together with ``base``.
 
-    Every entry is a material in full (module docstring). A name ``base`` already has is
-    refused: a file must not change what ``"water"`` means.
+    An entry is what a JSON table row is (module docstring), and may refer to entries
+    before it. A name ``base`` already has is refused: a file must not change what
+    ``"water"`` means.
     """
     path = Path(path)
     named = dict(base)
     try:
         for entry in _entries(json.loads(path.read_text(encoding="utf-8"))):
-            material = _complete(entry)
-            if material.name in named:
-                raise ValueError(f"the named material {material.name!r} exists already")
-            named[material.name] = material
+            if entry["name"] in named:
+                raise ValueError(f"the named material {entry['name']!r} exists already")
+            named[entry["name"]] = _from_entry(entry, named, path.parent)
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
     return named
@@ -295,7 +305,7 @@ def _reference(name: str, material: str, named: Mapping[str, MaterialData]) -> M
     return found if found.name == name else replace(found, name=name)
 
 
-def _parse_ascii(text: str, named: Mapping[str, MaterialData]) -> MaterialTable:
+def _parse_ascii(text: str, named: Mapping[str, MaterialData], folder: Path) -> MaterialTable:
     header: list[str] | None = None
     rows: list[MaterialData] = []
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -312,17 +322,15 @@ def _parse_ascii(text: str, named: Mapping[str, MaterialData]) -> MaterialTable:
                 f"line {number}: {len(fields)} fields under {len(header)} columns "
                 "(write '-' for an empty one)"
             )
-        row = {
-            key: "" if value == "-" else value for key, value in zip(header, fields, strict=True)
-        }
-        if not row["name"]:
+        row = {k: v for k, v in zip(header, fields, strict=True) if v not in ("", "-")}
+        if "name" not in row:
             raise ValueError(f"line {number}: a row needs a name")
         try:
-            rows.append(_reference(row["name"], row.get("material", ""), named))
+            rows.append(_resolve(_ascii_entry(row), named, folder))
         except ValueError as exc:
             raise ValueError(f"line {number}: {exc}") from exc
     if header is None:
-        raise ValueError("no header line (columns 'name' and 'material')")
+        raise ValueError("no header line (at least the column 'name')")
     return MaterialTable(tuple(rows))
 
 
@@ -330,14 +338,36 @@ def _check_header(header: list[str]) -> None:
     for column in header:
         if header.count(column) > 1:
             raise ValueError(f"the header has the column {column!r} twice")
-        if column not in ("name", "material"):
+        if column not in _COLUMNS and column not in _ATOMIC_NUMBER:
             raise ValueError(
-                f"unsupported column {column!r}: a row can name a material, not change or "
-                "define one. Give other materials in full in a JSON file "
-                "(read_named_materials)"
+                f"unknown column {column!r}: there are {', '.join(_COLUMNS)} and the elements "
+                f"{', '.join(_ATOMIC_NUMBER)}"
             )
     if "name" not in header:
         raise ValueError("no 'name' column")
+
+
+def _ascii_entry(row: dict[str, str]) -> dict[str, Any]:
+    """Return the filled fields of an ASCII row as a JSON entry."""
+    entry: dict[str, Any] = {k: row[k] for k in ("name", "material", "estar") if k in row}
+    if "density" in row:
+        entry["density"] = _parse_number("density", row["density"])
+    if "I_eV" in row:
+        excitation = _parse_number("I_eV", row["I_eV"])
+        _check_excitation("I_eV", excitation)
+        entry["mean_excitation_mev"] = mev_from_ev(excitation)
+    fractions = {k: _parse_number(k, v) for k, v in row.items() if k in _ATOMIC_NUMBER}
+    composition = {symbol: value for symbol, value in fractions.items() if value != 0.0}
+    if composition:
+        entry["composition"] = composition
+    return entry
+
+
+def _parse_number(label: str, text: str) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError(f"{label} must be a number, got {text!r}") from None
 
 
 # -- JSON entries ----------------------------------------------------------------
@@ -353,14 +383,27 @@ def _entries(raw: object) -> list[dict[str, Any]]:
     return entries
 
 
-def _from_entry(entry: dict[str, Any], named: Mapping[str, MaterialData]) -> MaterialData:
-    """Resolve one JSON row: a reference if it holds nothing but names, else in full."""
-    if set(entry) <= {"name", "material"}:
-        material = entry.get("material", "")
-        if not isinstance(material, str):
-            raise ValueError(f"material {entry['name']!r}: 'material' must be a name")
-        return _reference(entry["name"], material, named)
-    return _complete(entry)
+def _from_entry(
+    entry: dict[str, Any], named: Mapping[str, MaterialData], folder: Path
+) -> MaterialData:
+    try:
+        return _resolve(entry, named, folder)
+    except ValueError as exc:
+        raise ValueError(f"material {entry['name']!r}: {exc}") from exc
+
+
+def _resolve(
+    entry: dict[str, Any], named: Mapping[str, MaterialData], folder: Path
+) -> MaterialData:
+    """Return the material of one row, in either of its forms (module docstring)."""
+    material = entry.get("material", "")
+    if not isinstance(material, str):
+        raise ValueError("'material' must be a name")
+    if "composition" not in entry:
+        return _changed(_reference(entry["name"], material, named), entry, folder)
+    if material:
+        raise ValueError("a row names a material or gives a composition, not both")
+    return _composed(entry, folder)
 
 
 def _to_entry(material: MaterialData) -> dict[str, Any]:
@@ -369,7 +412,9 @@ def _to_entry(material: MaterialData) -> dict[str, Any]:
         "name": material.name,
         "density": float(material.density),
         "electrons_per_gram": float(material.electrons_per_gram),
-        "composition": {_SYMBOLS[z]: float(fraction) for z, fraction in material.composition},
+        "composition": {
+            ELEMENTS[z].symbol: float(fraction) for z, fraction in material.composition
+        },
         "mean_excitation_mev": float(material.mean_excitation_mev),
         "sternheimer": {k: float(v) for k, v in material.sternheimer._asdict().items()},
     }
@@ -380,45 +425,112 @@ def _to_entry(material: MaterialData) -> dict[str, Any]:
     return entry
 
 
-def _complete(entry: dict[str, Any]) -> MaterialData:
-    """Build a material from an entry that gives it in full, checking every value."""
-    name = entry["name"]
-    try:
-        for key in entry:
-            if key not in ("name", *_REQUIRED, *_OPTIONAL):
-                raise ValueError(
-                    f"unsupported field {key!r}: a row either refers to a named material or "
-                    "gives every value of its own"
-                )
-        missing = [key for key in _REQUIRED if key not in entry]
-        if missing:
-            raise ValueError(f"missing {', '.join(missing)}")
-        composition = _composition(entry["composition"])
-        electrons = entry.get("electrons_per_gram")
-        source = entry.get("source", "")
-        if not isinstance(source, str):
-            raise ValueError("source must be text")
-        anchors = {field: _anchors(field, entry.get(field, [])) for field in _ANCHOR_FIELDS}
-        if len(anchors["photoelectric_anchors"]) not in (0, 2):
-            raise ValueError("photoelectric_anchors needs two energies, or none")
-        material = MaterialData(
-            name=name,
-            density=_positive("density", entry["density"]),
-            electrons_per_gram=(
-                electrons_per_gram_from_composition(composition)
-                if electrons is None
-                else _positive("electrons_per_gram", electrons)
-            ),
-            composition=composition,
-            mean_excitation_mev=_positive("mean_excitation_mev", entry["mean_excitation_mev"]),
-            sternheimer=_sternheimer(entry["sternheimer"]),
-            source=source,
-            **anchors,
+def _changed(base: MaterialData, entry: dict[str, Any], folder: Path) -> MaterialData:
+    """Return the named material ``base`` with the values ``entry`` fills."""
+    for key in entry:
+        if key not in ("name", "material", *_CHANGEABLE):
+            raise ValueError(
+                f"unsupported field {key!r}: beside a named material a row can hold "
+                f"{', '.join(_CHANGEABLE)}"
+            )
+    changes = _given(entry, folder)
+    changes = {key: value for key, value in changes.items() if value != getattr(base, key)}
+    notes = []
+    density = changes.get("density", base.density)
+    excitation = changes.get("mean_excitation_mev", base.mean_excitation_mev)
+    if "density" in changes:
+        notes.append(f"density {density:g} g/cm^3")
+    if "mean_excitation_mev" in changes:
+        notes.append(f"I {excitation * 1.0e6:g} eV")
+    if "sternheimer" not in entry and notes:
+        changes["sternheimer"] = shifted_density_effect(
+            base.sternheimer, density / base.density, excitation / base.mean_excitation_mev
         )
-        _check_coverage(material)
-        return material
-    except ValueError as exc:
-        raise ValueError(f"material {name!r}: {exc}") from exc
+        notes.append("density effect shifted")
+    notes += [key for key in changes if key in ("sternheimer", *_ANCHOR_FIELDS) and key in entry]
+    if "estar" in entry:
+        notes.append(f"radiative stopping from {entry['estar']}")
+    if "source" not in entry and notes:
+        changes["source"] = "; ".join(
+            filter(None, (base.source, f"changed from the named material: {', '.join(notes)}"))
+        )
+    if not changes:
+        return base
+    material = replace(base, **changes)
+    _check_coverage(material)
+    return material
+
+
+def _composed(entry: dict[str, Any], folder: Path) -> MaterialData:
+    """Return the material of an entry with a composition, deriving what it leaves out."""
+    for key in entry:
+        if key not in ("name", "material", "composition", "electrons_per_gram", *_CHANGEABLE):
+            raise ValueError(f"unsupported field {key!r}")
+    if "density" not in entry:
+        raise ValueError("a composition needs a density")
+    given = _given(entry, folder)
+    composition = _composition(entry["composition"])
+    excitation = given.get("mean_excitation_mev")
+    radiative = None
+    if "radiative_anchors" in given or "radiative_high_anchors" in given:
+        radiative = given.get("radiative_anchors", ()), given.get("radiative_high_anchors", ())
+    material = derive_material(
+        entry["name"],
+        given["density"],
+        composition,
+        mean_excitation_ev=None if excitation is None else round(excitation * 1.0e6, 9),
+        sternheimer=given.get("sternheimer"),
+        radiative=radiative,
+        source=given.get("source", ""),
+    )
+    exact = ("mean_excitation_mev", "photoelectric_anchors", "pair_anchors")
+    kept = {key: given[key] for key in exact if key in given}
+    if "electrons_per_gram" in entry:
+        kept["electrons_per_gram"] = _positive("electrons_per_gram", entry["electrons_per_gram"])
+    material = replace(material, **kept)
+    _check_coverage(material)
+    return material
+
+
+def _given(entry: dict[str, Any], folder: Path) -> dict[str, Any]:
+    """Check the :data:`_CHANGEABLE` fields an entry fills; return them as material fields."""
+    values: dict[str, Any] = {}
+    if "density" in entry:
+        values["density"] = _positive("density", entry["density"])
+    if "mean_excitation_mev" in entry:
+        excitation = _positive("mean_excitation_mev", entry["mean_excitation_mev"])
+        _check_excitation("mean_excitation_mev (in MeV)", excitation * 1.0e6)
+        values["mean_excitation_mev"] = excitation
+    if "sternheimer" in entry:
+        values["sternheimer"] = _sternheimer(entry["sternheimer"])
+    for field in _ANCHOR_FIELDS:
+        if field in entry:
+            values[field] = _anchors(field, entry[field])
+    if len(values.get("photoelectric_anchors", ())) not in (0, 2):
+        raise ValueError("photoelectric_anchors needs two energies, or none")
+    if "estar" in entry:
+        if "radiative_anchors" in entry or "radiative_high_anchors" in entry:
+            raise ValueError("a row gives radiative anchors or an estar file, not both")
+        if not isinstance(entry["estar"], str):
+            raise ValueError("estar must be a file name")
+        path = folder / entry["estar"]
+        if not path.is_file():
+            raise ValueError(f"no ESTAR file {path}")
+        values["radiative_anchors"], values["radiative_high_anchors"] = read_estar_radiative(path)
+    if "source" in entry:
+        if not isinstance(entry["source"], str):
+            raise ValueError("source must be text")
+        values["source"] = entry["source"]
+    return values
+
+
+def _check_excitation(label: str, energy_ev: float) -> None:
+    low, high = _EXCITATION_RANGE_EV
+    if not low <= energy_ev <= high:
+        raise ValueError(
+            f"{label} is {energy_ev:g} eV; mean excitation energies lie between {low:g} and "
+            f"{high:g} eV"
+        )
 
 
 def _number(label: str, value: object) -> float:
@@ -447,8 +559,10 @@ def _composition(raw: object) -> tuple[tuple[int, float], ...]:
         sorted((_ATOMIC_NUMBER[s], _positive(f"the fraction of {s}", w)) for s, w in raw.items())
     )
     total = sum(fraction for _, fraction in composition)
+    if abs(total / 100.0 - 1.0) <= _COMPOSITION_SUM_TOLERANCE:  # per cent
+        return tuple((z, fraction / 100.0) for z, fraction in composition)
     if abs(total - 1.0) > _COMPOSITION_SUM_TOLERANCE:
-        raise ValueError(f"the mass fractions sum to {total:.6g}, not 1")
+        raise ValueError(f"the mass fractions sum to {total:.6g}, not 1 (or 100 per cent)")
     return composition
 
 
