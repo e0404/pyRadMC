@@ -35,7 +35,7 @@ the existing Dij assembler.
 | Bi-Gaussian spots and spectra | `pyradmc/geometry/ion_spot.py` | `Source`, `BeamletSource`, `Spectrum` |
 | Reference loop and engine | `transport/ion.py`, `backends/ref/ion_engine.py` | voxel stepping |
 | Warp kernel and engine | `backends/warp/ion_kernels.py`, `ion_engine.py` | scoring index |
-| Tallies, folding, truncation | `backends/warp/ion_scoring.py` | the package's hard truncation rule |
+| Tallies, folding, truncation | `backends/warp/ion_scoring.py` | the package's truncation rules, hard and stochastic |
 | Scorers | `scoring/ions.py`; biological models in `data/ions/biology.py` | the ion tables' energy grid |
 | Results | `backends/ion_results.py` | `DijResult`, `DijAssembler` |
 
@@ -397,6 +397,18 @@ instead of 88, so its groups are larger.
 Older numbers for the first version on an RTX A6000, not repeated since: 4.0 M protons per second
 forward at 150 MeV on 2 mm, and 11.4 s for 1156 spots x 20,000.
 
+### Truncating the matrix
+
+`run_dij` drops entries below 1e-4 of their column's maximum dose, as for photons and electrons.
+For protons this was measured on 2027-01-01 (`docs/decisions.md`, "Proton Dij truncation"): at 1e5
+protons per spot the target dose moves by at most 0.01 % of the prescription, the dose between 1 and
+10 % of it by 0.4 %, and LETd there by 0.8 %. It stores 80 to 84 % of the entries.
+
+`truncation_mode="stochastic"` plays Russian roulette on the small entries instead, which keeps the
+expectation of dose and of every scorer's channel. With `truncation=1e-3` a matrix is a third smaller
+than the default one and unbiased; the added noise is below the Monte Carlo noise wherever the dose is
+above 1 % of the prescription.
+
 ### What each quantity costs
 
 Wall time relative to dose alone, which does not change by a bit. RTX 4070 laptop, 2 mm voxels,
@@ -441,7 +453,7 @@ In the order that seems most useful. Size is relative to this prototype.
 | Air gap and range shifter | small | the electron air gap is a template |
 | Beam model fitted to measured spots and depth doses | medium | source and spectra exist, a fitting tool does not |
 | Scorers: an ion of its own for each recoil and fragment, spectra by region, errors in a matrix | medium | z\* and nanodosimetry depend on the heavy particles |
-| Dij options of the main engine: stochastic truncation, masks, compact storage, region sums | small | already written for photons and electrons |
+| Dij options of the main engine: masks, compact storage, region sums | small | already written for photons and electrons |
 | Validation tier against measurements and TOPAS on CT | large | the bulk of the work for a supported feature |
 | Magnetic field | small to medium | electron rotation can be reused |
 | Heavy ions: total cross-sections and fragmentation | large | species, stopping, scattering, queue and biology already handle any ion; carbon runs today without reactions. Needs projectile fragments |

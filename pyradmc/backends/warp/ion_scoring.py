@@ -22,11 +22,13 @@ from __future__ import annotations
 import warp as wp
 
 from pyradmc.backends.warp.kernels import ENERGY_QUANTUM_MEV
+from pyradmc.backends.warp.sparsify import _stochastic_entry
 
 __all__ = [
     "BLOCK",
     "IonTally",
     "Scores",
+    "Truncation",
     "compact_blocks",
     "count_blocks",
     "file_dose",
@@ -161,24 +163,53 @@ def finish_blocks(
     wp.atomic_max(top, block // (tally.stride // BLOCK), highest)
 
 
+@wp.struct
+class Truncation:
+    """The package's truncation rules, for a group of beamlets starting at ``first_column``."""
+
+    relative: wp.float64
+    stochastic: int
+    seed: int
+    """Salted seed of the roulette, whose uniform is keyed on (seed, column, voxel)."""
+    first_column: int
+
+
+@wp.func
+def _stored(
+    rule: Truncation, mean: wp.float64, sigma: wp.float64, top: wp.float64, column: int, voxel: int
+):
+    """Return the ``(value, sigma)`` an entry is stored with; a value of zero drops it."""
+    threshold = rule.relative * top
+    if rule.stochastic != 0:
+        return _stochastic_entry(
+            mean, sigma, threshold, rule.seed, rule.first_column + column, voxel
+        )
+    if mean > wp.float64(0.0) and mean >= threshold:
+        return mean, sigma
+    return wp.float64(0.0), wp.float64(0.0)
+
+
 @wp.kernel
 def count_blocks(
     tally: IonTally,
     mean: wp.array(dtype=wp.float64),
-    truncation: wp.float64,
+    sigma: wp.array(dtype=wp.float64),
+    rule: Truncation,
     top: wp.array(dtype=wp.float64),
     kept: wp.array(dtype=int),
     per_column: wp.array(dtype=int),
 ):
-    """Count a block's entries at or above ``truncation`` times the column's maximum."""
+    """Count the entries that a block stores under ``rule``."""
     block = wp.tid()
     n = int(0)  # noqa: UP018, RUF046 - a dynamic loop variable for Warp
     if tally.state[block] != _CLEAN:
-        column = block // (tally.stride // BLOCK)
-        threshold = truncation * top[column]
+        n_blocks = tally.stride // BLOCK
+        column = block // n_blocks
+        base = (block % n_blocks) * BLOCK
         for i in range(BLOCK):
-            m = mean[block * BLOCK + i]
-            if m > wp.float64(0.0) and m >= threshold:
+            k = block * BLOCK + i
+            value, _s = _stored(rule, mean[k], sigma[k], top[column], column, base + i)
+            if value > wp.float64(0.0):
                 n += 1
         wp.atomic_add(per_column, column, n)
     kept[block] = n
@@ -192,7 +223,7 @@ def compact_blocks(
     histories: wp.float64,
     mean: wp.array(dtype=wp.float64),
     sigma: wp.array(dtype=wp.float64),
-    truncation: wp.float64,
+    rule: Truncation,
     top: wp.array(dtype=wp.float64),
     offset: wp.array(dtype=int),
     out_index: wp.array(dtype=wp.int64),
@@ -202,28 +233,32 @@ def compact_blocks(
 ):
     """Write a block's kept entries in voxel order, and clear the block for the next group.
 
-    Same rule as :func:`pyradmc.backends.warp.kernels.compact_column_chunked`, the
-    package's hard truncation, in blocks.
+    Same rules as :func:`pyradmc.backends.warp.kernels.compact_column_chunked` and its
+    stochastic counterpart in :mod:`pyradmc.backends.warp.sparsify`, in blocks. The dose
+    decides; a survivor of the roulette scales its channels like its dose, so their
+    expectations are the untruncated ones and their ratios do not change.
     """
     block = wp.tid()
     if tally.state[block] == _CLEAN:
         return
     tally.state[block] = _CLEAN
     n_blocks = tally.stride // BLOCK
-    threshold = truncation * top[block // n_blocks]
+    column = block // n_blocks
     base = (block % n_blocks) * BLOCK
     cursor = offset[block]
     for i in range(BLOCK):
         k = block * BLOCK + i
         m = mean[k]
-        if m > wp.float64(0.0) and m >= threshold:
+        value, stored = _stored(rule, m, sigma[k], top[column], column, base + i)
+        if value > wp.float64(0.0):
             out_index[cursor] = wp.int64(base + i)
-            out_dose[cursor] = m
-            out_sigma[cursor] = sigma[k]
+            out_dose[cursor] = value
+            out_sigma[cursor] = stored
             for c in range(scores.n):
                 # The dose is a mean per gram and history already.
                 filed = _per_gram(wp.float64(tally.extra[k, c]), voxel_mass[base + i], histories)
-                out_extra[cursor, c] = filed * scores.scale[c] + scores.constant[c] * m
+                full = filed * scores.scale[c] + scores.constant[c] * m
+                out_extra[cursor, c] = full * (value / m)
             cursor += 1
         mean[k] = wp.float64(0.0)
         sigma[k] = wp.float64(0.0)

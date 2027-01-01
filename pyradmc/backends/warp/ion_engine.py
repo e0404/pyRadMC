@@ -38,6 +38,7 @@ from pyradmc.backends.warp.ion_scoring import (
     BLOCK,
     IonTally,
     Scores,
+    Truncation,
     compact_blocks,
     count_blocks,
     finish_blocks,
@@ -53,7 +54,13 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonFieldSource, IonSpotBeamletSource
 from pyradmc.geometry.source import BeamletSource, Source
 from pyradmc.rng.host import HostRNG
-from pyradmc.scoring.dij import DijAssembler, resolve_truncation
+from pyradmc.scoring.dij import (
+    DIJ_ROULETTE_SALT,
+    DijAssembler,
+    TruncationMode,
+    check_truncation,
+    resolve_truncation,
+)
 from pyradmc.scoring.dose import ScoringGeometry
 from pyradmc.scoring.grid import ScoringGrid
 from pyradmc.scoring.ions import (
@@ -361,17 +368,21 @@ class IonWarpEngine:
         truncation: float | None = None,
         correlated: bool = True,
         beamlet_group_size: int | None = None,
+        truncation_mode: TruncationMode = "hard",
     ) -> IonDijResult:
         """Compute the matrices of dose and of the scorers' channels, one column per beamlet.
 
-        ``truncation`` and ``correlated`` mean what they do for the photon and electron
-        Dij (:meth:`pyradmc.backends.warp.engine.WarpEngine.run_dij`): entries below that
-        fraction of their column's maximum dose are dropped (default: the charged-particle
-        threshold), and beamlets share their random streams.
+        ``truncation``, ``truncation_mode`` and ``correlated`` mean what they do for the
+        photon and electron Dij (:meth:`pyradmc.backends.warp.engine.WarpEngine.run_dij`).
+        Entries below that fraction of their column's maximum dose (default: the
+        charged-particle threshold) are dropped, or play Russian roulette under
+        ``"stochastic"``, which keeps the expectation of the dose and of every channel.
+        Beamlets share their random streams.
         """
         if n_histories_per_beamlet % n_batches:
             raise ValueError("n_histories_per_beamlet must be a multiple of n_batches")
         truncation = resolve_truncation(truncation, {"electron"})
+        check_truncation(truncation, truncation_mode)
         self._set_species(source)
         spots = self._spot_arrays(source) if isinstance(source, IonSpotBeamletSource) else None
         dev, n_vox = self.device, self._scoring.n_voxels
@@ -396,7 +407,13 @@ class IonWarpEngine:
             n_batches=n_batches,
             truncation=truncation,
             correlated=correlated,
+            truncation_mode=truncation_mode,
+            seed=seed,
         )
+        rule = Truncation()
+        rule.relative = truncation
+        rule.stochastic = int(truncation_mode == "stochastic")
+        rule.seed = seed ^ DIJ_ROULETTE_SALT
         for start in range(0, source.n_beamlets, group):
             members = range(start, min(start + group, source.n_beamlets))
             for batch in range(n_batches):
@@ -408,8 +425,9 @@ class IonWarpEngine:
                     inputs=[tally, self._voxel_mass, wp.float64(size), s1, s2],
                     device=dev,
                 )
+            rule.first_column = start
             counts, indices, dose, sigma, extra = self._compact(
-                tally, s1, s2, len(members), n_batches, n_histories_per_beamlet, truncation
+                tally, s1, s2, len(members), n_batches, n_histories_per_beamlet, rule
             )
             assembler.add_sparse_block(start, counts, indices, dose, sigma)
             extras.append(extra)
@@ -434,19 +452,21 @@ class IonWarpEngine:
 
     def _compact(
         self, tally: IonTally, s1: wp.array, s2: wp.array, n: int, n_batches: int,
-        n_histories: int, truncation: float,
+        n_histories: int, rule: Truncation,
     ) -> tuple[np.ndarray, ...]:  # fmt: skip
         """Truncate a group's maps to sparse columns on the device, and clear them.
 
         Returns counts per column, voxel indices, dose, its error, and the channels as
         ``(entry, channel)``.
         """
-        dev, dim, t = self.device, tally.state.size, wp.float64(truncation)
+        dev, dim = self.device, tally.state.size
         top = wp.zeros(dim * BLOCK // tally.stride, dtype=wp.float64, device=dev)
         wp.launch(finish_blocks, dim=dim, inputs=[tally, n_batches, s1, s2, top], device=dev)
         kept = wp.empty(dim, dtype=int, device=dev)
         counts = wp.zeros(top.size, dtype=int, device=dev)
-        wp.launch(count_blocks, dim=dim, inputs=[tally, s1, t, top, kept, counts], device=dev)
+        wp.launch(
+            count_blocks, dim=dim, inputs=[tally, s1, s2, rule, top, kept, counts], device=dev
+        )
         per_column = counts.numpy().astype(np.int64)[:n]
         total = int(per_column.sum())
         if total >= 2**31:
@@ -460,7 +480,7 @@ class IonWarpEngine:
         wp.launch(
             compact_blocks,
             dim=dim,
-            inputs=[tally, self._scores, self._voxel_mass, wp.float64(n_histories), s1, s2, t,
+            inputs=[tally, self._scores, self._voxel_mass, wp.float64(n_histories), s1, s2, rule,
                     top, offset, index, dose, sigma, extra],
             device=dev,
         )  # fmt: skip

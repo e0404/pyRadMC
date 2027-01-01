@@ -31,6 +31,8 @@ from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.ion_spot import IonSpotBeamletSource
 from pyradmc.geometry.source import Primary, Source
 from pyradmc.rng.host import HostRNG
+from pyradmc.rng.warp_shim import keyed_uniform
+from pyradmc.scoring.dij import DIJ_ROULETTE_SALT
 from pyradmc.scoring.ions import (
     Channel,
     LETd,
@@ -525,3 +527,82 @@ def test_the_recoil_ion_changes_scores_but_not_the_dose(tables: IonTables) -> No
     means = [np.average(r.maps["let_all"][plateau], weights=r.dose[plateau]) for r in (a, b)]
     assert means[1] > 1.2 * means[0]
     assert (a.provenance.recoil, b.provenance.recoil) == (ALPHA.name, CARBON12.name)
+
+
+@wp.kernel
+def _keyed(seed: int, n_voxels: int, out: wp.array(dtype=float)):
+    tid = wp.tid()
+    out[tid] = keyed_uniform(seed, tid // n_voxels, tid % n_voxels)
+
+
+@pytest.fixture(scope="module")
+def truncated(tables: IonTables) -> dict:
+    """One Dij without truncation, and with both rules at a threshold that bites."""
+    engine = IonWarpEngine(GRID, tables, scorers=(*BOTH["scorers"], LETt()))
+    options = {"n_histories_per_beamlet": 20_000, "n_batches": 10, "seed": SEED}
+    return {
+        "engine": engine,
+        "options": options,
+        "full": engine.run_dij(SPOTS, **options, truncation=0.0),
+        "hard": engine.run_dij(SPOTS, **options, truncation=1e-2),
+        "stochastic": engine.run_dij(
+            SPOTS, **options, truncation=1e-2, truncation_mode="stochastic"
+        ),
+    }
+
+
+def test_stochastic_truncation_is_the_packages_rule(truncated: dict) -> None:
+    """Entry for entry from the untruncated matrix: value, error and every channel."""
+    full, got = truncated["full"], truncated["stochastic"]
+    assert got.dose.truncation_mode == "stochastic"
+    assert truncated["hard"].dose.truncation_mode == "hard"
+    n_beamlets, n_voxels = SPOTS.n_beamlets, GRID.density.size
+    u = wp.zeros(n_beamlets * n_voxels, dtype=float, device="cuda:0")
+    wp.launch(_keyed, dim=u.size, inputs=[SEED ^ DIJ_ROULETTE_SALT, n_voxels, u], device="cuda:0")
+    u = u.numpy().astype(np.float64).reshape(n_beamlets, n_voxels)
+    dose, stored = full.matrix("dose").toarray().T, got.matrix("dose").toarray().T
+    sigma = np.stack([full.dose.sigma_dense(j).ravel() for j in range(n_beamlets)])
+    sigma_stored = np.stack([got.dose.sigma_dense(j).ravel() for j in range(n_beamlets)])
+    threshold = 1e-2 * dose.max(axis=1, keepdims=True)
+    tail = (dose > 0.0) & (dose < threshold)
+    kept = tail & (u < dose / threshold)
+    assert 500 < kept.sum() < 0.9 * tail.sum()
+    want = np.where(tail, np.where(kept, threshold, 0.0), dose)
+    np.testing.assert_array_equal(stored, want)
+    m, t = dose[kept], np.broadcast_to(threshold, dose.shape)[kept]
+    spread = np.sqrt(sigma[kept] ** 2 * t / m + t * (t - m))
+    np.testing.assert_allclose(sigma_stored[kept], spread, rtol=1e-12)
+    np.testing.assert_array_equal(sigma_stored[dose >= threshold], sigma[dose >= threshold])
+    factor = np.divide(want, dose, out=np.zeros_like(dose), where=dose > 0.0)
+    assert len(got.sums) == 6
+    for name in got.sums:
+        expected = full.matrix(name).toarray().T * factor
+        np.testing.assert_allclose(got.matrix(name).toarray().T, expected, rtol=1e-12)
+
+
+def test_stochastic_truncation_is_unbiased_where_the_hard_rule_is_not(truncated: dict) -> None:
+    """Totals of dose and of every channel, in units of the roulette's own standard error."""
+    full, threshold = truncated["full"], 1e-2
+    dose = full.matrix("dose").toarray()
+    t = threshold * dose.max(axis=0, keepdims=True)
+    tail = (dose > 0.0) & (dose < t)
+    for name in ("dose", *full.sums):
+        q = full.matrix(name).toarray()
+        # A kept entry is q t / m with probability m / t.
+        variance = (q**2 * np.divide(t - dose, dose, out=np.zeros_like(dose), where=tail)).sum()
+        off = {k: truncated[k].matrix(name).sum() - q.sum() for k in ("hard", "stochastic")}
+        assert abs(off["stochastic"]) < 4.0 * np.sqrt(variance), name
+        assert off["hard"] < -10.0 * np.sqrt(variance), name
+
+
+def test_stochastic_truncation_does_not_depend_on_grouping(truncated: dict) -> None:
+    engine, options = truncated["engine"], truncated["options"]
+    mode = {"truncation_mode": "stochastic"}
+    one = engine.run_dij(SPOTS, **options, truncation=1e-2, beamlet_group_size=1, **mode)
+    for name in ("dose", *one.sums):
+        want = truncated["stochastic"].matrix(name)
+        np.testing.assert_array_equal(one.matrix(name).toarray(), want.toarray())
+    off = engine.run_dij(SPOTS, **options, truncation=0.0, **mode)
+    np.testing.assert_array_equal(off.dose.dose, truncated["full"].dose.dose)
+    with pytest.raises(ValueError, match="truncation_mode"):
+        engine.run_dij(SPOTS, **options, truncation_mode="soft")

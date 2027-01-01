@@ -6913,3 +6913,124 @@ The registry is unchanged, so no photon or electron dose moves; the two arms dif
 number on purpose. The shell term was fitted to PSTAR, which uses 75 eV, and is kept: the tests
 against PSTAR ask for 75 eV. Other media keep their ICRU 37 values. LET is that of water and
 falls by the same 0.5 %.
+
+## Proton Dij truncation: dose, LET and RBE, 2027-01-01
+
+The proton arm took its threshold, hard 1e-4, from the electron default without a measurement.
+This is the measurement, and the check of the stochastic rule, which the ion engine now has
+(`run_dij(..., truncation_mode="stochastic")`, opt-in). **No default was changed**; threshold and
+mode are maintainer decisions (AGENTS.md 2.8).
+
+**In brief.**
+
+- The default, hard 1e-4, is safe at realistic statistics: at 1e5 protons per spot the target
+  moves by at most 0.01 % of the prescription, the 1-10 % band by 0.4 %, the whole body by 0.06 %.
+- LET is more sensitive than dose, because the tail it loses is rich in secondaries: up to -0.8 %
+  in the 1-10 % band and -4 % in the 0.1-1 % band at the default, -0.02 % in the target.
+- It saves little: 16 to 20 % of the untruncated entries at 1e5 protons, 1 to 3 % at 1e4. Proton
+  columns are compact.
+- Hard 1e-3 is not safe: -0.1 to -0.5 % of the prescription in the target, -3 to -16 % in the
+  1-10 % band, and LET off by 2 to 5 % there. Still far from the -6 to -8 % of photons.
+- The stochastic rule is unbiased for dose, LET and RBE-weighted dose everywhere. At 1e-3 it
+  stores 0.64 to 0.73 times the entries of hard 1e-4, with noise below the Monte Carlo sigma in
+  the 1-10 % band.
+
+**Setup.** Warp on CUDA (RTX 4070 laptop), analytic data, water I = 78 eV, neutrons followed,
+ten batches, scorers `LETd` and `LinearQuadratic` with Wedenberg's model for alpha/beta = 2 Gy.
+Three plans:
+
+| plan | phantom | voxels | spots | target |
+|---|---|---|---|---|
+| body | `examples/proton_dij_demo.py`, two optimized fields, lung and spine | 2.5 mm, 0.45 M | 950 | sphere, 3.5 cm |
+| deep | water, one field of 8 x 8 cm, 5 mm pitch | 2.5 mm, 1.38 M | 3757 | 18-26 cm deep |
+| shallow | water, one field of 6 x 6 cm, 5 mm pitch | 2 mm, 0.49 M | 2197 | 4-8 cm deep |
+
+The engine ran at `truncation=0`. Both rules were applied on the host to the same columns, so
+each difference is truncation alone. That the engine applies the same rule is tested entry for
+entry from the untruncated matrix (`test_stochastic_truncation_is_the_packages_rule`). Columns
+were sampled independently to have a valid plan sigma; the correlated default was used for the
+re-optimized plans. Scripts are local (`local_dij_proton/`, untracked).
+
+**Histories.** The median column sigma above half the maximum is 1.8 to 2.4 % at 1e5 protons per
+spot, so 1e5 is the 2 % of AGENTS.md section 1. The plan's own sigma in the target is then 0.35 to
+0.54 %, and 1 % at 3e4 for the body plan.
+
+**Hard rule at 1e5 protons per spot.** Target: mean difference in % of the prescription. Others:
+relative change of the region's sum (dose) or mean (LETd). Bands are normal tissue by
+untruncated dose in % of the prescription. Entries are relative to the untruncated matrix.
+
+| plan | threshold | entries | target | 1-10 % | 0.1-1 % | body | LETd target | LETd 1-10 % | LETd 0.1-1 % | RBE dose, target |
+|---|---|---|---|---|---|---|---|---|---|---|
+| body | 1e-4 | 0.80 | -0.000 | -0.09 | -1.3 | -0.05 | -0.00 | -0.34 | -1.7 | -0.001 |
+| deep | 1e-4 | 0.84 | -0.007 | -0.37 | -2.1 | -0.06 | -0.02 | -0.76 | -3.8 | -0.013 |
+| shallow | 1e-4 | 0.84 | -0.010 | -0.15 | -1.4 | -0.03 | -0.02 | -0.47 | -2.8 | -0.015 |
+| body | 3e-4 | 0.57 | -0.006 | -0.71 | -9.1 | -0.35 | -0.01 | -1.0 | +0.1 | -0.008 |
+| deep | 3e-4 | 0.62 | -0.063 | -3.0 | -15 | -0.44 | -0.06 | -0.5 | -2.2 | -0.073 |
+| shallow | 3e-4 | 0.66 | -0.087 | -0.99 | -9.0 | -0.19 | -0.06 | -1.1 | -2.5 | -0.099 |
+| body | 1e-3 | 0.33 | -0.083 | -3.4 | -36 | -1.4 | -0.07 | -5.3 | -7.2 | -0.095 |
+| deep | 1e-3 | 0.31 | -0.55 | -16 | -58 | -2.1 | -0.28 | +2.2 | +25 | -0.59 |
+| shallow | 1e-3 | 0.45 | -0.46 | -4.1 | -33 | -0.7 | -0.32 | -3.3 | -5.9 | -0.53 |
+
+The sign of the LET error depends on the plan: the tail holds both fast protons of low LET from
+nuclear reactions and short recoils of high LET.
+
+**Against the histories,** hard 1e-4, target in % of the prescription / dose 1-10 % / LETd 1-10 %:
+
+| protons per spot | 1e4 | 3e4 | 1e5 | 3e5 |
+|---|---|---|---|---|
+| body | -0.000 / -0.01 / -0.02 | -0.000 / -0.03 / -0.11 | -0.000 / -0.09 / -0.34 | -0.001 / -0.21 / -0.66 |
+| deep | -0.001 / -0.02 / -0.01 | -0.002 / -0.09 / -0.07 | -0.007 / -0.37 / -0.76 | not run |
+| shallow | -0.001 / -0.01 / -0.01 | -0.003 / -0.03 / -0.07 | -0.010 / -0.15 / -0.47 | -0.030 / -0.46 / -0.93 |
+
+The bias still grows at 3e5, as the tail converges below the threshold. At 1e-3 it is near its
+plateau there (target -0.088 and -0.52 %).
+
+**Stochastic rule at 1e5.** Every region's mean dose, LETd and RBE-weighted dose is within 0.03 %
+of the untruncated one from 0.1 to 100 % of the prescription at 3e-4 and below. At 1e-3 that holds
+above 1 %, and below it dose is within 0.06 % and the others within 0.15 %. The dose difference over the
+analytic roulette sigma has a mean within 0.02 and a standard deviation of 0.97 to 1.01 above 1 %
+of the prescription, in all plans, thresholds and histories. Noise, local; dose is the median
+sigma, LETd the rms:
+
+| plan | rule | entries / hard 1e-4 | dose: target / 1-10 / 0.1-1 % | LETd: target / 1-10 / 0.1-1 % |
+|---|---|---|---|---|
+| body | Monte Carlo | | 0.54 / 2.4 / 12 | 0.7 / 7.3 / not defined |
+| body | 3e-4 | 0.93 | 0.00 / 0.18 / 2.6 | 0.0 / 1.7 / 8.9 |
+| body | 1e-3 | 0.65 | 0.02 / 0.81 / 11 | 0.0 / 4.4 / 21 |
+| deep | Monte Carlo | | 0.36 / 3.2 / 9.9 | 0.6 / 5.0 / 12 |
+| deep | 3e-4 | 0.94 | 0.01 / 0.26 / 1.6 | 0.0 / 1.2 / 5.8 |
+| deep | 1e-3 | 0.64 | 0.03 / 1.3 / 7.1 | 0.1 / 3.2 / 15 |
+| shallow | Monte Carlo | | 0.35 / 1.9 / 8.6 | 0.5 / 3.7 / 11 |
+| shallow | 3e-4 | 0.95 | 0.01 / 0.17 / 1.8 | 0.0 / 1.4 / 7.1 |
+| shallow | 1e-3 | 0.73 | 0.04 / 0.74 / 7.4 | 0.1 / 3.4 / 17 |
+
+The roulette's noise does not fall with the histories: at 3e5 and 1e-3 it is 0.7 to 0.8 of the
+Monte Carlo sigma in the 1-10 % band and 1.7 to 1.9 of it in the 0.1-1 % band. LETd
+is noisier than dose, since a single survivor can set a voxel's ratio; at 1e-3 its noise passes
+the Monte Carlo noise below 1 % of the prescription. At 3e-3 the dose noise reaches the Monte
+Carlo sigma in the 1-10 % band.
+
+**Re-optimized plans** (body, 1e5, the engine's own matrices of each rule, each plan recomputed on
+the untruncated matrix). Delivered minus shown:
+
+| rule | entries per spot | target | D98 | dose 1-10 % | body | RBE dose, target |
+|---|---|---|---|---|---|---|
+| untruncated | 39302 | | | | | |
+| hard 1e-4 | 31379 | +0.000 % | +0.00 | +0.09 % | +0.05 % | +0.001 % |
+| hard 3e-4 | 22583 | +0.005 % | +0.01 | +0.70 % | +0.35 % | +0.007 % |
+| hard 1e-3 | 12922 | +0.082 % | +0.15 | +3.5 % | +1.4 % | +0.094 % |
+| stochastic 3e-4 | 29186 | -0.000 % | +0.00 | +0.00 % | +0.00 % | +0.000 % |
+| stochastic 1e-3 | 20303 | -0.000 % | +0.01 | +0.00 % | -0.00 % | -0.001 % |
+| stochastic 3e-3 | 13340 | +0.001 % | -0.04 | +0.00 % | -0.00 % | +0.002 % |
+
+The optimizer does not exploit the roulette: the objective, recomputed on the untruncated matrix,
+is that of the untruncated plan within 0.01 % for every rule but hard 3e-3 (0.07 %).
+
+**Recommendation.** Keep hard 1e-4 as the default for protons. Where the matrix has to be smaller,
+use the stochastic rule at 1e-3 rather than a higher hard threshold: a third fewer entries and no
+bias, at the price of noise that matters only below 1 % of the prescription. Stochastic 3e-4 has
+the size of the present default without its small bias in low-dose LET.
+
+**Not covered:** carbon and other ions, voxels below 2 mm, spots narrower than 2.5 mm, and CT. The
+truth here is the engine's own untruncated matrix; whether its halo is right is a separate question
+(docs/proton-prototype.md, "What is missing").
