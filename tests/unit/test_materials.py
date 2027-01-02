@@ -115,9 +115,13 @@ class TestWaterEntry:
         assert MATERIALS[WATER].mean_excitation_mev == 75.0e-6
 
     def test_sternheimer_is_sbs_1984(self) -> None:
-        """The exact SBS-1984 liquid-water row, delta0 included."""
+        """The SBS-1984 liquid-water row; delta0 is 0 as for every insulator.
+
+        Until 2027-01-02 delta0 was 0.097, the row's largest fit error, which the published
+        table lists beside it. The Particle Data Group's copy of the row has 0.00.
+        """
         assert MATERIALS[WATER].sternheimer == SternheimerParameters(
-            a=0.09116, m=3.4773, x0=0.2400, x1=2.8004, cbar=3.5017, delta0=0.097
+            a=0.09116, m=3.4773, x0=0.2400, x1=2.8004, cbar=3.5017, delta0=0.0
         )
 
     def test_radiative_anchors_are_the_estar_transcription(self) -> None:

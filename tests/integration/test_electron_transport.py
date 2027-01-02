@@ -16,7 +16,9 @@ from pyradmc.data.analytic import AnalyticCrossSections
 from pyradmc.data.materials import WATER
 from pyradmc.geometry.grid import VoxelGrid
 from pyradmc.geometry.source import ParallelBeamSource
+from pyradmc.rng import RNGState
 from pyradmc.rng.host import HostRNG
+from pyradmc.transport.electron import BOUNDARY_NUDGE_CM, electron_steps
 from tests.conftest import SEED
 
 
@@ -156,3 +158,58 @@ class TestElectronBeamRange:
         dose_z = result.dose.mean(axis=(0, 1))
         assert dose_z[0] < 0.9 * dose_z.max()
         assert int(np.argmax(dose_z)) > 0
+
+
+class _CountsHinges(AnalyticCrossSections):
+    """The analytic set; counts the substeps that got as far as their hinge."""
+
+    hinges = 0
+
+    def sample_gs_cos_theta(
+        self, mean_square: float, energy: float, material: int, rng_state: RNGState
+    ) -> float:
+        self.hinges += 1
+        return 1.0
+
+
+class TestLeavingOnTheFirstChord:
+    """An electron whose first chord ends outside the grid has escaped there.
+
+    A substep that stops inside the nudge behind the outer face is not capped by the
+    face, so its first chord can end outside. Beams reach this about once in the whole
+    fast suite. Here the step is half a nudge and starts half a step before the face, so
+    every second electron does.
+    """
+
+    ENERGY_MEV = 1.0
+    WEIGHT = 2.0
+    N = 200
+
+    def test_it_escapes_without_a_hinge_and_the_books_close(self) -> None:
+        grid = VoxelGrid.uniform_water(shape=(1, 1, 1), spacing=(2.0, 2.0, 2.0))
+        xs = _CountsHinges(geometry_densities=grid.max_density_by_material())
+        step = 0.5 * BOUNDARY_NUDGE_CM
+        fraction = step / xs.csda_range(self.ENERGY_MEV, WATER)
+        rng = HostRNG()
+        emitted = self.WEIGHT * self.ENERGY_MEV
+        left_on_first_chord = 0
+        for i in range(self.N):
+            xs.hinges = 0
+            deposits: list[float] = []
+
+            def deposit(x: float, y: float, z: float, amount: float, weighted: float) -> None:
+                assert z < 2.0
+                deposits.append(amount)  # noqa: B023 - consumed within this iteration
+
+            escaped = electron_steps(
+                False, self.ENERGY_MEV, self.WEIGHT, 1.0, 1.0, 2.0 - 0.5 * step,
+                0.0, 0.0, 1.0, grid, xs, rng.init_state(SEED, i), deposit,
+                lambda entry: None, pcut=0.01, ecut=0.2, step_energy_fraction=fraction,
+            )  # fmt: skip
+            assert sum(deposits) + escaped == pytest.approx(emitted, rel=1.0e-12)
+            if xs.hinges == 0:
+                left_on_first_chord += 1
+                assert len(deposits) == 1
+                assert 0.0 < deposits[0] < 1.0e-3 * emitted
+        # Half of them, binomially: 100 +/- 7.
+        assert 70 < left_on_first_chord < 130

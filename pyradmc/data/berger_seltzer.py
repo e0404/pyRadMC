@@ -49,8 +49,8 @@ TWO_PI_RE2_MC2: float = 2.0 * math.pi * CLASSICAL_ELECTRON_RADIUS_CM**2 * ELECTR
 def density_effect(tau: float, params: SternheimerParameters) -> float:
     """Sternheimer density-effect correction delta.
 
-    Piecewise in x = log10(p / m_e c) = log10(sqrt(tau (tau + 2))): zero-ish below
-    x0 (insulator form with the small delta0 conduction term), the standard
+    Piecewise in x = log10(p / m_e c) = log10(sqrt(tau (tau + 2))): below x0 the
+    conduction term of a metal, zero for an insulator (delta0 = 0), the standard
     a (x1 - x)^m interpolation between x0 and x1, and the asymptotic 4.6052 x - Cbar
     above. Sternheimer, Berger & Seltzer (1984), doi:10.1016/0092-640X(84)90002-0.
     The coefficients were computed at the material's reference density; evaluating
