@@ -653,10 +653,15 @@ def override_region(
     if density is not None:
         if not (math.isfinite(density) and density > 0.0):
             raise ValueError(f"density must be positive and finite, got {density}")
-        densities = np.where(mask, density, densities).astype(densities.dtype)
+        # A whole-number type would truncate the density; a floating one is kept.
+        dtype = densities.dtype if np.issubdtype(densities.dtype, np.floating) else np.float64
+        densities = densities.astype(dtype)
+        densities[mask] = density
     if material is not None:
         index = grid.material_table.index(material)
-        materials = np.where(mask, index, materials).astype(materials.dtype)
+        # Widened only if the index does not fit, where it would wrap to another row.
+        materials = materials.astype(np.result_type(materials.dtype, np.min_scalar_type(index)))
+        materials[mask] = index
     return replace(grid, density=densities, material=materials)
 
 

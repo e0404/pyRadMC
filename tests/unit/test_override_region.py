@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from pyradmc.data.material_table import MaterialTable
+from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.materials import CORTICAL_BONE, TUNGSTEN, WATER
 from pyradmc.geometry.grid import VoxelGrid, override_region
 
@@ -62,6 +64,36 @@ def test_the_name_is_looked_up_in_the_grids_own_table(mask: np.ndarray) -> None:
     assert np.all(override_region(grid, mask, material="tungsten").material[mask] == 1)
     with pytest.raises(ValueError, match="no material 'lung' in the table"):
         override_region(grid, mask, material="lung")
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint8, np.float32, np.float64])
+def test_the_density_survives_the_type_of_the_array(mask: np.ndarray, dtype: type) -> None:
+    """Whole-number densities would cut 4.54 down to 4, and 0.26 to nothing."""
+    shape = (4, 3, 2)
+    water = np.full(shape, WATER)
+    grid = VoxelGrid(shape, (0.1, 0.1, 0.1), np.ones(shape, dtype=dtype), water)
+    for density in (4.54, 0.26):
+        ours = override_region(grid, mask, density=density).density
+        np.testing.assert_allclose(ours[mask], density, rtol=1e-7)
+        assert np.all(ours[~mask] == 1.0)
+        assert ours.dtype == (dtype if np.issubdtype(dtype, np.floating) else np.float64)
+
+
+def test_the_material_survives_the_type_of_the_array(mask: np.ndarray) -> None:
+    """Row 300 would wrap around to row 44 in an array of bytes."""
+    shape = (4, 3, 2)
+    water = DEFAULT_MATERIAL_TABLE[WATER]
+    table = MaterialTable(tuple(replace(water, name=f"m{i}") for i in range(301)))
+    grid = VoxelGrid(
+        shape,
+        (0.1, 0.1, 0.1),
+        np.ones(shape),
+        np.zeros(shape, dtype=np.uint8),
+        material_table=table,
+    )
+    ours = override_region(grid, mask, material="m300")
+    assert np.all(ours.material[mask] == 300)
+    assert np.all(ours.material[~mask] == 0)
 
 
 def test_the_majorant_follows(grid: VoxelGrid, mask: np.ndarray) -> None:
