@@ -15,6 +15,7 @@ import pytest
 
 from pyradmc.backends.ref.engine import ReferenceEngine
 from pyradmc.data.analytic import AnalyticCrossSections
+from pyradmc.data.berger_seltzer import restricted_collision_stopping
 from pyradmc.data.derive import shifted_density_effect
 from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
 from pyradmc.data.materials import LUNG, MATERIALS
@@ -98,28 +99,47 @@ def test_dose_to_water_needs_a_water_row(backend: str) -> None:
         engine.run(beam, n_histories=4, n_batches=2, seed=1, scoring_mode="dose_to_water")
 
 
-@pytest.mark.parametrize(
-    ("backend", "histories", "tolerance"), [("ref", 400, 0.02), ("warp", 20_000, 0.01)]
-)
-def test_a_changed_density_effect_reaches_the_dose(
-    backend: str, histories: int, tolerance: float
-) -> None:
+def _paired_ratio(doses: np.ndarray) -> tuple[float, float]:
+    """Return the ratio of the column sums of ``(runs, 2)`` paired doses, and its sigma.
+
+    The sigma is the ratio estimator's, from the scatter of ``b - R a`` over the runs. It
+    keeps the covariance of the two columns, which share their random numbers.
+    """
+    first, second = doses.sum(axis=0)
+    ratio = second / first
+    residual = doses[:, 1] - ratio * doses[:, 0]
+    return float(ratio), float(residual.std(ddof=1) * np.sqrt(len(doses)) / first)
+
+
+def test_a_changed_density_effect_reaches_the_dose() -> None:
     """Lung with the density effect of its bulk density deposits what its stopping gains.
 
-    The voxels are the same 0.26 g/cm^3 in both runs; only the density the collision
-    stopping power is evaluated at differs. Few 10 MeV electrons stop or scatter out within
-    4 cm, so the dose follows the restricted stopping power.
+    The voxels are the same 0.26 g/cm^3 in both runs of a pair; only the density the
+    collision stopping power is evaluated at differs. Few 10 MeV electrons stop or scatter
+    out within 4 cm. The density effect changes the restricted loss and not the sampled
+    secondary electrons, so the dose ratio lies between two stopping-power ratios: the
+    restricted one if every secondary leaves the slab, the unrestricted one if all are
+    absorbed in it. Taken at 9.5 MeV, the middle of the slab; 0.5 MeV either way moves them
+    by 5e-4.
+
+    Ten independent pairs of runs per backend give the ratio's sigma. Both backends must lie
+    in the bracket and agree with each other, each within 4 sigma. The effect must be over 10
+    sigma, so that the runs can tell a backend that ignores the change. In 41 seed sets these
+    checks never failed; the effect was 14 sigma or more, and 58 at the seeds used here.
     """
+    warp = pytest.importorskip("pyradmc.backends.warp.engine")
     lung = MATERIALS[LUNG]
     bulk = dataclasses.replace(
         lung,
         density=0.26,
         sternheimer=shifted_density_effect(lung.sternheimer, 0.26 / lung.density, 1.0),
     )
-    doses, stopping = [], []
-    for material in (lung, bulk):
+    energy, cut, shape = 9.5, 0.2, (1, 1, 4)
+    beam = PencilBeamSource(10.0, (0.0, 0.0, -1.0), (0.0, 0.0, 1.0))
+    histories = {"ref": 100, "warp": 5000}
+    doses = {backend: np.empty((10, 2)) for backend in histories}
+    for column, material in enumerate((lung, bulk)):
         table = MaterialTable((material,))
-        shape = (1, 1, 4)
         grid = VoxelGrid(
             shape,
             (60.0, 60.0, 1.0),
@@ -129,17 +149,31 @@ def test_a_changed_density_effect_reaches_the_dose(
             table,
         )
         source = AnalyticCrossSections(((0, 0.26),), material_table=table)
-        beam = PencilBeamSource(10.0, (0.0, 0.0, -1.0), (0.0, 0.0, 1.0))
-        if backend == "ref":
-            engine: Any = ReferenceEngine(grid, source, HostRNG())
-        else:
-            warp = pytest.importorskip("pyradmc.backends.warp.engine")
-            engine = warp.WarpEngine(grid, source, device="cpu")
-        result = engine.run(
-            beam, n_histories=histories, n_batches=4, seed=5, primary_kind="electron"
-        )
-        doses.append(float(result.dose.sum()))
-        stopping.append(source.restricted_stopping_power(9.5, 0, 0.2))
-    expected = stopping[1] / stopping[0]
-    assert expected > 1.04
-    assert doses[1] / doses[0] == pytest.approx(expected, abs=tolerance)
+        engines: dict[str, Any] = {
+            "ref": ReferenceEngine(grid, source, HostRNG()),
+            "warp": warp.WarpEngine(grid, source, device="cpu"),
+        }
+        for backend, engine in engines.items():
+            for run in range(10):
+                result = engine.run(
+                    beam,
+                    n_histories=histories[backend],
+                    n_batches=2,
+                    seed=500 + run,
+                    ecut=cut,
+                    primary_kind="electron",
+                )
+                doses[backend][run, column] = result.dose.sum()
+
+    def stopping_ratio(delta_cut: float) -> float:
+        new, old = (restricted_collision_stopping(energy, m, delta_cut) for m in (bulk, lung))
+        return new / old
+
+    low, high = stopping_ratio(energy / 2.0), stopping_ratio(cut)
+    assert 1.04 < low < high
+    ratios = {backend: _paired_ratio(pairs) for backend, pairs in doses.items()}
+    for backend, (ratio, sigma) in ratios.items():
+        assert ratio - 1.0 > 10.0 * sigma, backend
+        assert low - 4.0 * sigma <= ratio <= high + 4.0 * sigma, backend
+    (ref, ref_sigma), (fast, fast_sigma) = ratios["ref"], ratios["warp"]
+    assert abs(ref - fast) <= 4.0 * np.hypot(ref_sigma, fast_sigma)
