@@ -262,13 +262,54 @@ in full. The order of the rows does not move a dose, apart from float32 rounding
 angular table keys on the Warp backend with the EPICS set
 (`examples/material_table_demo.py`).
 
-Materials of your own go in a JSON file that gives every value, with the fields of
-`MaterialData` and the composition by element symbol; `write_material_table` shows the form.
-`read_named_materials("mine.json")` returns them with the built-in ones, for
-`read_material_table(path, named)` or the build's `--named-materials mine.json`. A file
-cannot redefine a built-in name. Radiative stopping data must continue to 1 GeV
-(`radiative_high_anchors`), because the range tables integrate past 20 MeV even for a 6 MeV
-run. Pair data must reach 1 GeV too, or be left out for a material used with the EPICS set
-only.
+#### Change a value, or give a composition
 
-A row cannot yet change one value of a named material, or give only a composition.
+Further columns change single values of a named material, or define one by its elements:
+
+```text
+name       material  density  I_eV   H       C        O        F        Ti
+water      -         -        78     -       -        -        -        -     # water, I = 78 eV
+lung_bulk  lung      0.26     -      -       -        -        -        -     # density effect at 0.26
+pmma       -         1.19     74     8.0538  59.9848  31.9614  -        -
+ptfe       -         2.2      -      -       24.0183  -        75.9817  -     # I derived
+titanium   -         4.54     -      -       -        -        -        100
+```
+
+- **Beside a named material**, a filled field replaces the published value and the rest stays.
+  If `density` or `I_eV` changes, the density effect follows.
+- **Element columns** hold mass fractions or per cent and need a `density`. What is left empty
+  is derived. The elements are H, C, N, O, F, Na, Mg, Al, P, S, Cl, Ar, K, Ca, Ti, Fe, Ni, Cu,
+  Zn and W.
+- **`density`** is the density in g/cm³ at which the density effect is evaluated. It does not
+  set the density of a voxel, which comes from the grid.
+- **`I_eV`** is the mean excitation energy in eV.
+- **`estar`** names a table downloaded from [NIST ESTAR](https://physics.nist.gov/PhysRefData/Star/Text/ESTAR.html),
+  relative to the material file. Its radiative stopping power replaces the row's.
+
+How a value is derived, and how well that reproduces ESTAR for 33 elements and compounds:
+
+| Value | Rule | Against ESTAR |
+|---|---|---|
+| mean excitation energy | additivity with ICRU 37's constituent values | the same number ESTAR derives |
+| density effect | Sternheimer's oscillator model, fitted to the usual coefficients | collision stopping within 0.3 %, 0.1–250 MeV |
+| radiative stopping | sum of ESTAR's element values by mass | 0.07 % at the tabulated energies |
+| changed density or I of a named material | the published curve, shifted | see `shifted_density_effect` |
+
+Additivity is not a measurement. For PMMA, PTFE and calcium fluoride it is 4 to 5 % from the
+published mean excitation energy, which moves the collision stopping power by up to 0.8 %. Put
+the published value in `I_eV` where there is one.
+
+Photon data of a composition come from EPICS, so such a row needs a compiled table. The analytic
+source still answers for a named material with changed values. `row.source` says what was derived
+or changed, and `write_material_table` stores the results. `derive_material` in
+`pyradmc.data.derive` does the same from Python. See `examples/derived_materials_demo.py`.
+
+A JSON file takes the same rows with the field names of `MaterialData`
+(`mean_excitation_mev`, in MeV, and `composition` by element symbol), including its
+`sternheimer` coefficients and anchors. To keep such materials for several tables, put them in
+a file of their own: `read_named_materials("mine.json")` returns them with the built-in ones, for
+`read_material_table(path, named)` or the build's `--named-materials mine.json`. It cannot
+redefine a built-in name. Radiative anchors of your own must continue to 1 GeV
+(`radiative_high_anchors`), because the range tables integrate past 20 MeV even for a 6 MeV
+run. Pair anchors must reach 1 GeV too, or be left out for a material used with the EPICS set
+only.

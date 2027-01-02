@@ -915,6 +915,16 @@ These outlive the work that produced them. Each is a live constraint, not histor
     law (about 11 MB float32 each at 20 MeV). CUDA wall time: 1.00 on one material,
     1.03 on water/bone/lung slabs (three blocks). The screened-
     Rutherford grid, its cache file and the analytic set are bit-identical to before.
+- **Published values first; derived ones are named approximations.** A material with published
+  data keeps them. For a bare composition `pyradmc/data/derive.py` derives the mean excitation
+  energy (ICRU 37 additivity), the density effect (Sternheimer's oscillator model, fitted to
+  the usual coefficients) and radiative stopping (additive by mass): maintainer decision,
+  2027-01-01. Where only the density or the mean excitation energy of a named material
+  changes, its published density effect is shifted, not refitted (maintainer decision,
+  2027-01-02): a refit would add up to 0.6 % to the smallest change, as much as 75 to 78 eV
+  does in water. ESTAR is the oracle for all of them. The fitted coefficients enter a material
+  table's identity, so a change to the fit changes which files belong together. Numbers:
+  docs/decisions.md, "Materials derived from a composition, 2027-01-01".
 - **The flattened inverse-range tables continue each material's row above its own top
   range; they never clamp there.** The tables share one log-range grid whose top node
   is the longest material's range at `e_max`, so every other material's top range lies

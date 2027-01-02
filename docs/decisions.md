@@ -6907,3 +6907,55 @@ seeds): laterally integrated depth dose within 0.002 % of its maximum everywhere
 
 **Decision.** Construction version 4; earlier files are not read, so each composition is built once
 more.
+
+## Materials derived from a composition, 2027-01-01
+
+**Question.** A material table row may give a composition, or change one value of a named
+material. Where do the other values come from, and how wrong are they?
+
+**Method.** NIST ESTAR's tables for 20 elements and 13 compounds, and its "unique material"
+calculation, which derives everything from a composition and a density, for 5 mixtures and the
+mean excitation energy of 21 more compounds (retrieved 2027-01-01). Collision stopping powers
+are compared from 0.1 to 250 MeV.
+
+**Mean excitation energy: additivity.** Identical to ESTAR's for all 21 compounds and gases, which
+together hold every element. Against the published values: +0.1 to +0.3 eV for the ICRP
+tissues, −4.2 % for PMMA, +4.2 % for PTFE, −4.7 % for calcium fluoride. Alloys and pure elements take
+the elemental values; ESTAR's W95/Ni3.5/Cu1.5 (692.5 eV) and Ti94/Al6 (228.1 eV) confirm it, as
+the factor 1.13 for bound elements would give 782 eV for the first.
+
+**Density effect: the oscillator model, fitted.** With EEDL's binding energies the model
+reproduces ESTAR's density-effect column within 0.002 for 28 of the 33 (worst: nitrogen gas
+0.039, air 0.030, aluminium oxide 0.023), once the outermost electrons of solid elements are
+free. That includes carbon (2), phosphorus (3) and sulfur (4); bound, they are 0.15 to 0.17 off. Fitting it to the usual six coefficients costs 0.01 to
+0.06. The collision stopping power is then within 0.30 % in all 33 cases. The published
+coefficients give 0.52 % for water and 0.41 % for lung. The generic Sternheimer-Peierls formula
+that Geant4 uses for such materials gives up to 1.2 %.
+
+**Radiative stopping: ESTAR's elements, not EEDL.** The mass-weighted sum of ESTAR's element values
+reproduces its compounds within 0.07 %, which is its rounding. EEDL's bremsstrahlung data,
+planned first, are up to 1.7 % off for these elements (hydrogen: 4.9 %) and would have put two
+evaluations into one table.
+
+**A changed value of a named material: shift, not refit.** Largest error of the *change* in
+collision stopping power against the full model:
+
+| Change | size | shifted | refitted | coefficients kept |
+|---|---|---|---|---|
+| water, 75 to 78 eV | −0.54 % | 0.07 % | 0.57 % | 0.30 % |
+| water, 75 to 67 eV | +1.55 % | 0.38 % | 0.67 % | 0.86 % |
+| cortical bone, 1.85 to 1.4 g/cm^3 | +1.07 % | 0.09 % | 0.32 % | 1.07 % |
+| lung, 1.05 to 0.26 g/cm^3 | +5.26 % | 0.57 % | 0.42 % | 5.26 % |
+| tungsten, 19.3 to 17.5 g/cm^3 | +0.38 % | 0.03 % | 0.11 % | 0.38 % |
+
+A refit jumps by the distance between published coefficients and model even when nothing
+changes. The shift with density is published (Groom, Mokhov & Striganov 2001, eq. A.8); the same
+shift for the mean excitation energy assumes that all oscillator energies scale with it.
+
+**Photons.** PTFE, PMMA and titanium compiled from EPDL are within 1 % of NIST XCOM from 50 keV to
+20 MeV. Transport through PTFE and titanium slabs (6 MeV photons): reference over Warp
+0.993 +/- 0.008.
+
+**Decision.** The three derivations are the standard for compositions without published values
+(maintainer, 2027-01-01). A changed density or mean excitation energy of a named material shifts its
+published density effect (maintainer, 2027-01-02).

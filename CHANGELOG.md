@@ -45,6 +45,18 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   own `CrossSectionSource` over other materials must override `material_table`. See
   `examples/material_table_demo.py`.
 
+- **Materials by composition, and named materials with changed values
+  (`pyradmc.data.derive`).** A material table's row can now give mass fractions and a
+  density, or change the density, mean excitation energy or other values of a named material.
+  Missing values are derived: the mean excitation energy by ICRU 37 additivity, the density
+  effect from Sternheimer's oscillator model, radiative stopping from ESTAR's element data
+  (`pyradmc.data.elements`). Collision stopping powers of 33 elements and compounds are within
+  0.3 % of ESTAR from 0.1 to 250 MeV when the mean excitation energy is published, and within
+  0.8 % when it is derived. A changed density or mean excitation energy shifts the published
+  density effect. Radiative stopping can also come from a downloaded ESTAR table. Fluorine and
+  titanium join the elements. A composition needs the EPICS set. Built-in materials and every
+  default dose are bit-identical. See `examples/derived_materials_demo.py`.
+
 - **A warning when electrons scatter in a material heavier than iron on the EPICS set
   (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
   `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The

@@ -43,7 +43,8 @@ Published reference data reproduced in the source — transcribed values, fitted
 parameters and formulations, each cited at its point of use — includes:
 
     NIST XCOM photon attenuation (Hubbell & Seltzer, NISTIR 5632, doi:10.18434/T4D01F)
-    NIST ESTAR electron stopping powers and CSDA ranges
+    NIST ESTAR electron stopping powers and CSDA ranges, mean excitation energies
+    Electron binding energies of 20 elements from EEDL2023 (ionization thresholds)
     ICRU Report 37 collision stopping-power formulation
     ICRP/ICRU reference tissue compositions
     Sternheimer, Berger & Seltzer density-effect coefficients (SBS 1984)
