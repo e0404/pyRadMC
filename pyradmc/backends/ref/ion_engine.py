@@ -123,5 +123,8 @@ class IonReferenceEngine:
             mass = np.asarray(scoring.voxel_mass).reshape(-1, 1) * n_histories
             filed = np.divide(filed, mass, out=np.zeros_like(filed), where=mass > 0.0)
             media = voxel_media(self.grid, self.scoring is None, tissue)
-            spectrum = IonSpectrum(axis, csr_array(filed), scoring.shape, tab, ion, *media)
+            spectrum = IonSpectrum(
+                axis=axis, matrix=csr_array(filed), shape=scoring.shape, tables=tab, source=ion,
+                material=media.material, tissue=media.tissue, wants_tissue=media.wants_tissue,
+            )  # fmt: skip
         return tally.finalize(books, n_histories, provenance, spectrum)

@@ -217,7 +217,7 @@ def _file(
         pages = tally.spectrum
         particle = row % (tab.n_species + 1)
         node, share = spectrum_node(float(i) + w, pages.first, pages.per_node, pages.nodes)
-        lost = file_spectrum(pages, index, 2 * particle + end, node, share, dose)
+        lost = file_spectrum(pages, k, 2 * particle + end, node, share, dose)
         books[BOOK_LOST] = books[BOOK_LOST] + lost
 
 

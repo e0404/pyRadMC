@@ -41,8 +41,10 @@ __all__ = [
     "SpectrumPages",
     "Truncation",
     "compact_blocks",
+    "compact_entries",
     "compact_pages",
     "count_blocks",
+    "count_entries",
     "count_pages",
     "file_dose",
     "file_spectrum",
@@ -400,6 +402,86 @@ def compact_pages(
             quanta[cursor] = q
             cursor += 1
             pages.quanta[slot * PAGE + i] = wp.int64(0)
+
+
+@wp.func
+def _find(pages: SpectrumPages, page: int) -> int:
+    """Slot of a page, or -1 if nothing was filed in it."""
+    slot = int(wp.int64(page) * wp.int64(_SCATTER) % wp.int64(pages.capacity))
+    for _probe in range(_PROBES):
+        held = pages.key[slot]
+        if held == page + 1:
+            return slot
+        if held == 0:
+            return -1
+        slot += 1
+        if slot == pages.capacity:
+            slot = 0
+    return -1
+
+
+@wp.kernel
+def count_entries(
+    pages: SpectrumPages,
+    stride: int,
+    column: wp.array(dtype=int),
+    voxel: wp.array(dtype=wp.int64),
+    filled: wp.array(dtype=int),
+):
+    """Count the nodes of each entry of a matrix; ``stride`` as in :class:`IonTally`."""
+    entry = wp.tid()
+    k = column[entry] * stride + int(voxel[entry])
+    first = k // PAGE_VOXELS * 2 * pages.particles * pages.per_axis
+    n = int(0)  # noqa: UP018, RUF046 - a dynamic loop variable for Warp
+    for page in range(2 * pages.particles * pages.per_axis):
+        slot = _find(pages, first + page)
+        if slot >= 0:
+            at = slot * PAGE + k % PAGE_VOXELS * PAGE_NODES
+            for i in range(PAGE_NODES):
+                if pages.quanta[at + i] != wp.int64(0):
+                    n += 1
+    filled[entry] = n
+
+
+@wp.kernel
+def compact_entries(
+    pages: SpectrumPages,
+    stride: int,
+    column: wp.array(dtype=int),
+    voxel: wp.array(dtype=wp.int64),
+    dose: wp.array(dtype=wp.float64),
+    offset: wp.array(dtype=int),
+    out_column: wp.array(dtype=wp.uint16),
+    out_energy: wp.array(dtype=float),
+):
+    """Write the nodes of each entry of a matrix in order, sharing its stored ``dose``.
+
+    The quanta of an entry's nodes sum to those of its dose, so the shares need neither the
+    mass nor the histories, and follow the roulette's scaling.
+    """
+    entry = wp.tid()
+    k = column[entry] * stride + int(voxel[entry])
+    first = k // PAGE_VOXELS * 2 * pages.particles * pages.per_axis
+    cursor = offset[entry]
+    total = wp.int64(0)
+    for page in range(2 * pages.particles * pages.per_axis):
+        slot = _find(pages, first + page)
+        if slot >= 0:
+            at = slot * PAGE + k % PAGE_VOXELS * PAGE_NODES
+            for i in range(PAGE_NODES):
+                total += pages.quanta[at + i]
+    for page in range(2 * pages.particles * pages.per_axis):
+        slot = _find(pages, first + page)
+        if slot >= 0:
+            at = slot * PAGE + k % PAGE_VOXELS * PAGE_NODES
+            node = page // pages.per_axis * pages.nodes + page % pages.per_axis * PAGE_NODES
+            for i in range(PAGE_NODES):
+                q = pages.quanta[at + i]
+                if q != wp.int64(0):
+                    out_column[cursor] = wp.uint16(node + i)
+                    share = wp.float64(q) / wp.float64(total)
+                    out_energy[cursor] = float(dose[entry] * share)
+                    cursor += 1
 
 
 # --- forward runs --------------------------------------------------------------------

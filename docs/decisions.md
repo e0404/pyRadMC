@@ -7059,5 +7059,29 @@ beta locally, without exceeding the device's memory (`pyradmc/scoring/ion_spectr
 - **Results before and after are bit-identical:** dose, errors, LETd, LETt, alpha, sqrt(beta), forward
   and as matrices (33 arrays).
 
-**Not covered:** spectra in a Dij, error estimates for scorers applied afterwards, and carbon with its
-fragments (electromagnetic carbon only, one test).
+**Not covered:** spectra in a Dij (added the day after, next entry), error estimates for scorers
+applied afterwards, and carbon with its fragments (electromagnetic carbon only, one test).
+
+## Ion energy spectra in a Dij, and a file for lineal energy, 2027-01-02
+
+Maintainer's request: the sparse spectral Dij, a programmatic way in for d(y), and a first reader
+with a format of our choice.
+
+- **Spectra share the dose's sparsity pattern.** One list of nodes per stored entry (a uint16 column
+  and a float32 energy), not one matrix per node: an entry fills 5 to 12 of 128 or more, and a
+  pattern per node would repeat the voxel index. 54 to 65 bytes an entry beside the 24 of dose, error
+  and index.
+- **The nodes share the stored dose,** by their part of the entry's quanta. So they sum to it, and keep
+  its expectation under stochastic truncation without a roulette of their own.
+- **A group that does not fit is run again in halves,** its books restored. How much a spot needs is
+  not known before it is run. Groups are capped at 64 spots, as larger ones met this often and gained
+  nothing (405 spots: 5.2 s capped, 7.0 s not). No result depends on the grouping (test-pinned).
+- **The engine's results do not change:** 33 arrays bit-identical to the code before spectra.
+- **File format:** CSV with one JSON comment line, as pyRadBio's alpha/beta tables have, and bins with
+  edges and shares of dose instead of sampled densities, so that a row's norm can be checked and
+  nothing depends on a quadrature rule. Rows that miss 1 by more than 1 % are refused. Not
+  compatible with any other code's files: `LinealEnergyTable.from_densities` takes their numbers.
+- **No dependency on pyRadBio** (MIT). One example imports it and says so if it is missing. Its MCF MKM,
+  evaluated on our spectra, agrees with the tabulated route to 0.06 % in alpha.
+
+**Not covered:** validated d(y), isotopes apart, and compression of the spectra on the host.

@@ -7,15 +7,15 @@ stores the sums, which add linearly over beamlets; the ratios do not.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import numpy.typing as npt
 from scipy.sparse import csc_array
 
 from pyradmc.scoring.dij import DijResult
-from pyradmc.scoring.ion_spectrum import IonSpectrum
-from pyradmc.scoring.ions import IonScorer, Quantity, ScoreTable
+from pyradmc.scoring.ion_spectrum import IonDijSpectrum, IonSpectrum
+from pyradmc.scoring.ions import IonScorer, Quantity, ScoreTable, describe
 
 __all__ = [
     "MEV_PER_G_TO_GY",
@@ -206,6 +206,33 @@ class IonDijResult:
     quantities: tuple[Quantity, ...]
     energy_neutral: float
     provenance: IonProvenance
+    spectrum: IonDijSpectrum | None = None
+    """Energy spectrum per entry, from an engine that was asked for one."""
+
+    def apply(self, *scorers: IonScorer, tissue: npt.ArrayLike | None = None) -> IonDijResult:
+        """Return this run with the sums and quantities of other ``scorers``, from its spectra.
+
+        The dose, its pattern and the spectra are shared, not copied. ``tissue`` holds a tissue
+        index per voxel of the dose grid; by default the run's own.
+        """
+        table, sums = self._spectrum().sums(scorers, self.dose.indices, tissue)
+        provenance = replace(
+            self.provenance, scorers=tuple(map(describe, scorers)), scorer_digest=table.digest
+        )
+        return replace(self, sums=sums, quantities=table.quantities, provenance=provenance)
+
+    def plan_spectrum(self, weights: npt.ArrayLike) -> IonSpectrum:
+        """Energy spectrum per voxel of a plan with the given spot weights."""
+        spectrum = self._spectrum()
+        w = np.asarray(weights, dtype=np.float64)
+        if w.shape != (self.dose.n_beamlets,):
+            raise ValueError(f"needs {self.dose.n_beamlets} weights, got {w.shape}")
+        return spectrum.combine(self.dose.indices, np.repeat(w, np.diff(self.dose.indptr)))
+
+    def _spectrum(self) -> IonDijSpectrum:
+        if self.spectrum is None:
+            raise ValueError("the run was made without a spectrum: give the engine spectrum=")
+        return self.spectrum
 
     def matrix(self, name: str) -> csc_array:
         """``"dose"`` or a channel, as voxels x beamlets."""

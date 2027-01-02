@@ -10,6 +10,11 @@ from pyradmc.data.ions.biology import (
     WedenbergModel,
 )
 from pyradmc.data.ions.geant4 import Geant4IonData
+from pyradmc.data.ions.lineal import (
+    LinealEnergyTable,
+    read_lineal_energy,
+    write_lineal_energy,
+)
 from pyradmc.data.ions.nuclear import ExponentialCascade, HistogramModel, InelasticModel
 from pyradmc.data.ions.source import AnalyticIonData, IonDataSource
 from pyradmc.data.ions.species import ALPHA, CARBON12, DEUTERON, NEUTRON, PROTON, IonSpecies
@@ -32,7 +37,10 @@ __all__ = [
     "IonDataSource",
     "IonSpecies",
     "IonTables",
+    "LinealEnergyTable",
     "TabulatedModel",
     "WedenbergModel",
     "build_ion_tables",
+    "read_lineal_energy",
+    "write_lineal_energy",
 ]

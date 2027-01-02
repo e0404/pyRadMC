@@ -34,12 +34,14 @@ import hashlib
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal, NamedTuple, Protocol
 
 import numpy as np
 import numpy.typing as npt
 
 from pyradmc.data.ions.biology import BiologicalModel, ElementTable
+from pyradmc.data.ions.lineal import LinealEnergyTable
 from pyradmc.data.ions.species import NEUTRON, PROTON, IonSpecies
 from pyradmc.data.ions.tables import IonTables, running_mean
 from pyradmc.physics.ion import ion_grid_node
@@ -50,6 +52,7 @@ __all__ = [
     "IonScorer",
     "LETd",
     "LETt",
+    "LinealEnergySpectrum",
     "LinearQuadratic",
     "Quantity",
     "ScoreTable",
@@ -246,6 +249,37 @@ class TabulatedScorer:
             return None
         whole = self.weight == "energy" and self.particles == "all"
         return "dose" if whole else f"{self.name}_norm"
+
+
+@dataclass(frozen=True)
+class LinealEnergySpectrum:
+    """The dose spectrum d(y) of the mixed field: a map per bin, the share of the dose in it.
+
+    One channel per bin. In a run each costs as much as any other, so apply it to a spectrum
+    that was kept (:mod:`pyradmc.scoring.ion_spectrum`) or use few bins. A model that needs only
+    means over y is cheaper with :meth:`~pyradmc.data.ions.lineal.LinealEnergyTable.mean`.
+    """
+
+    table: LinealEnergyTable
+    prefix: str = "y"
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Names of the maps, in the order of the table's bins."""
+        return tuple(f"{self.prefix}_{b}" for b in range(self.table.y.size))
+
+    def channels(self) -> Sequence[Channel]:
+        """Return the share of each bin, weighted with the energy."""
+        shares = lru_cache(maxsize=None)(lambda p: self.table(p.ion, p.eps))
+
+        def share(b: int) -> Callable[[TrackPoint], float]:
+            return lambda p: float(shares(p)[b])
+
+        return tuple(Channel(f"{name}_sum", share(b)) for b, name in enumerate(self.names))
+
+    def quantities(self) -> Sequence[Quantity]:
+        """Return them over the dose."""
+        return tuple(Quantity(name, f"{name}_sum") for name in self.names)
 
 
 def describe(scorer: IonScorer) -> str:

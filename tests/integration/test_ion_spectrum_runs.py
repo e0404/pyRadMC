@@ -208,9 +208,3 @@ def test_carbon_ions() -> None:
     r = engine.run(source.field(), 50_000, 10, SEED)
     hot = r.dose > 0.01 * r.dose.max()
     np.testing.assert_allclose(r.apply(LETd())["let_d"][hot], r.maps["let_d"][hot], rtol=1e-2)
-
-
-def test_a_matrix_refuses_a_spectrum(tables: IonTables, grid: VoxelGrid) -> None:
-    engine = IonWarpEngine(grid, tables, spectrum=EnergySpectrum())
-    with pytest.raises(ValueError, match="forward"):
-        engine.run_dij(SPOTS, 1000, 10, SEED)

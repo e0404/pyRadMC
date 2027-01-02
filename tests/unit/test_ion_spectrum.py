@@ -38,7 +38,8 @@ def filed(tables: IonTables, deposits, n_voxels: int = 1, **kwargs) -> IonSpectr
         column = (2 * sp + end) * NODES.nodes + j
         cells[voxel, column] += energy * (1.0 - f)
         cells[voxel, column + 1] += energy * f
-    return IonSpectrum(NODES, csr_array(cells), (n_voxels, 1, 1), tables, PROTON, **kwargs)
+    return IonSpectrum(axis=NODES, matrix=csr_array(cells), shape=(n_voxels, 1, 1), tables=tables,
+                       source=PROTON, **kwargs)  # fmt: skip
 
 
 def test_a_deposit_is_shared_by_the_two_nodes_around_it() -> None:

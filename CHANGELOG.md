@@ -40,9 +40,12 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   matrices. Not certified and not part of the public API. Photon and electron doses do not
   change. What is scored beside dose is a list of scorers (`pyradmc.scoring.ions`: LETd, LETt,
   linear-quadratic models by tissue, any table by element and energy, or a class of the
-  user's); `examples/proton_scorers_demo.py` writes one. A forward run can keep the energy
-  spectrum of every voxel (`EnergySpectrum`), from which scorers are formed after the run. Water has I = 78 eV here (ICRU 90), 75 eV
-  for photons and electrons as before. `Geant4IonData` reads nucleon cross-sections from an
+  user's); `examples/proton_scorers_demo.py` writes one. A run can keep the energy
+  spectrum of every voxel, or of every entry of a matrix (`EnergySpectrum`), from which scorers
+  are formed after the run. Lineal-energy spectra of single ions (`LinealEnergyTable`,
+  `read_lineal_energy`) turn it into d(y) per voxel; `examples/proton_mcf_mkm_demo.py` puts an
+  MCF MKM on a matrix. Water has I = 78 eV here (ICRU 90), 75 eV for photons and electrons as
+  before. `Geant4IonData` reads nucleon cross-sections from an
   installed Geant4's data folder.
 - **Protons and ions are in scope (maintainer decision, 2026-12-29).** pyRadMC is now described
   as a multi-modality engine with one arm per modality. Each arm is certified on its own, against

@@ -55,6 +55,17 @@ class WedenbergModel:
         return math.sqrt(self.beta_x)
 
 
+def log_energy_per_nucleon(ion: IonSpecies, eps: float, log_e: npt.NDArray[np.float64]) -> float:
+    """Logarithm of an ion's MeV per nucleon; raises above the end of a table's ``log_e``."""
+    x = math.log(eps * ion.mass_ratio / ion.a)
+    if x > log_e[-1] + math.log(_OVERSHOOT):
+        raise ValueError(
+            f"the table for Z={ion.z} ends at {math.exp(log_e[-1]):.4g} MeV per nucleon, "
+            f"below the {math.exp(x):.4g} the ion tables reach"
+        )
+    return x
+
+
 class ElementTable:
     """A quantity tabulated by charge number and kinetic energy per nucleon.
 
@@ -88,13 +99,7 @@ class ElementTable:
         if ion.z not in self._rows:
             raise ValueError(f"the table has no row for Z={ion.z} ({ion.name})")
         log_e, values = self._rows[ion.z]
-        x = math.log(eps * ion.mass_ratio / ion.a)
-        if x > log_e[-1] + math.log(_OVERSHOOT):
-            raise ValueError(
-                f"the table for Z={ion.z} ends at {math.exp(log_e[-1]):.4g} MeV per nucleon, "
-                f"below the {math.exp(x):.4g} the ion tables reach"
-            )
-        return float(np.interp(x, log_e, values))
+        return float(np.interp(log_energy_per_nucleon(ion, eps, log_e), log_e, values))
 
     def __repr__(self) -> str:
         """Name the elements; the numbers are identified by the provenance's digest."""
