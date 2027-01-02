@@ -618,7 +618,8 @@ forward run), `dij_truncation_demo.py` (hard against stochastic truncation: the 
 rule's bias growing with the histories, the roulette's noise by dose level),
 `tabulated_demo.py` (EPDL/EEDL cross-sections), `material_table_demo.py` (a CT with a
 material table of its own, read from a text file), `derived_materials_demo.py` (materials
-given by composition or with one value changed), `materials_demo.py`
+given by composition or with one value changed), `ct_calibration_demo.py` (a CT calibration
+from two text files, and the 24 tissues of Schneider et al.), `materials_demo.py`
 (bone/lung heterogeneity), `ct_demo.py` (dose on a CT), `dose_grid_demo.py` (decoupled
 scoring grid and dose-to-water), `spectral_source_demo.py` (6 MV polyenergetic fan),
 `collimation_demo.py` (staircase MLC field), `segmented_fan_demo.py` (four MLC segments of

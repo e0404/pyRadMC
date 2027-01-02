@@ -7001,3 +7001,49 @@ version 5 refuses it with a request to recompile. The Goudsmit-Saunderson cache 
 on the stopping power and stays valid.
 
 **Decision.** `delta0 = 0` for water (maintainer, 2027-01-02).
+
+## CT calibration files and the Schneider conversion, 2027-01-02
+
+**Two files.** CT number to material and CT number to density are separate files, because the density
+curve is measured on a scanner and the composition is a choice of tissues. Bins name materials, so a
+calibration does not depend on the order of a material table. The default calibration stays as it was.
+
+**The 24 tissues** are table 6 of Schneider, Bortfeld & Schlegel (2000), all 204 weights. They were
+compared digit by digit with the conversion file that OpenTOPAS 4.0.0 ships: no difference. As an
+independent check, the paper's formula for the CT number (eqs. 6 and 10) is evaluated for each composition
+at its own density. It returns the centre of the bin within 1 HU in soft tissue (3 HU for the
+mean of 35 tissues) and within 7 HU in bone; neighbouring bone rows swapped would miss by 15 or more.
+
+**Choices where the paper leaves one:**
+
+- Bins start at the paper's whole numbers (-82, -52, -22, 8, 19). OpenTOPAS starts them 1 HU earlier.
+- The density step at 100 HU (1.120 to 1.077 g/cm^3) is kept, between 100 and 101 HU.
+- Above 1600 HU, where the table ends, the last material and its density hold, with a warning.
+  OpenTOPAS extrapolates and ends in titanium.
+- The density effect is evaluated at the density of the bin's centre, and in lung at 1.05 g/cm^3, the
+  convention of the built-in lung (medium density, not bulk density).
+- Mean excitation energies are derived (section "Materials derived from a composition"): 63 eV in fat to
+  112 eV in the densest bone.
+
+**Size.** Mean dose to medium in slabs, 24 tissues against the built-in five at the same densities, EPICS
+set, Warp on CUDA, ten runs each. Standard errors are 0.03 % or less for photons, and for electrons 0.03 %
+or less down to 300 HU and 0.14 to 0.36 % behind it:
+
+| Slab (HU) | 30 | -90 | 300 | -750 | 1200 | 30 |
+|---|---|---|---|---|---|---|
+| 6 MeV photons | -1.8 % | -0.8 % | -1.0 % | +0.3 % | -0.6 % | -0.8 % |
+| 12 MeV electrons | -1.5 % | -0.5 % | +7.2 % | -1.7 % | -2.1 % | -2.3 % |
+
+The built-in conversion calls everything above 125 HU cortical bone, hence the difference at 300 HU. This
+compares two conversions; neither was compared with a measurement. Reference and Warp agree through
+four of the tissues within 1.3 standard errors (1.2 to 2.6 %).
+
+**Metal is set by region, not by CT number** (maintainer, 2027-01-02). `override_region` acts on the
+grid, after any resampling. A reserved CT number for a metal works too, but interpolating the image turns
+its edge into dense bone, and it puts a patient's implant into the scanner's calibration.
+
+**The default stays the simple five-tissue calibration** (maintainer, 2027-01-02): the 24 tissues need
+the EPICS set and up to ten minutes of table building on the first run, and would move existing CT doses.
+
+**Cost.** All 25 rows compile in 7 s. The default scattering model builds one table per new composition
+present, 26 s each on first use.

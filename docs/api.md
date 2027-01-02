@@ -46,6 +46,8 @@ installed; touching it then raises an error naming the extra to install.
 
 ::: pyradmc.geometry.grid.VoxelGrid
 
+::: pyradmc.geometry.grid.override_region
+
 ::: pyradmc.geometry.field.MagneticField
 
 ::: pyradmc.geometry.air_gap.AirGap
@@ -172,6 +174,6 @@ reaches for. They are supported, but imported from their modules:
 | `pyradmc.geometry.head` | Treatment-head pre-solve producing an exit-plane phase space |
 | `pyradmc.geometry.fan` | Single-source scalar samplers of the divergent spectral fan (uniform, and aperture importance-sampled) and of a discrete CDF draw, shared by the in-kernel generators |
 | `pyradmc.geometry.segments` | The segments of one collimated fan — or the control points of an arc, one fan and beam frame each — as Dij beamlets, and their MU-weighted plan view; opt-in aperture importance sampling (`aperture_sampling=delta`) concentrates each segment's histories on its opening, unbiased |
-| `pyradmc.adapters.ct` | Hounsfield calibration and CT image reading |
+| `pyradmc.adapters.ct` | Hounsfield calibration (from Python or two ASCII files, and the 24 tissues of Schneider et al. 2000) and CT image reading |
 | `pyradmc.data.tabulated` | Table precompiler and the EPICS build tool |
 | `pyradmc.study` | Toy fluence optimizer and DVH endpoints, used by the noise/bias study |

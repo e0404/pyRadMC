@@ -17,7 +17,7 @@ Lengths are in cm, densities in g/cm^3.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -35,6 +35,7 @@ __all__ = [
     "chord_voxel_step",
     "distance_to_voxel_boundary",
     "nudge_across_face",
+    "override_region",
     "point_axis_index",
     "point_inside",
     "slab_entry_distance",
@@ -612,6 +613,51 @@ class VoxelGrid:
             rho_max = float(self.density[self.material == material].max())
             pairs.append((int(material), rho_max))
         return tuple(pairs)
+
+
+def override_region(
+    grid: VoxelGrid,
+    mask: np.ndarray,
+    *,
+    material: str | None = None,
+    density: float | None = None,
+) -> VoxelGrid:
+    """Return ``grid`` with the material, the density or both set where ``mask`` is true.
+
+    For what a CT number does not tell: an implant, contrast agent, a couch, a density
+    override of a target. ``grid`` itself is not changed.
+
+    Build the cross-section source from the grid returned: its densest voxel of each
+    material (:meth:`VoxelGrid.max_density_by_material`) may be another one.
+
+    Parameters
+    ----------
+    mask
+        Boolean array of the grid's shape.
+    material
+        Name of a row of ``grid.material_table``. Left out, each voxel keeps its material.
+    density
+        Mass density in g/cm^3. Left out, each voxel keeps its density, which for metal in
+        a CT is the last one of the calibration curve.
+    """
+    if material is None and density is None:
+        raise ValueError("an override needs a material, a density, or both")
+    mask = np.asarray(mask)
+    if mask.dtype != np.bool_:
+        raise ValueError(f"the mask must be boolean, got {mask.dtype} (labels == n makes one)")
+    if mask.shape != grid.shape:
+        raise ValueError(f"mask shape {mask.shape} != grid shape {grid.shape}")
+    if not mask.any():
+        raise ValueError("the mask selects no voxel")
+    densities, materials = grid.density, grid.material
+    if density is not None:
+        if not (math.isfinite(density) and density > 0.0):
+            raise ValueError(f"density must be positive and finite, got {density}")
+        densities = np.where(mask, density, densities).astype(densities.dtype)
+    if material is not None:
+        index = grid.material_table.index(material)
+        materials = np.where(mask, index, materials).astype(materials.dtype)
+    return replace(grid, density=densities, material=materials)
 
 
 def check_grid_materials(grid: VoxelGrid, cross_sections: CrossSectionSource) -> None:
