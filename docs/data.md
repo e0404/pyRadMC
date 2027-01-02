@@ -245,7 +245,7 @@ grid = VoxelGrid(..., material=indices, material_table=table)
 xs = AnalyticCrossSections(grid.max_density_by_material(), material_table=table)
 ```
 
-A CT calibration takes the same argument (`HounsfieldCalibration(material_table=table)`) and
+A CT calibration takes the same argument ([below](#ct-numbers-to-materials-and-densities)) and
 hands the table to its grids. For the EPICS set, compile the table; the file then carries
 its materials and `TabulatedCrossSections` needs no further argument:
 
@@ -313,3 +313,111 @@ redefine a built-in name. Radiative anchors of your own must continue to 1 GeV
 (`radiative_high_anchors`), because the range tables integrate past 20 MeV even for a 6 MeV
 run. Pair anchors must reach 1 GeV too, or be left out for a material used with the EPICS set
 only.
+
+### CT numbers to materials and densities
+
+`read_ct` and `grid_from_hu` take a calibration: CT number to material, in bins, and CT number to
+density, as a curve. Each is a small text file. The first one refers to materials by name:
+
+```text
+HU_from  material
+-        air              # everything below the next row
+-950     lung
+-120     adipose
+-20      water
+125      cortical_bone
+```
+
+```text
+HU     density            # g/cm³, linear between the rows, constant outside
+-1000  0.00121
+0      1.0
+1000   1.6
+3000   2.8
+```
+
+```python
+from pyradmc.adapters.ct import read_calibration, read_ct
+
+calibration = read_calibration("hu_material.txt", "hu_density.txt")
+grid = read_ct("ct.nrrd", calibration=calibration)
+```
+
+These two files are the default calibration, which is illustrative. Use the density curve
+measured on your scanner. Names refer to the built-in materials, or to your own table with
+`read_calibration(..., material_table=table)`. A material holds from its number up to the next
+row's, and the first row also below its own.
+
+From Python, without files:
+
+```python
+calibration = HounsfieldCalibration.from_names(
+    density_hu=(-1000, 0, 1200, 3000), density_values=(0.00121, 1.0, 1.75, 2.85),
+    material_thresholds=(-950, -120, -20, 125),
+    material_names=("air", "lung", "adipose", "water", "cortical_bone"),
+)
+```
+
+#### The 24 tissues of Schneider et al.
+
+`schneider_calibration()` is the conversion of
+[Schneider, Bortfeld & Schlegel (2000)](https://doi.org/10.1088/0031-9155/45/2/314): air, lung,
+five steps from fat to soft tissue, mean soft tissue, connective tissue, and fifteen steps of bone. Bone
+then gains calcium gradually, where the default calls everything above 125 HU cortical bone.
+
+```python
+from dataclasses import replace
+from pyradmc.adapters.ct import schneider_calibration
+
+calibration = replace(                     # the paper's tissues, your scanner's densities
+    schneider_calibration(),
+    density_hu=(-1000, 0, 1200, 3000),
+    density_values=(0.00121, 1.0, 1.75, 2.85),
+)
+data = compile_materials(epdl_text, eedl_text, material_table=calibration.material_table)
+```
+
+- **The density curve** of the paper was measured on one scanner. It ends at 1600 HU and holds
+  1.964 g/cm³ above, so it does not describe metal (see below).
+- **It needs the EPICS set**, because the tissues are given by composition. All rows compile in
+  under 10 s. The first run with the default scattering model then builds one table for each
+  composition present in the CT, about half a minute each and about 10 minutes for all of them,
+  and keeps it on disk.
+- **Lung** has its density effect evaluated at 1.05 g/cm³, the density of the tissue, like the
+  built-in lung.
+- **Against the default**, at the same densities, the mean dose to medium in slabs of a layered phantom
+  changes by 0.3 to 1.8 % for 6 MeV photons, and for 12 MeV electrons by 0.5 to 2.3 % except in
+  spongy bone at 300 HU, where it is 7 %.
+
+For patient calculations we recommend these tissues with your own density curve. The default
+stays the simple one because it needs no EPICS data and no table build.
+
+The three files are in `pyradmc/adapters/schneider2000` and can be copied as templates.
+
+#### Metal and other regions set by hand
+
+A CT number does not tell which metal a voxel holds, and scanners often saturate at 3071 HU. Voxels
+above the end of the density curve get its last density, and a warning says how many there are.
+Set such a region on the grid, with a mask in the grid's axis order (x, y, z):
+
+```python
+from pyradmc.data.derive import derive_material
+from pyradmc.data.material_table import MaterialTable
+from pyradmc.geometry.grid import override_region
+
+titanium = derive_material("titanium", 4.54, ((22, 1.0),))
+calibration = replace(
+    calibration, material_table=MaterialTable((*calibration.material_table, titanium))
+)
+grid = grid_from_hu(hu, spacing, calibration=calibration)
+grid = override_region(grid, implant_mask, material="titanium", density=4.54)
+```
+
+Either value can be left out, for example for a density override of a target. Build the
+cross-section source after the override.
+
+If a CT already has metal painted in with a number of its own, a calibration can name it: a row
+`20000 titanium`, and density rows at 19999 and 20000 HU for the step. Do not resample such an image:
+a voxel with a tenth of metal would come out at about 2000 HU, which is dense bone.
+
+See `examples/ct_calibration_demo.py`.

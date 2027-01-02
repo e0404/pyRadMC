@@ -47,6 +47,8 @@ parameters and formulations, each cited at its point of use — includes:
     Electron binding energies of 20 elements from EEDL2023 (ionization thresholds)
     ICRU Report 37 collision stopping-power formulation
     ICRP/ICRU reference tissue compositions
+    Schneider, Bortfeld & Schlegel (2000), CT number to tissue composition and density,
+        doi:10.1088/0031-9155/45/2/314
     Sternheimer, Berger & Seltzer density-effect coefficients (SBS 1984)
     IUPAC 2021 standard atomic weights (doi:10.1515/pac-2019-0603)
     Klein & Nishina (1929), doi:10.1007/BF01366453

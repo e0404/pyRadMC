@@ -18,7 +18,9 @@ Schlegel, Phys. Med. Biol. 45, 459 (2000), doi:10.1088/0031-9155/45/2/314; bilin
 density ramp after Schneider, Pedroni & Lomax, Phys. Med. Biol. 41, 111 (1996),
 doi:10.1088/0031-9155/41/1/009). CT calibration is scanner-specific: a real plan passes
 its own :class:`HounsfieldCalibration`, and these defaults are a runnable starting
-point, not a clinical curve.
+point, not a clinical curve. :func:`read_calibration` reads one from two small ASCII files
+that refer to materials by name, and :func:`schneider_calibration` is the paper's own
+conversion into 24 tissue compositions.
 
 This adapter is out of the core (AGENTS.md 6); ``read_ct`` needs the optional
 ``pyradmc[ct]`` extra (SimpleITK, Apache-2.0).
@@ -26,13 +28,23 @@ This adapter is out of the core (AGENTS.md 6); ``read_ct`` needs the optional
 
 from __future__ import annotations
 
+import math
+import warnings
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
 
-from pyradmc.data.material_table import DEFAULT_MATERIAL_TABLE, MaterialTable
+from pyradmc.data.material_table import (
+    DEFAULT_MATERIAL_TABLE,
+    MaterialTable,
+    ascii_rows,
+    read_material_table,
+)
 from pyradmc.data.materials import ADIPOSE, AIR, CORTICAL_BONE, LUNG, WATER
 from pyradmc.geometry.grid import VoxelGrid
 
@@ -44,10 +56,17 @@ __all__ = [
     "HounsfieldCalibration",
     "grid_from_hu",
     "grid_from_image",
+    "read_calibration",
     "read_ct",
+    "schneider_calibration",
 ]
 
 _MM_PER_CM = 10.0
+
+_MAX_DENSITY = 25.0
+"""g/cm^3, above osmium's 22.6, the densest element: beyond it the unit is wrong."""
+
+_SCHNEIDER_FOLDER = Path(__file__).parent / "schneider2000"
 
 
 # Default HU -> mass density ramp (g/cm^3), linearly interpolated and clamped at the
@@ -125,6 +144,24 @@ class HounsfieldCalibration:
         object.__setattr__(self, "_threshold_arr", thresholds)
         object.__setattr__(self, "_index_arr", indices)
 
+    @classmethod
+    def from_names(
+        cls,
+        density_hu: Sequence[float],
+        density_values: Sequence[float],
+        material_thresholds: Sequence[float],
+        material_names: Sequence[str],
+        material_table: MaterialTable = DEFAULT_MATERIAL_TABLE,
+    ) -> HounsfieldCalibration:
+        """Build a calibration whose bins name rows of ``material_table``, low HU to high."""
+        return cls(
+            density_hu=tuple(density_hu),
+            density_values=tuple(density_values),
+            material_thresholds=tuple(material_thresholds),
+            material_indices=tuple(material_table.index(name) for name in material_names),
+            material_table=material_table,
+        )
+
     def density(self, hu: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """Mass density in g/cm^3 for the given HU (scalar or array), clamped at the ends."""
         return np.interp(
@@ -150,6 +187,139 @@ DEFAULT_CALIBRATION = HounsfieldCalibration(
 """A runnable, scanner-independent default calibration; see the module docstring."""
 
 
+def read_calibration(
+    material_path: Path | str,
+    density_path: Path | str,
+    material_table: MaterialTable = DEFAULT_MATERIAL_TABLE,
+) -> HounsfieldCalibration:
+    """Read a calibration from two ASCII files: HU to material, and HU to density.
+
+    Columns are separated by blanks or commas, ``#`` starts a comment. The first file names
+    rows of ``material_table``::
+
+        HU_from  material
+        -        air        # everything below the next row
+        -950     lung
+        -120     water
+
+    A material holds from its number up to the next row's. The first row also holds below
+    its own number, which may be left empty (``-``). The second file holds the density in
+    g/cm^3 at ascending CT numbers, linear between them and constant outside::
+
+        HU     density
+        -1000  0.00121
+        0      1.0
+        3000   2.8
+
+    The two are separate because they come from different sources: the densities are
+    measured on a scanner, the compositions are a choice of tissues.
+    """
+    edges: list[float] = []
+    indices: list[int] = []
+    path = Path(material_path)
+    try:
+        for number, hu, name in _two_columns(path, "HU_from", "material"):
+            if hu != "-":
+                edges.append(_ascending(number, "HU_from", hu, edges))
+            elif not edges:
+                edges.append(-math.inf)
+            else:
+                raise ValueError(f"line {number}: only the first row can leave HU_from empty")
+            try:
+                indices.append(material_table.index(name))
+            except ValueError as exc:
+                raise ValueError(f"line {number}: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+    points: list[float] = []
+    densities: list[float] = []
+    path = Path(density_path)
+    try:
+        for number, hu, text in _two_columns(path, "HU", "density"):
+            points.append(_ascending(number, "HU", hu, points))
+            densities.append(_density(number, text))
+        if len(points) < 2:
+            raise ValueError("a density curve needs at least two rows")
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+    return HounsfieldCalibration(
+        density_hu=tuple(points),
+        density_values=tuple(densities),
+        material_thresholds=tuple(edges[1:]),
+        material_indices=tuple(indices),
+        material_table=material_table,
+    )
+
+
+def _two_columns(path: Path, first: str, second: str) -> Iterator[tuple[int, str, str]]:
+    """Yield ``(line number, first, second)`` of a file with exactly these two columns."""
+    rows = ascii_rows(path.read_text(encoding="utf-8"))
+    header = next(rows, None)
+    if header is None:
+        raise ValueError(f"no header line ({first} and {second})")
+    if header[1] != [first, second]:
+        raise ValueError(f"expected the columns {first} and {second}, got {' '.join(header[1])!r}")
+    empty = True
+    for number, fields in rows:
+        empty = False
+        yield number, fields[0], fields[1]
+    if empty:
+        raise ValueError("no rows below the header")
+
+
+def _finite(number: int, label: str, text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        raise ValueError(f"line {number}: {label} must be a number, got {text!r}")
+    return value
+
+
+def _ascending(number: int, label: str, text: str, before: Sequence[float]) -> float:
+    value = _finite(number, label, text)
+    if before and not value > before[-1]:
+        raise ValueError(f"line {number}: {label} must ascend, {value:g} follows {before[-1]:g}")
+    return value
+
+
+def _density(number: int, text: str) -> float:
+    value = _finite(number, "density", text)
+    if value <= 0.0:
+        raise ValueError(f"line {number}: density must be positive, got {value:g}")
+    if value > _MAX_DENSITY:
+        raise ValueError(f"line {number}: density is {value:g} g/cm^3, more than any element's")
+    return value
+
+
+@lru_cache(maxsize=1)
+def schneider_calibration() -> HounsfieldCalibration:
+    """Return the conversion of Schneider, Bortfeld & Schlegel (2000) into 24 tissues.
+
+    Table 6 and the density functions (eqs. 19, 21, 23) of Phys. Med. Biol. 45, 459,
+    doi:10.1088/0031-9155/45/2/314. It is read from the three files in
+    ``pyradmc/adapters/schneider2000``, which also serve as templates.
+
+    - **The density curve belongs to the paper's scanner** (120 kV). Replace it with your
+      own through :func:`dataclasses.replace` or :func:`read_calibration`. It ends at
+      1600 HU, like the paper's table, and holds 1.964 g/cm^3 above: no metal.
+    - The mean excitation energies and density effects are derived from the compositions
+      (:mod:`pyradmc.data.derive`), so transport needs the EPICS set compiled for this
+      ``material_table``.
+    - The density effect of each material is evaluated at the density of its bin's centre, in
+      lung at 1.05 g/cm^3, the density of the tissue and the convention of the built-in lung.
+    - A 25th row, ``water``, is there for dose to water only.
+    """
+    folder = _SCHNEIDER_FOLDER
+    return read_calibration(
+        folder / "hu_material.txt",
+        folder / "hu_density.txt",
+        read_material_table(folder / "materials.txt"),
+    )
+
+
 def grid_from_hu(
     hu: npt.NDArray[np.float64],
     spacing: tuple[float, float, float],
@@ -162,8 +332,21 @@ def grid_from_hu(
     Pure NumPy: ``hu`` is a ``(nx, ny, nz)`` array of CT numbers already in the engine's
     axis order. The calibration maps it to per-voxel density and material; the grid
     validates the result (positive density, in-registry material).
+
+    Voxels above the last point of the density curve get its density, with a warning: if
+    they are metal, set them with :func:`pyradmc.geometry.grid.override_region`.
     """
     hu = np.asarray(hu, dtype=np.float64)
+    top = calibration.density_hu[-1]
+    above = int(np.count_nonzero(hu > top))
+    if above:
+        warnings.warn(
+            f"{above} voxel{'s' if above > 1 else ''} (up to {hu.max():g} HU) lie above the "
+            f"density curve, which ends at {top:g} HU, and get its last density, "
+            f"{calibration.density_values[-1]:.4g} g/cm^3. If they are metal, set them with "
+            "pyradmc.geometry.grid.override_region",
+            stacklevel=2,
+        )
     nx, ny, nz = hu.shape
     return VoxelGrid(
         shape=(nx, ny, nz),

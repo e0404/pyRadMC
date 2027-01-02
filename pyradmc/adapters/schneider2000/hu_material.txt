@@ -1,0 +1,27 @@
+# CT number to tissue, Schneider et al. 2000, table 6 (see materials.txt). The paper lists
+# bins of whole numbers, "-82 to -53"; each starts at its first number here.
+HU_from  material
+-        schneider_air
+-950     schneider_lung
+-120     schneider_adipose_1
+-82      schneider_adipose_2
+-52      schneider_adipose_3
+-22      schneider_adipose_4
+8        schneider_adipose_5
+19       schneider_soft
+80       schneider_connective
+120      schneider_bone_01
+200      schneider_bone_02
+300      schneider_bone_03
+400      schneider_bone_04
+500      schneider_bone_05
+600      schneider_bone_06
+700      schneider_bone_07
+800      schneider_bone_08
+900      schneider_bone_09
+1000     schneider_bone_10
+1100     schneider_bone_11
+1200     schneider_bone_12
+1300     schneider_bone_13
+1400     schneider_bone_14
+1500     schneider_bone_15

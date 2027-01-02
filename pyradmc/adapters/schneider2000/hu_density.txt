@@ -1,0 +1,12 @@
+# CT number to density (g/cm^3), Schneider et al. 2000, eqs. 19, 21 and 23, and a straight
+# line from air to adipose tissue. MEASURED ON ONE SCANNER at 120 kV: use your own curve.
+# The step from 100 to 101 HU, soft tissue to bone, is the paper's.
+HU     density
+-1000  0.00121
+-98    0.93
+-97    0.931379
+14     1.0305
+23     1.02989
+100    1.1199
+101    1.07679
+1600   1.9642

@@ -305,23 +305,35 @@ def _reference(name: str, material: str, named: Mapping[str, MaterialData]) -> M
     return found if found.name == name else replace(found, name=name)
 
 
-def _parse_ascii(text: str, named: Mapping[str, MaterialData], folder: Path) -> MaterialTable:
-    header: list[str] | None = None
-    rows: list[MaterialData] = []
+def ascii_rows(text: str) -> Iterator[tuple[int, list[str]]]:
+    """Yield ``(line number, fields)`` of an ASCII file, the header first.
+
+    Columns are separated by blanks or commas and ``#`` starts a comment. A row that does
+    not have a field under every column of the header is refused.
+    """
+    columns = 0
     for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.partition("#")[0].strip()
         if not line:
             continue
         fields = [f.strip() for f in line.split(",")] if "," in line else line.split()
+        columns = columns or len(fields)
+        if len(fields) != columns:
+            raise ValueError(
+                f"line {number}: {len(fields)} fields under {columns} columns "
+                "(write '-' for an empty one)"
+            )
+        yield number, fields
+
+
+def _parse_ascii(text: str, named: Mapping[str, MaterialData], folder: Path) -> MaterialTable:
+    header: list[str] | None = None
+    rows: list[MaterialData] = []
+    for number, fields in ascii_rows(text):
         if header is None:
             header = fields
             _check_header(header)
             continue
-        if len(fields) != len(header):
-            raise ValueError(
-                f"line {number}: {len(fields)} fields under {len(header)} columns "
-                "(write '-' for an empty one)"
-            )
         row = {k: v for k, v in zip(header, fields, strict=True) if v not in ("", "-")}
         if "name" not in row:
             raise ValueError(f"line {number}: a row needs a name")

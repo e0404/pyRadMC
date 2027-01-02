@@ -60,6 +60,19 @@ move measurably in water.
   titanium join the elements. A composition needs the EPICS set. Built-in materials and every
   default dose are bit-identical. See `examples/derived_materials_demo.py`.
 
+- **CT calibrations by material name, from two text files.** `read_calibration` in
+  `pyradmc.adapters.ct` reads CT number to material and CT number to density; the materials are
+  names of the built-in materials or of your own table. `HounsfieldCalibration.from_names`
+  does the same from Python. `schneider_calibration()` is the 24-tissue conversion of Schneider,
+  Bortfeld & Schlegel (2000), optional and for the EPICS set. The default calibration is
+  unchanged. See `examples/ct_calibration_demo.py`.
+
+- **`override_region` in `pyradmc.geometry.grid`** sets the material, the density or both inside a
+  mask, for implants, contrast agent or a density override.
+- **`grid_from_hu`, `grid_from_image` and `read_ct` warn** when voxels lie above the last point
+  of the density curve (3000 HU in the default). They got its last density without a word; they
+  still get it.
+
 - **A warning when electrons scatter in a material heavier than iron on the EPICS set
   (maintainer decision, 2026-12-26).** In practice the registry's `TUNGSTEN` and
   `TUNGSTEN_ALLOY` as voxels or air-gap material; collimator parts are not voxels. The
