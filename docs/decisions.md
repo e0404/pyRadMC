@@ -6959,3 +6959,45 @@ shift for the mean excitation energy assumes that all oscillator energies scale 
 **Decision.** The three derivations are the standard for compositions without published values
 (maintainer, 2027-01-01). A changed density or mean excitation energy of a named material shifts its
 published density effect (maintainer, 2027-01-02).
+
+## Water's conduction term, 2027-01-02
+
+**Finding.** The registry's water row had `delta0 = 0.097`. Comparing the derived materials with ESTAR
+showed a density effect in water below 0.5 MeV where ESTAR has none. In the density-effect
+parameterization, `delta0` is the value at `x0` for a conductor and 0 for an insulator
+(Groom, Mokhov & Striganov 2001, eq. 11), and the Particle Data Group's copy of the water row has 0.00.
+0.097 is the next column of Sternheimer, Berger & Seltzer (1984): the largest difference
+between the fit and the full calculation. The corrected row shows exactly that difference against
+ESTAR, 0.097 at 1.25 MeV. Every other insulator of the registry already had 0.
+
+**Size.** Collision stopping power of water against ESTAR:
+
+| MeV | 0.05 | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 1.0 |
+|---|---|---|---|---|---|---|---|
+| before | −0.05 % | −0.09 % | −0.19 % | −0.30 % | −0.41 % | −0.52 % | −0.50 % |
+| after | 0.00 % | 0.01 % | 0.00 % | 0.00 % | 0.00 % | 0.01 % | −0.50 % |
+
+The value at 1 MeV is the fit error of the published coefficients and stays. The 0.52 % given for water in
+the previous section was the value at 0.5 MeV; the largest is now 0.51 %, at 1.25 MeV.
+
+**Dose.** After minus before, EPICS set, Warp on CUDA, ten paired runs with the same seeds, each
+of 1.5 million photons or 0.3 to 0.4 million electrons (half that for dose to medium). Slabs of cortical bone (3 cm) and
+lung (8 cm, 0.26 g/cm^3) in water:
+
+| Beam | to water, bone | to water, lung | to medium, bone | to medium, lung |
+|---|---|---|---|---|
+| 6 MeV electrons | +0.152 ± 0.007 % | +0.172 ± 0.023 % | −0.039 ± 0.013 % | −0.008 ± 0.027 % |
+| 12 MeV electrons | +0.046 ± 0.000 % | +0.148 ± 0.006 % | −0.000 ± 0.000 % | +0.002 ± 0.008 % |
+| 2 MeV photons | +0.135 ± 0.000 % | +0.138 ± 0.001 % | −0.001 ± 0.000 % | −0.004 ± 0.001 % |
+| 6 MeV photons | +0.063 ± 0.000 % | +0.065 ± 0.001 % | −0.002 ± 0.001 % | +0.001 ± 0.001 % |
+
+In a water phantom no 2.5 mm layer moves by more than 0.011 ± 0.002 % of the maximum, and R50 moves by less than
+0.001 mm. The energy an electron loses arrives nearby either way; dose to water moves because
+its numerator is water's stopping power.
+
+**Compiled files.** A compiled file names its registry materials but does not hold their
+coefficients, so a file made before would have kept the old stopping power unnoticed. Format
+version 5 refuses it with a request to recompile. The Goudsmit-Saunderson cache does not depend
+on the stopping power and stays valid.
+
+**Decision.** `delta0 = 0` for water (maintainer, 2027-01-02).

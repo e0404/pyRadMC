@@ -25,7 +25,7 @@ from pyradmc.data.berger_seltzer import (
     restricted_collision_stopping,
     restricted_moller_cross_section,
 )
-from pyradmc.data.materials import MATERIALS, WATER, MaterialData, SternheimerParameters
+from pyradmc.data.materials import MATERIALS, TUNGSTEN, WATER, MaterialData
 
 DELTA_CUT = 0.2
 ENERGIES = (0.05, 0.2, 0.5, 1.0, 2.0, 6.0, 10.0, 20.0)
@@ -137,20 +137,35 @@ class TestDensityEffect:
         )
 
     def test_conduction_term_below_x0(self) -> None:
-        """Water's delta0 = 0.097 gives a small positive delta below x0."""
-        tau = 0.05 / 0.51099895  # 50 keV: x below water's x0 = 0.24
-        x = 0.5 * math.log10(tau * (tau + 2.0))
-        assert x < self.PARAMS.x0
-        delta = density_effect(tau, self.PARAMS)
-        assert 0.0 < delta < 0.097
+        """A metal's delta0 gives a small positive delta below x0."""
+        params = MATERIALS[TUNGSTEN].sternheimer
+        tau = 0.05 / 0.51099895  # 50 keV: x = -0.33, below tungsten's x0 = 0.22
+        assert 0.5 * math.log10(tau * (tau + 2.0)) < params.x0
+        assert 0.0 < density_effect(tau, params) < params.delta0
 
-    def test_zero_delta0_kills_the_conduction_term(self) -> None:
-        params = SternheimerParameters(
-            a=self.PARAMS.a,
-            m=self.PARAMS.m,
-            x0=self.PARAMS.x0,
-            x1=self.PARAMS.x1,
-            cbar=self.PARAMS.cbar,
-            delta0=0.0,
-        )
-        assert density_effect(0.05 / 0.51099895, params) == 0.0
+    @pytest.mark.parametrize("material", MATERIALS, ids=lambda m: m.name)
+    def test_only_metals_have_a_conduction_term(self, material: MaterialData) -> None:
+        """An insulator has no density effect below x0, and no jump at it.
+
+        Published coefficients make the curve continuous there: what the interpolation
+        reaches at x0 is delta0, to the rounding of their digits. The tungsten alloy's are
+        fitted here (tests/unit/test_tungsten_alloy.py) and jump by 0.034.
+        """
+        a, m, x0, x1, cbar, delta0 = material.sternheimer
+        assert (delta0 > 0.0) == material.name.startswith("tungsten")
+        if material.name != "tungsten_alloy":
+            reached = 4.6052 * x0 - cbar + a * (x1 - x0) ** m
+            assert reached == pytest.approx(delta0, abs=2.0e-3)
+
+    def test_water_collision_stopping_is_estars_below_the_onset(self) -> None:
+        """Without a density effect the formula is ESTAR's, to its printed digits.
+
+        NIST ESTAR (doi:10.18434/T4NC7P), liquid water, retrieved 2027-01-01. The effect
+        sets in at 0.51 MeV. Until 2027-01-02 a conduction term that water does not have
+        lowered these by up to 0.5 %.
+        """
+        estar = {0.05: 6.603, 0.1: 4.115, 0.2: 2.793, 0.3: 2.355, 0.4: 2.148, 0.5: 2.034}
+        for energy, expected in estar.items():
+            assert restricted_collision_stopping(energy, WATER_DATA, energy / 2.0) == pytest.approx(
+                expected, rel=3.0e-4
+            )

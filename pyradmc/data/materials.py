@@ -277,9 +277,10 @@ MATERIALS: tuple[MaterialData, ...] = (
             (8, STANDARD_ATOMIC_WEIGHT[8] / _WATER_MOLAR_MASS),
         ),
         mean_excitation_mev=75.0e-6,  # ICRU Report 37 (1984)
-        # Sternheimer, Berger & Seltzer (1984), liquid water row (exact, delta0 included).
+        # Sternheimer, Berger & Seltzer (1984), liquid water row. delta0 is 0 as for every
+        # insulator; 0.097, held here until 2027-01-02, is the row's largest fit error.
         sternheimer=SternheimerParameters(
-            a=0.09116, m=3.4773, x0=0.2400, x1=2.8004, cbar=3.5017, delta0=0.097
+            a=0.09116, m=3.4773, x0=0.2400, x1=2.8004, cbar=3.5017, delta0=0.0
         ),
         # NIST ESTAR radiative mass stopping power, liquid water (MeV -> MeV cm^2/g).
         radiative_anchors=((1.0, 0.0128), (10.0, 0.1813), (20.0, 0.4086)),

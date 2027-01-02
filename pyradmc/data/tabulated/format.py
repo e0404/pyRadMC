@@ -41,7 +41,9 @@ __all__ = ["FORMAT_VERSION", "load_tables", "save_tables"]
 # Version 4 carries the nuclear scattering power between EEDL's angular nodes by
 # the screened-Rutherford energy dependence; version-3 files read water 1.1-1.27x
 # too high at 1-6 MeV (EEDL's 0.256 -> 10 MeV angular gap).
-FORMAT_VERSION = 4
+# Version 5 drops a conduction term water does not have from its collision stopping
+# power; version-4 files read it up to 0.5 % too low below 0.5 MeV.
+FORMAT_VERSION = 5
 
 _ELECTRON_FIELDS = (
     "restricted_stopping",

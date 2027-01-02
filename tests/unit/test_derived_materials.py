@@ -45,7 +45,7 @@ SBS = ("a", "m", "x0", "x1", "cbar", "delta0")
 ENERGIES = (0.1, 0.5, 1.0, 2.0, 6.0, 10.0, 20.0, 50.0, 200.0)
 
 COLLISION_TOLERANCE = 0.0035
-"""Collision stopping power against ESTAR; the registry's published rows reach 0.53 %."""
+"""Collision stopping power against ESTAR; the registry's published rows reach 0.51 %."""
 
 DELTA_TOLERANCE = 0.06
 """Density effect, absolute; the published coefficients of water differ by 0.097."""

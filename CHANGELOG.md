@@ -31,6 +31,9 @@ at or below 30 MeV on both backends. The detailed pair and positron models as th
 dose with positrons, on both backends. Warp's handling of an unset primary kind (`Fixed`)
 moves Warp electron runs of host-sampled sources that leave the kind unset (they were
 photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
+Water's collision stopping power below 0.51 MeV (`Fixed`) changes every result in water
+bit-wise; dose to water in other media rises by up to 0.17 %, and dose to medium does not
+move measurably in water.
 
 ### Added
 
@@ -818,6 +821,20 @@ photon beams); Warp photon runs, Warp Dijs and the reference are bit-identical.
   projected moments). A 15 MeV pencil after 100 cm of air: 3.92 cm rms per plane
   before, 2.87 cm now. Only runs with an `AirGap` under `air_gap="analytic"` move; that
   model is unreleased.
+
+- **Water has no density effect below its onset at 0.51 MeV.** The registry's water had
+  `delta0 = 0.097`, a conduction term that only metals have. The number is the largest fit
+  error of water's row in Sternheimer, Berger & Seltzer (1984), which the table prints
+  beside the coefficients; the Particle Data Group's copy of the row has 0. Water's
+  collision stopping power is now ESTAR's within 0.01 % from 0.05 to 0.5 MeV. It was low by
+  0.05 % at 0.05 MeV, rising to 0.52 % at 0.5 MeV, and is unchanged above 0.51 MeV. The CSDA range
+  shortens by 0.30 % at 0.5 MeV, 0.13 % at 1 MeV and 0.02 % at 6 MeV. **This moves doses**
+  (electrons of 6 and 12 MeV, photons of 2 and 6 MeV, EPICS set, ten paired runs): dose to
+  water rises by 0.05 to 0.15 % in cortical bone and 0.07 to 0.17 % in lung, because its
+  numerator is water's stopping power. Dose to medium in a water phantom moves by at most
+  0.011 +/- 0.002 % of the maximum in any 2.5 mm layer, and R50 by less than 0.001 mm; in the bone and lung slabs it moves
+  by at most 0.04 %.
+  Compiled-table format version 5: files compiled before must be recompiled.
 
 - **Water's 20 MeV radiative stopping anchor is ESTAR's 0.4086 MeV cm²/g, not 0.4008.**
   A transcription error, made in the registry and copied into three test reference tables,
